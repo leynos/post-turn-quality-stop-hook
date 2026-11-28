@@ -245,15 +245,15 @@ Temporary-directory candidates are read from `CLAUDE_CODE_TMPDIR` and `TMPDIR`.
 Both are measured when a launch sets them, so two variables pointing at
 different volumes cannot hide a full one. When neither is set, the directory
 `tempfile.gettempdir()` selected is measured, together with the first existing
-conventional temporary directory (usually `/tmp`). The second measurement
-covers the case where `/tmp` is full, so `gettempdir()` selected a writable
-fallback such as `/var/tmp`, while a tool still writes to `/tmp`. Unused
-fallback directories are not measured, so a full `/var/tmp` cannot skip the
-gates when the selected directory has space. A relative value is resolved
-against the repository root, which is the working directory of the build
-commands. When no temporary directory can be determined — for example because a
-full disk leaves no usable candidate — the hook measures the repository volume
-alone rather than raising.
+conventional temporary directory (usually `/tmp`) when a probe write to that
+directory fails for lack of space. That covers the case where `/tmp` is full, so
+`gettempdir()` selected a writable fallback such as `/var/tmp`, while a tool
+still writes to `/tmp`. A conventional directory that is merely inaccessible,
+or one that is neither selected nor full, is not measured, so an unused volume
+cannot skip the gates. A relative value is resolved against the repository
+root, which is the working directory of the build commands. When no temporary
+directory can be determined — for example because a full disk leaves no usable
+candidate — the hook measures the repository volume alone rather than raising.
 
 `POST_TURN_MIN_FREE_MB` defaults to `100`. A value of `0` disables the
 pre-check. Negative or malformed values fall back to the default. A volume with
@@ -272,14 +272,20 @@ error value: a whole line of its own, or introduced by a colon, equals sign,
 `errno`, or an opening bracket, wrapped or followed by a colon, following a
 write or failure verb, or following `error`/`errno`, with an error, write, or
 disk word on the same line. Identifier diagnostics such as
-`Undefined name ENOSPC` do not count. Indented lines inside a Python traceback
-are source excerpts, not reports, so a source line that quotes the phrase is
-skipped; the traceback's unindented exception line is still judged. A line that
-states an expected value — `assert message == "No space left on device"`,
-`Expected: …`, or an `assertion failed` header — is also skipped. An inotify
-watch-limit `ENOSPC` (`System limit for number of file watchers reached`) is a
-different resource and does not count. Any output without qualifying evidence
-still blocks.
+`Undefined name ENOSPC` do not count. Source excerpts are skipped: indented
+lines inside a Python traceback and pytest's `>`-marked failing source line,
+which may quote the phrase. The traceback's unindented exception line is still
+judged. A line that states an expected value —
+`assert message == "No space left on device"`, `Expected: …`, or an
+`assertion failed` header — is also skipped. An inotify watch-limit `ENOSPC`
+(`System limit for number of file watchers reached`) is a different resource
+and does not count.
+
+One case remains deliberately indeterminate: when a single target invocation
+fails and its output contains a marker — including output from a prerequisite —
+the hook cannot tell from text which line caused the exit status. It allows the
+stop with a notice, and the next turn re-runs that target. Any output without
+qualifying evidence still blocks.
 
 Classification reads the untruncated output both before and after ANSI escapes
 are stripped: the raw text keeps evidence that stripping would remove, and the

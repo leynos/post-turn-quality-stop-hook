@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import errno
 import os
 import re
 import shutil
@@ -78,6 +79,10 @@ _EXPECTATION = re.compile(
     r"|\s==\s|\s!=\s",
     re.IGNORECASE,
 )
+
+#: Pytest marks the failing source line with a leading ``>``. Like an
+#: indented traceback source excerpt, it is code that may quote the phrase.
+_SOURCE_EXCERPT = re.compile(r"^\s*>")
 
 #: Linux returns ENOSPC when the inotify watch limit is reached, even with
 #: disk space free. That is a different resource and must not allow a stop
@@ -247,13 +252,46 @@ def _platform_temp_dirs() -> tuple[Path, ...]:
     Non-existent paths are skipped so the probe does not log a failure for
     each one.
     """
-    candidates: list[Path] = []
+    selected: Path | None = None
     with contextlib.suppress(OSError):
-        candidates.append(Path(tempfile.gettempdir()))
-    conventional = next((path for path in _STANDARD_TEMP_DIRS if path.is_dir()), None)
-    if conventional is not None:
-        candidates.append(conventional)
-    return tuple(dict.fromkeys(path for path in candidates if path.is_dir()))
+        selected = Path(tempfile.gettempdir())
+    conventional = _conventional_temp_dir(selected)
+    return tuple(
+        dict.fromkeys(path for path in (selected, conventional) if path is not None)
+    )
+
+
+def _conventional_temp_dir(selected: Path | None) -> Path | None:
+    """Return the conventional directory only when it is relevant.
+
+    The first existing conventional directory is relevant when it is the
+    selected directory, when no selection was possible, or when it is full:
+    ``tempfile`` then chose a writable fallback while a tool that writes to the
+    conventional path still fails. A directory that is merely inaccessible —
+    for example one the process may not write to for permission reasons — is
+    not a disk-space problem, and including its free-space reading could skip
+    the gates although no tool writes there.
+    """
+    for path in _STANDARD_TEMP_DIRS:
+        if not path.is_dir():
+            continue
+        if selected is None or path == selected:
+            return path
+        if _probe_fails_for_lack_of_space(path):
+            return path
+        return None
+    return None
+
+
+def _probe_fails_for_lack_of_space(path: Path) -> bool:
+    """Return whether writing a probe file in ``path`` fails with ENOSPC."""
+    try:
+        descriptor, name = tempfile.mkstemp(dir=path)
+    except OSError as exc:
+        return exc.errno == errno.ENOSPC
+    os.close(descriptor)
+    Path(name).unlink()
+    return False
 
 
 def min_free_bytes(megabytes: int) -> int:
@@ -330,6 +368,8 @@ def _line_reports_exhaustion(line: str) -> bool:
     """Return whether one output line reports disk exhaustion."""
     if _STANDALONE_ENOSPC.match(line):
         return True
+    if _SOURCE_EXCERPT.match(line):
+        return False
     if _EXPECTATION.search(line) or _WATCH_LIMIT.search(line):
         return False
     if _DISK_EXHAUSTION.search(line):

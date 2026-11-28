@@ -96,10 +96,10 @@ class TestResolveTempDirs:
 
         assert disk_mod.resolve_temp_dirs() == ()
 
-    def test_standard_platform_candidates_are_measured_when_they_exist(
+    def test_a_full_conventional_directory_is_measured_alongside_the_fallback(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """A writable fallback does not hide the conventional /tmp candidate."""
+        """A writable fallback does not hide a conventional directory that is full."""
         conventional = tmp_path / "tmp"
         fallback = tmp_path / "var-tmp"
         conventional.mkdir()
@@ -108,10 +108,31 @@ class TestResolveTempDirs:
         # tempfile chose the writable fallback because the conventional
         # directory is full; both must still be measured.
         monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(fallback))
+        monkeypatch.setattr(
+            disk_mod, "_probe_fails_for_lack_of_space", lambda _path: True
+        )
         monkeypatch.delenv("TMPDIR", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
 
         assert disk_mod.resolve_temp_dirs() == (fallback, conventional)
+
+    def test_an_inaccessible_conventional_directory_is_not_measured(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A conventional directory skipped for permission is not a disk case."""
+        conventional = tmp_path / "tmp"
+        fallback = tmp_path / "var-tmp"
+        conventional.mkdir()
+        fallback.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional, fallback))
+        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(fallback))
+        monkeypatch.setattr(
+            disk_mod, "_probe_fails_for_lack_of_space", lambda _path: False
+        )
+        monkeypatch.delenv("TMPDIR", raising=False)
+        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+
+        assert disk_mod.resolve_temp_dirs() == (fallback,)
 
     def test_an_unused_fallback_volume_is_not_probed(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -318,6 +339,7 @@ def test_shows_disk_exhaustion_recognizes_known_messages(text: str) -> None:
         'assert message == "No space left on device"',
         "assert 'os error 28' in output",
         "Expected: No space left on device",
+        '>       check("No space left on device", missing)',
         "    raise RuntimeError(ENOSPC)",
         "    ENOSPC",
         "Error: ENOSPC: System limit for number of file watchers reached",

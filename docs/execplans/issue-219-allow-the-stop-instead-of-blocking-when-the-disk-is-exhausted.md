@@ -200,6 +200,10 @@ correctness is not verified here.
 - [x] 2026-11-28 Re-assessment returned `incomplete` again: a quoted marker in
       a traceback source line, `ERROR ENOSPC` missed, and an unused fallback
       volume skipping the gates. All three repaired with regression tests.
+- [x] 2026-11-28 Third assessment: remaining within-invocation ambiguity
+      (documented as indeterminate) and an inaccessible conventional temporary
+      directory (now probed only when a write fails with `ENOSPC`). Both
+      addressed with regression tests.
 - [ ] Re-run gates; re-request the assessment; then readiness, formal review,
       merge.
 
@@ -268,16 +272,21 @@ correctness is not verified here.
   beside an error, write, or disk word and without an identifier-mention
   phrase. Expectation lines and inotify watch-limit reports are rejected first,
   indented traceback source excerpts are skipped while the unindented exception
-  line is still judged, and `ERROR ENOSPC` is a report shape. The per-target
-  cost — repeated driver startup and shared prerequisites — is accepted for the
-  attribution guarantee.
+  line and pytest's `>`-marked source line are skipped while the unindented
+  exception line is still judged, and `ERROR ENOSPC` is a report shape. The
+  per-target cost — repeated driver startup and shared prerequisites — is
+  accepted for the attribution guarantee. Within one invocation, where a marker
+  may come from a prerequisite, the failure is deliberately treated as
+  indeterminate and re-run next turn; text cannot attribute it further.
 - **Probe the selected temporary directory and the conventional one.** The
   function proves a candidate by writing a file, so a full `/tmp` makes it
   return a writable fallback such as `/var/tmp`; probing only that result would
   miss the volume a tool writing to `/tmp` directly hits. Probing every
   standard candidate, however, lets an unused `/var/tmp` skip the gates when
-  the selected directory has space. The selected directory plus the first
-  existing conventional directory covers both cases.
+  the selected directory has space. The conventional directory is therefore
+  measured only when a probe write to it fails with `ENOSPC`, which covers a
+  full `/tmp` behind a writable fallback and excludes an inaccessible or unused
+  volume.
 - **Anchor relative temporary paths to the repository.** `parse_env` runs before
   the repository is known, so resolving there would use the launcher's
   directory while builds run in the repository. Resolution happens at probe

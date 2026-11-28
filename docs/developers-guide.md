@@ -134,13 +134,15 @@ pattern, and byte formatting. `resolve_temp_dirs` returns every directory the
 launch names through `CLAUDE_CODE_TMPDIR` and `TMPDIR`, deduplicated, so a
 build cannot write to a volume the probe skipped. When neither is set, the
 directory `tempfile.gettempdir()` selected is measured together with the first
-existing conventional directory (usually `/tmp`): `gettempdir` proves a
+existing conventional directory (usually `/tmp`), but only when a probe write
+to that conventional directory fails with `ENOSPC`: `gettempdir` proves a
 candidate by writing to it, so a full `/tmp` makes it return a fallback such as
-`/var/tmp` while a tool may still write to `/tmp`. Other conventional
-directories are not measured, because an unused fallback volume must not skip
-the gates. A resolution failure yields no candidate instead of raising. An
-injected environment mapping returns only the directories it names, so a test
-never depends on process state. `FreeSpacePolicy` groups the floor with the
+`/var/tmp` while a tool may still write to `/tmp`. A conventional directory
+that is merely inaccessible, or one that is neither selected nor full, is not
+measured, because an unused fallback volume must not skip the gates. A
+resolution failure yields no candidate instead of raising. An injected
+environment mapping returns only the directories it names, so a test never
+depends on process state. `FreeSpacePolicy` groups the floor with the
 directories, so "no probe" is a missing policy rather than a sentinel threshold.
 `check_free_space` probes each distinct path through `shutil.disk_usage`,
 called through the module attribute so a test can replace it, and returns low
@@ -173,9 +175,17 @@ whole line, after a colon, equals sign, `errno`, or opening bracket, wrapped or
 followed by a colon, or after a write/failure verb — with an error, write, or
 disk word on the same line, and without an identifier-mention phrase.
 Expectation lines (`assert`, `assertion failed`, `Expected:`, spaced
-comparisons) and inotify watch-limit reports are rejected first. These rules
-keep a quoted phrase, a lint message naming the identifier, a traceback source
-excerpt, and a watch limit from suppressing a real failure.
+comparisons) and inotify watch-limit reports are rejected first. Source
+excerpts are skipped: indented lines inside a Python traceback and pytest's
+`>`-marked failing source line; the unindented exception line is still judged.
+These rules keep a quoted phrase, a lint message naming the identifier, a
+source excerpt, and a watch limit from suppressing a real failure.
+
+One case is deliberately indeterminate rather than repaired: a single target
+invocation includes its prerequisites' output, and text cannot prove which line
+caused the non-zero exit. Such an invocation is treated as exhausted, with a
+notice, and the next turn re-runs it. Attributing within an invocation would
+require splitting the driver's prerequisite graph, which is out of scope.
 
 `quality.execute_quality_targets` runs each selected target as its own
 invocation. A grouped invocation reports one exit status, so a marker printed

@@ -1258,6 +1258,37 @@ class TestRunStopChecksDiskExhaustion:
         )
         result.uncommitted.assert_not_called()
 
+    def test_a_marker_beside_an_ordinary_failure_in_one_invocation_is_indeterminate(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A single invocation cannot attribute a marker to one of its failures.
+
+        A target invocation includes its prerequisites' output, and text alone
+        cannot prove which line caused the non-zero exit. The documented rule
+        is therefore indeterminate, with a notice naming the target. The next
+        turn re-runs it after space is freed. This test pins that boundary.
+        """
+        result = _run_stop_checks_with_quality(
+            {"lint"},
+            [
+                _command(
+                    kind="code",
+                    exit_code=1,
+                    cmd="lint",
+                    disk_exhausted=True,
+                )
+            ],
+            changed_files=["src/app.py"],
+        )
+
+        captured = capsys.readouterr()
+        assert result.rc == 0, f"expected return 0 but got {result.rc!r}"
+        assert captured.out == "", "expected no blocking payload on stdout"
+        assert "code" in captured.err, (
+            f"expected the affected group in the notice but got {captured.err!r}"
+        )
+        result.uncommitted.assert_not_called()
+
     def test_a_marker_from_a_passing_target_cannot_mask_a_real_failure(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
