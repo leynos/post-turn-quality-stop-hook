@@ -94,6 +94,15 @@ class TestResolveTempDirs:
 
         assert disk_mod.resolve_temp_dirs() == ()
 
+    def test_relative_tmpdir_does_not_add_a_process_relative_candidate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A relative TMPDIR is anchored later, not resolved by tempfile."""
+        monkeypatch.setenv("TMPDIR", "scratch")
+        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+
+        assert disk_mod.resolve_temp_dirs() == (Path("scratch"),)
+
     def test_absent_mapping_reads_the_process_environment(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

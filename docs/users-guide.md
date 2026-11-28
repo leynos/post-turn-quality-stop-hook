@@ -257,9 +257,11 @@ The recognized reports are `No space left on device`, `os error 28`, and
 textual test, as the issue specifies. Output cannot show whether the phrase is
 a live report or a quoted expectation, so a diagnostic that merely mentions one
 of these strings — a test assertion, a lint message, a traceback excerpt — is
-also treated as exhaustion. The next turn re-runs the gates after space is
-freed, so the cost of such a match is one deferred report, not a lost failure.
-Any other output still blocks.
+also treated as exhaustion. A one-off match costs one deferred report, because
+the next turn re-runs the gates. A diagnostic that prints one of these strings
+on every run — a lint message naming `ENOSPC`, for example — keeps matching
+until that diagnostic or its output changes, so its blocking report stays
+suppressed. Any output without one of the three strings still blocks.
 
 Classification reads the untruncated output both before and after ANSI escapes
 are stripped: the raw text keeps evidence that stripping would remove, and the

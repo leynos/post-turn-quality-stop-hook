@@ -121,10 +121,11 @@ Obligations, and the evidence that discharges each:
 - A probe failure is returned, not raised, and does not stop the run.
   `TestCheckFreeSpace::test_probe_errors_are_returned_separately` and
   `tests/test_quality_stage.py::TestPrepareRunStopChecks::test_probe_failure_...`.
-- The pattern matches the three documented spellings and rejects near-misses
-  such as `MYENOSPC`. A bare `ENOSPC` line reports a failure, while a
-  diagnostic that merely names the identifier, such as `Undefined name ENOSPC`,
-  does not. `tests/test_disk_space.py` matcher cases.
+- The pattern matches the three documented spellings anywhere in the output
+  and rejects near-misses such as `MYENOSPC`. Identifier mentions and quoted
+  expectations also match, by design; the guides state that limitation.
+  `tests/test_disk_space.py` matcher cases and
+  `test_matching_is_textual_by_design`.
 - A grouped invocation is one failure unit: exhaustion in its combined
   output makes it indeterminate, and a genuine failure in another group still
   blocks. `TestRunStopChecksDiskExhaustion`.

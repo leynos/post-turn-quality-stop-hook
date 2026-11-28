@@ -35,12 +35,15 @@ _BYTES_PER_MIB = _BYTES_PER_KIB * _BYTES_PER_KIB
 #: errno name that compilers and package managers print directly.
 #:
 #: This is deliberately a textual test, exactly as the issue specifies. Output
-#: cannot say whether the phrase is a live report or a quoted expectation, and
-#: every attempt to infer that from wording (identifier mentions, assertions,
+#: cannot say whether the phrase is a live report or a quotation, and every
+#: attempt to infer that from wording (identifier mentions, assertions,
 #: tracebacks, inotify limits) left another ordinary diagnostic misclassified.
-#: The next turn re-runs the gates after space is freed, so a quoted phrase
-#: costs one deferred report rather than a lost failure. The word boundary
-#: keeps a longer identifier such as ``NOENOSPC`` from matching.
+#: The accepted cost is that a diagnostic which prints one of these strings —
+#: a lint message naming ``ENOSPC``, for example — keeps allowing the stop on
+#: every turn until that diagnostic or the output classification changes. The
+#: alternative, refusing to recognise textual evidence, reintroduces the
+#: full-disk loop the issue exists to remove. The word boundary keeps a longer
+#: identifier such as ``NOENOSPC`` from matching.
 _DISK_EXHAUSTION = re.compile(
     r"no space left on device|\benospc\b|\bos error 28\b",
     re.IGNORECASE,
@@ -173,6 +176,13 @@ def resolve_temp_dirs(
     )
     dirs = tuple(dict.fromkeys(named))
     if environ is not None:
+        return dirs
+    # ``tempfile.gettempdir`` honours TMPDIR. When that variable is set, the
+    # named value already covers the volume the children use; asking for the
+    # platform default as well would resolve a relative TMPDIR against the
+    # launcher's directory and probe a volume the build never writes to. The
+    # platform directory is an extra candidate only when TMPDIR is unset.
+    if env.get("TMPDIR", "").strip():
         return dirs
     return tuple(dict.fromkeys((*dirs, *_platform_temp_dir())))
 
