@@ -231,7 +231,7 @@ class TestCheckFreeSpace:
         "rustc: os error 28",
         "OS error 28",
         "ENOSPC",
-        "  enospc  \n",
+        '{"error": "No space left on device"}',
         "thread 'main' panicked: ENOSPC (os error 28)",
     ],
 )

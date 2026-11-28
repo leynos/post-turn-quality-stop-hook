@@ -164,13 +164,16 @@ matches the exhaustion pattern. It matches both the raw and ANSI-stripped text,
 and only afterwards truncates for capture, so neither stripping nor truncation
 can hide the evidence. The result is recorded in
 `CommandResult.disk_exhausted`. A zero exit, the empty-target sentinel, and a
-missing executable are never marked. `ENOSPC` is accepted as a whole line or
-where it is the reported error value (after a colon, equals sign, `errno`, or
-opening bracket; wrapped or followed by a colon; or after a write/failure
-verb), and a phrase such as `ENOSPC is not defined` withdraws it. An unrelated
-diagnostic that merely names the identifier therefore keeps its ordinary
-failure authority. The whole-line rule uses `[^\S\n]` rather than `\s`, so a
-run of blank lines cannot make the scan quadratic.
+missing executable are never marked. `ENOSPC` is accepted as an unindented line
+of its own or where it is the reported error value (after a colon, equals sign,
+`errno`, or opening bracket; wrapped or followed by a colon; or after a
+write/failure verb), and a phrase such as `ENOSPC is not defined` withdraws it.
+A line carrying an assertion or comparison (`assert`, `expected`, `==`) is an
+expectation and is skipped, as is an indented traceback source excerpt. An
+unrelated diagnostic that merely names the identifier therefore keeps its
+ordinary failure authority. Matching is line by line with a fixed number of
+searches per line, so neither a long line nor a run of blank lines can make the
+scan quadratic.
 
 A grouped invocation is one result and one failure unit. Its single exit status
 cannot attribute a mixed output to individual targets, and splitting every

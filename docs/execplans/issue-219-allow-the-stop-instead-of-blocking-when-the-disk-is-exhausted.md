@@ -235,14 +235,18 @@ correctness is not verified here.
   stripping would remove; the stripped text rejoins a phrase split by an escape
   sequence. Only afterwards is the capture truncated. The flag is `False` for a
   zero exit, so a successful command that mentions ENOSPC cannot allow a stop.
-- **Require `ENOSPC` to be a reported value, not a mentioned identifier.** A
-  bare identifier can appear in an unrelated diagnostic, and matching it would
-  mask a real failure. A whole-line `ENOSPC`, or one in a report shape (after a
-  colon, equals sign, `errno`, or opening bracket; wrapped or followed by a
-  colon; or after a write/failure verb), counts, and an immediate
-  `is not defined`/`undeclared` phrase withdraws it. The other two spellings
-  stay unconditional. The scan is line by line and the whole-line rule excludes
-  newlines from its whitespace class, so the cost stays linear.
+- **Require evidence that names a failure, not text that mentions one.** A
+  bare identifier, a quoted expectation, or a traceback source excerpt can all
+  contain the phrase without reporting a write failure, and treating any of
+  them as exhaustion would mask a real failure. The matcher judges the output
+  line by line. A line carrying an assertion or comparison (`assert`,
+  `expected`, `==`) is an expectation and is skipped. `ENOSPC` counts as an
+  unindented line of its own or in a report shape (after a colon, equals sign,
+  `errno`, or opening bracket; wrapped or followed by a colon; or after a
+  write/failure verb), and an immediate `is not defined`/`undeclared` phrase
+  withdraws it; an indented traceback excerpt does not count. The other two
+  spellings count on any non-expectation line. A fixed number of searches per
+  line keeps the cost linear.
 - **Keep each group as one failure unit (reversal).** A third review round
   showed that re-running an exhausted group per target can itself lose a
   genuine diagnostic: the re-run may hit the full disk before rediscovering it.

@@ -30,15 +30,25 @@ DEFAULT_MIN_FREE_MB = 100
 _BYTES_PER_KIB = 1024
 _BYTES_PER_MIB = _BYTES_PER_KIB * _BYTES_PER_KIB
 
-#: Unambiguous failure text, plus a line that is only the errno name. The
-#: inner whitespace class excludes newlines: with ``re.MULTILINE``, plain
-#: ``\s*`` would consume blank lines at every line start and make the search
-#: quadratic on a long run of blank lines.
+#: Unambiguous failure text, matched line by line.
 _DISK_EXHAUSTION = re.compile(
-    r"no space left on device"
-    r"|\bos error 28\b"
-    r"|^[^\S\n]*enospc[^\S\n]*$",
-    re.IGNORECASE | re.MULTILINE,
+    r"no space left on device|\bos error 28\b",
+    re.IGNORECASE,
+)
+
+#: A line that is only the errno name reports a write failure. Requiring
+#: column zero keeps a Python traceback's indented source excerpt, which can
+#: also be a bare ``ENOSPC``, out of the classification.
+_STANDALONE_ENOSPC = re.compile(r"^enospc$", re.IGNORECASE)
+
+#: A line that asserts or compares against the phrase is describing an
+#: expected value, not reporting a write failure: ``assert message == "No
+#: space left on device"``. The word boundaries keep ``unexpected`` from
+#: suppressing a genuine report.
+_EXPECTATION = re.compile(
+    r"\b(?:assert|assert_eq|assert_ne|expected|expects?|want|wanted|actual)\b"
+    r"|==|!=",
+    re.IGNORECASE,
 )
 
 #: Shapes in which ``ENOSPC`` is the reported error value rather than an
@@ -244,16 +254,21 @@ def check_free_space(paths: cabc.Iterable[Path], *, minimum_bytes: int) -> Space
 def shows_disk_exhaustion(text: str) -> bool:
     """Return whether captured output reports a full disk.
 
-    The unambiguous phrases are searched once. ``ENOSPC`` is judged line by
-    line, with one search for a report shape and at most one for an identifier
-    mention, so a long output line cannot make the scan quadratic.
+    The output is judged line by line, with at most four searches per line,
+    so a long or blank-heavy stream cannot make the scan quadratic. A line
+    that asserts or compares against the phrase is an expectation, not
+    evidence, and keeps its ordinary failure authority.
     """
-    if _DISK_EXHAUSTION.search(text):
-        return True
-    return any(
-        _ENOSPC_REPORT.search(line) and not _ENOSPC_MENTION.search(line)
-        for line in text.splitlines()
-    )
+    for line in text.splitlines():
+        if _STANDALONE_ENOSPC.match(line):
+            return True
+        if _EXPECTATION.search(line):
+            continue
+        if _DISK_EXHAUSTION.search(line):
+            return True
+        if _ENOSPC_REPORT.search(line) and not _ENOSPC_MENTION.search(line):
+            return True
+    return False
 
 
 def format_bytes(size: int) -> str:
