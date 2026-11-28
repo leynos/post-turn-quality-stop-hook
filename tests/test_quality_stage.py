@@ -1438,6 +1438,37 @@ class TestClassifierThroughPipeline:
             f"expected the skip notice on stderr but got {captured.err!r}"
         )
 
+    def test_captured_split_watch_limit_output_still_blocks(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A split watch-limit report is not exhaustion and blocks."""
+        rc = self._run(
+            stderr=(
+                "npm ERR! code ENOSPC\n"
+                "npm ERR! System limit for number of file watchers reached\n"
+            )
+        )
+
+        captured = capsys.readouterr()
+        assert rc == 0, f"expected return 0 but got {rc!r}"
+        payload = json.loads(captured.out)
+        assert payload["decision"] == "block", (
+            f"expected a blocking decision but got {payload['decision']!r}"
+        )
+
+    def test_captured_unknown_rule_code_still_blocks(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A lint diagnostic naming a rule code does not allow the stop."""
+        rc = self._run(stderr="lint: unknown rule code ENOSPC\n")
+
+        captured = capsys.readouterr()
+        assert rc == 0, f"expected return 0 but got {rc!r}"
+        payload = json.loads(captured.out)
+        assert payload["decision"] == "block", (
+            f"expected a blocking decision but got {payload['decision']!r}"
+        )
+
     def test_captured_watch_limit_output_still_blocks(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:

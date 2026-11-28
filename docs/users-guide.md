@@ -273,9 +273,10 @@ The recognized reports are `No space left on device` and `os error 28`, matched
 case-insensitively on any line. `ENOSPC` additionally has to be the reported
 error value: a whole line of its own, or introduced by a colon, equals sign,
 `errno`, or an opening bracket, wrapped or followed by a colon, following a
-write or failure verb, following `error`/`errno` (optionally with `code`), or as
-`code ENOSPC` (the npm form), with an error, write, or disk word on the same
-line where the `code` form does not already supply it. Identifier diagnostics
+write or failure verb, following `error`/`errno` (optionally with `code`), or
+in the npm form `npm ERR! code ENOSPC`, with an error, write, or disk word on
+the same line where the npm form does not already supply it. A bare
+`code ENOSPC` in an unrelated diagnostic does not count. Identifier diagnostics
 such as `Undefined name ENOSPC` do not count. Source excerpts are skipped:
 indented lines inside a Python traceback and pytest's `>`-marked failing source
 line, which may quote the phrase. The traceback's unindented exception line is
@@ -283,8 +284,9 @@ still judged. A line that states an expected value —
 `assert message == "No space left on device"`, `Expected: …`, or an
 `assertion failed` header — is also skipped. An inotify watch-limit `ENOSPC`
 (`System limit for number of file watchers reached`, or an `inotify_add_watch`
-failure) is a different resource and does not count; the word `inotify` in a
-path does not suppress a genuine report.
+failure) is a different resource and does not count, including when an npm
+`code ENOSPC` line precedes the watch-limit detail. A path that merely contains
+words such as `inotify`, `watch`, or `limit` does not suppress a genuine report.
 
 One case is an acknowledged exception to "never mask real failures": when a
 single target invocation fails and its output contains a marker — including

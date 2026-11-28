@@ -425,6 +425,11 @@ def test_shows_disk_exhaustion_recognizes_known_messages(text: str) -> None:
         "    ENOSPC",
         "Error: ENOSPC: System limit for number of file watchers reached",
         "inotify_add_watch: No space left on device",
+        "lint: unknown rule code ENOSPC",
+        (
+            "npm ERR! code ENOSPC\n"
+            "npm ERR! System limit for number of file watchers reached"
+        ),
         (
             "Traceback (most recent call last):\n"
             '  File "x.py", line 3, in <module>\n'

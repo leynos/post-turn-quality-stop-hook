@@ -343,6 +343,28 @@ class TestDiskExhaustionClassification:
             f"expected the npm report to classify but got {result!r}"
         )
 
+    def test_an_unknown_rule_code_is_not_exhaustion(self) -> None:
+        """A bare code mention in a lint diagnostic does not classify."""
+        result = self._run(1, stderr="lint: unknown rule code ENOSPC\n")
+
+        assert result.disk_exhausted is False, (
+            f"expected the lint diagnostic not to classify but got {result!r}"
+        )
+
+    def test_a_split_watch_limit_report_is_not_exhaustion(self) -> None:
+        """The npm errno line belongs to the watch-limit line below it."""
+        result = self._run(
+            1,
+            stderr=(
+                "npm ERR! code ENOSPC\n"
+                "npm ERR! System limit for number of file watchers reached\n"
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the split watch limit not to classify but got {result!r}"
+        )
+
     def test_an_error_code_enospc_report_is_exhaustion(self) -> None:
         """The "error code ENOSPC" report form is recognized."""
         result = self._run(1, stderr="error code ENOSPC\n")

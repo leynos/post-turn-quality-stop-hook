@@ -62,10 +62,11 @@ _ENOSPC_CONTEXT = re.compile(
     re.IGNORECASE,
 )
 
-#: Package managers report the errno as a code: ``npm ERR! code ENOSPC``.
-#: This shape is self-sufficient, because ``npm ERR!`` carries no word from
-#: the context list.
-_ENOSPC_CODE = re.compile(r"\bcode\s+enospc\b", re.IGNORECASE)
+#: npm reports the errno as a code: ``npm ERR! code ENOSPC``. The npm prefix
+#: is required; a bare ``code ENOSPC`` can be an unrelated diagnostic such as
+#: ``unknown rule code ENOSPC``. The shape is self-sufficient because
+#: ``npm ERR!`` carries no word from the context list.
+_ENOSPC_CODE = re.compile(r"\bnpm ERR!\s*code\s+enospc\b", re.IGNORECASE)
 
 #: A report shape can still be an identifier diagnostic, as in ``error:
 #: ENOSPC is not defined``. The phrase immediately after the token says so.
@@ -382,9 +383,16 @@ def shows_disk_exhaustion(text: str) -> bool:
     markers, not reports, so they are skipped. The traceback's final exception
     line is not indented and is still judged, which keeps a genuine
     ``OSError: [Errno 28] ...`` report.
+
+    A watch-limit report can be split over two lines, with the errno on the
+    first and the reason on the second. When any watch-limit line is present,
+    a bare npm code line is treated as that report's errno rather than as disk
+    exhaustion.
     """
+    lines = text.splitlines()
+    has_watch_limit = any(_WATCH_LIMIT.search(line) for line in lines)
     in_traceback = False
-    for line in text.splitlines():
+    for line in lines:
         if "traceback (most recent call last)" in line.casefold():
             in_traceback = True
             continue
@@ -392,12 +400,12 @@ def shows_disk_exhaustion(text: str) -> bool:
             if line[:1].isspace():
                 continue
             in_traceback = False
-        if _line_reports_exhaustion(line):
+        if _line_reports_exhaustion(line, has_watch_limit=has_watch_limit):
             return True
     return False
 
 
-def _line_reports_exhaustion(line: str) -> bool:
+def _line_reports_exhaustion(line: str, *, has_watch_limit: bool) -> bool:
     """Return whether one output line reports disk exhaustion."""
     if _STANDALONE_ENOSPC.match(line):
         return True
@@ -408,7 +416,7 @@ def _line_reports_exhaustion(line: str) -> bool:
     if _DISK_EXHAUSTION.search(line):
         return True
     if _ENOSPC_CODE.search(line) and _ENOSPC_MENTION.search(line) is None:
-        return True
+        return not has_watch_limit
     return (
         _ENOSPC_REPORT.search(line) is not None
         and _ENOSPC_CONTEXT.search(line) is not None

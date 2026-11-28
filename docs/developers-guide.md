@@ -172,14 +172,17 @@ missing executable are never marked. The pattern is applied to the untruncated
 raw and stripped streams, line by line. `No space left on device` and
 `os error 28` match on any line. `ENOSPC` must be the reported error value — a
 whole line, after a colon, equals sign, `errno`, or opening bracket, wrapped or
-followed by a colon, or after a write/failure verb — with an error, write, or
-disk word on the same line, and without an identifier-mention phrase.
-Expectation lines (`assert`, `assertion failed`, `Expected:`, spaced
-comparisons) and inotify watch-limit reports are rejected first. Source
-excerpts are skipped: indented lines inside a Python traceback and pytest's
-`>`-marked failing source line; the unindented exception line is still judged.
-These rules keep a quoted phrase, a lint message naming the identifier, a
-source excerpt, and a watch limit from suppressing a real failure.
+followed by a colon, after a write/failure verb, after `error`/`errno`, or in
+the npm form `npm ERR! code ENOSPC` — with an error, write, or disk word on the
+same line, and without an identifier-mention phrase. A bare `code ENOSPC` is
+not enough. Expectation lines (`assert`, `assertion failed`, `Expected:`,
+spaced comparisons) and inotify watch-limit reports are rejected first, and
+when a watch-limit line is present anywhere in the output an npm code line is
+treated as that report's errno. Source excerpts are skipped: indented lines
+inside a Python traceback and pytest's `>`-marked failing source line; the
+unindented exception line is still judged. These rules keep a quoted phrase, a
+lint message naming the identifier, a source excerpt, and a watch limit from
+suppressing a real failure.
 
 One case is an acknowledged exception to the no-masking rule: a single target
 invocation includes its prerequisites' output, and text cannot prove which line
