@@ -267,6 +267,21 @@ class TestResolveTempDirs:
 
         assert disk_mod.resolve_temp_dirs() == (missing, fallback)
 
+    def test_an_absolute_tmpdir_with_trailing_space_is_probed_as_given(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Stripping the value must not judge a different directory."""
+        actual = tmp_path / "scratch "
+        actual.mkdir()
+        conventional = tmp_path / "conventional"
+        conventional.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional,))
+        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(conventional))
+        monkeypatch.setenv("TMPDIR", str(actual))
+        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+
+        assert disk_mod.resolve_temp_dirs() == (actual,)
+
     def test_relative_tmpdir_does_not_add_a_process_relative_candidate(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

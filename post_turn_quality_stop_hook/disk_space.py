@@ -262,9 +262,11 @@ def resolve_temp_dirs(
     # A relative TMPDIR cannot be judged before the repository is known; it is
     # anchored and probed later, and the caller adds the platform fallback if
     # the anchored directory turns out to be unusable.
-    tmpdir_value = env.get("TMPDIR", "").strip()
-    if tmpdir_value:
-        tmpdir = Path(tmpdir_value)
+    tmpdir_raw = env.get("TMPDIR", "")
+    if tmpdir_raw.strip():
+        # Probe the value as given: a trailing space is a legal directory
+        # character, and stripping it here would judge a different directory.
+        tmpdir = Path(tmpdir_raw)
         if not tmpdir.is_absolute():
             return dirs
         if tmpdir.is_dir() and _probe_temp_dir(tmpdir) == "usable":

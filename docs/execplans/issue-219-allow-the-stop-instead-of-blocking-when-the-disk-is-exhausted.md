@@ -254,6 +254,10 @@ correctness is not verified here.
       inaccessible directory and selects a usable or full one, and
       `build_temp_dir` preserves the original `TMPDIR` value including a
       trailing space. Regression tests added at unit and pipeline levels.
+- [x] 2026-11-29 Fifteenth assessment: the absolute `TMPDIR` usability check
+      preserves the original value, so a trailing space does not make the
+      resolver judge a different directory. Process-environment regression
+      test added.
 - [ ] Re-run gates; re-request the assessment; then readiness, formal review,
       merge.
 
