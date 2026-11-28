@@ -205,6 +205,26 @@ class TestResolveTempDirs:
 
         assert disk_mod.resolve_temp_dirs() == (conventional,)
 
+    def test_a_full_later_candidate_is_found_after_an_inaccessible_first(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """An inaccessible /tmp does not hide a full /var/tmp."""
+        inaccessible = tmp_path / "tmp"
+        full = tmp_path / "var-tmp"
+        inaccessible.mkdir()
+        full.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (inaccessible, full))
+        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", unavailable_temp_dir)
+        monkeypatch.setattr(
+            disk_mod,
+            "_probe_temp_dir",
+            lambda path: "full" if path == full else "unusable",
+        )
+        monkeypatch.delenv("TMPDIR", raising=False)
+        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+
+        assert disk_mod.resolve_temp_dirs() == (full,)
+
     def test_relative_tmpdir_does_not_add_a_process_relative_candidate(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -361,6 +381,7 @@ class TestCheckFreeSpace:
         '{"error": "No space left on device"}',
         "OSError: [Errno 28] No space left on device: '/repo/inotify/cache'",
         "OSError: [Errno 28] No space left on device: '/repo/inotify/limit/cache'",
+        "OSError: [Errno 28] No space left on device: '/repo/watch-limit/cache'",
         "rustc: os error 28",
         "OS error 28",
         "ENOSPC",

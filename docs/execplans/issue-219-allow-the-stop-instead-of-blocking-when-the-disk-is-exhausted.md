@@ -220,6 +220,10 @@ correctness is not verified here.
       conventional directory is excluded. End-to-end classifier tests connect
       captured output to the pipeline decision for exhaustion, watch limits,
       and the acknowledged prerequisite exception.
+- [x] 2026-11-28 Seventh assessment: the watch-limit exclusion is now a
+      finite set of known messages (so `/repo/watch-limit/cache` classifies),
+      and a failed selection skips inaccessible candidates to find a later
+      full one. Regression tests added for both.
 - [ ] Re-run gates; re-request the assessment; then readiness, formal review,
       merge.
 

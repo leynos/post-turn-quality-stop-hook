@@ -89,8 +89,8 @@ _SOURCE_EXCERPT = re.compile(r"^\s*>")
 #: with advice to free disk space. The limit must be named: a path such as
 #: ``/repo/inotify/cache`` in a genuine exhaustion report is not an exclusion.
 _WATCH_LIMIT = re.compile(
-    r"\b(?:file watchers?|watches|watch)\b[^/\n]{0,40}?\blimit\b"
-    r"|\blimit\b[^/\n]{0,40}?\b(?:file watchers?|watches|watch)\b"
+    r"\bSystem limit for number of file watchers\b"
+    r"|\b(?:inotify )?(?:file )?watch(?:er)?s? limit (?:reached|exceeded)\b"
     r"|\binotify_add_watch\b"
     r"|\bmax_user_watches\b",
     re.IGNORECASE,
@@ -284,9 +284,14 @@ def _conventional_temp_dir(selected: Path | None) -> Path | None:
         outcome = _probe_temp_dir(path)
         if outcome == "full":
             return path
-        if selected is None and outcome == "usable":
+        if selected is not None:
+            # A healthy directory was selected, so an unused fallback must not
+            # be measured.
+            return None
+        if outcome == "usable":
             return path
-        return None
+        # No directory could be selected and this candidate is inaccessible:
+        # check the next one, because a later candidate may be full.
     return None
 
 

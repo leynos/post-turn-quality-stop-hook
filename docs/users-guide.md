@@ -251,11 +251,12 @@ byte to that directory fails for lack of space. That covers the case where
 `/var/tmp`, while a tool still writes to `/tmp`. A conventional directory that
 is merely inaccessible, or one that is neither selected nor full, is not
 measured, so an unused volume cannot skip the gates. When no directory can be
-selected at all, a usable conventional directory is measured and one that is
-inaccessible is not. A relative value is resolved against the repository root,
-which is the working directory of the build commands. When no temporary
-directory can be determined — for example because a full disk leaves no usable
-candidate — the hook measures the repository volume alone rather than raising.
+selected at all, inaccessible candidates are skipped and the next conventional
+candidate is checked; a usable one is measured and a full one stops the gates.
+A relative value is resolved against the repository root, which is the working
+directory of the build commands. When no temporary directory can be determined
+— for example because a full disk leaves no usable candidate — the hook
+measures the repository volume alone rather than raising.
 
 `POST_TURN_MIN_FREE_MB` defaults to `100`. A value of `0` disables the
 pre-check. Negative or malformed values fall back to the default. A volume with
