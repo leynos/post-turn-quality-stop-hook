@@ -149,7 +149,9 @@ case-insensitively.
 
 `pipeline.prepare_run_stop_checks` runs the probe immediately after resolving
 the repository root and before collecting Git facts, so a full disk costs one
-probe rather than a fetch and a failed build. A low volume returns
+probe rather than a fetch and a failed build. Relative temporary paths are
+anchored to the repository root, which is the working directory of the build
+commands, rather than to the launcher's directory. A low volume returns
 `PreparationStop` carrying a notice; `run_stop_checks` writes the notice to
 standard error and returns `0`. The `free_space` parameter defaults to `None`,
 which skips the probe, so direct callers are unchanged; the production path
@@ -158,19 +160,29 @@ disables the probe. `StopCheckOptions.temp_dirs` carries the directories
 `parse_env` resolved from the injected environment mapping.
 
 `execution.run_build_targets` classifies a non-zero exit whose stdout or stderr
-matches the exhaustion pattern. It matches both the raw and ANSI- stripped
-text, and only afterwards truncates for capture, so neither stripping nor
-truncation can hide the evidence. The result is recorded in
+matches the exhaustion pattern. It matches both the raw and ANSI-stripped text,
+and only afterwards truncates for capture, so neither stripping nor truncation
+can hide the evidence. The result is recorded in
 `CommandResult.disk_exhausted`. A zero exit, the empty-target sentinel, and a
-missing executable are never marked. `QualityEvaluation` treats the
-classification, or an enumeration-error message that matches the pattern, as a
-failure for blocking purposes; `indeterminate` is true only when failures exist
-and all of them report exhaustion. `blocked` is then false, so
-`run_quality_checks_if_needed` returns `QualityStop`. `run_stop_checks` writes
-its notice, returns `0`, and skips the branch gates, which could otherwise
-block on the same full disk. A mixed failure — one group exhausted and another
-failing for a real reason — keeps blocking, because a real failure must not be
-masked.
+missing executable are never marked. The pattern accepts `ENOSPC` as a whole
+line or beside error context, so an unrelated diagnostic that merely names the
+identifier keeps its ordinary failure authority.
+
+A grouped invocation is one result, but it cannot attribute a mixed failure to
+its targets. `quality._run_group` therefore re-runs an exhausted group one
+target at a time and uses the individual results whenever any of them failed.
+If every target passes, the group failure is kept with `disk_exhausted`
+cleared, because an unexplained failure must still block. The re-run costs
+extra work only when exhaustion was already reported.
+
+`QualityEvaluation` treats the classification, or an enumeration-error message
+that matches the pattern, as a failure for blocking purposes; `indeterminate`
+is true only when failures exist and all of them report exhaustion. `blocked`
+is then false, so `run_quality_checks_if_needed` returns `QualityStop`.
+`run_stop_checks` writes its notice, returns `0`, and skips the branch gates,
+which could otherwise block on the same full disk. A mixed failure — one group
+exhausted and another failing for a real reason — keeps blocking, because a
+real failure must not be masked.
 
 The stdout contract is unchanged: blocking JSON is the only stdout output.
 Notices use standard error so a runner that logs that stream cannot mistake a

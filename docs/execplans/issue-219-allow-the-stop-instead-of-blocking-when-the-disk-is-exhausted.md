@@ -122,7 +122,14 @@ Obligations, and the evidence that discharges each:
   `TestCheckFreeSpace::test_probe_errors_are_returned_separately` and
   `tests/test_quality_stage.py::TestPrepareRunStopChecks::test_probe_failure_...`.
 - The pattern matches the three documented spellings and rejects near-misses
-  such as `MYENOSPC`. `tests/test_disk_space.py` matcher cases.
+  such as `MYENOSPC`. A bare `ENOSPC` line reports a failure, while a
+  diagnostic that merely names the identifier, such as `Undefined name ENOSPC`,
+  does not. `tests/test_disk_space.py` matcher cases.
+- An exhausted grouped invocation is attributed per target, and a genuine
+  failure inside it still blocks. `TestQualityUnits` attribution cases and
+  `TestRunStopChecksDiskExhaustion::test_a_genuine_failure_inside_an_exhausted_invocation_blocks`.
+- A relative temporary path is measured against the repository root.
+  `TestPrepareRunStopChecks::test_relative_temporary_paths_are_anchored_to_the_repository`.
 - Classification reads pre-truncation, pre-strip output: a marker in the middle
   of a 40 000-character stream and a colour-wrapped marker both classify.
   `tests/test_execution.py::TestDiskExhaustionClassification`.
@@ -175,6 +182,9 @@ correctness is not verified here.
 - [x] 2026-11-28 First `coderabbit review --agent` round: six findings, all
       verified and repaired; `FreeSpacePolicy` and multi-directory probing
       came out of it.
+- [x] 2026-11-28 Second `coderabbit review --agent` round: three findings
+      (relative temp paths, per-invocation attribution, bare `ENOSPC`), all
+      verified and repaired.
 - [ ] Re-run gates and the review loop; then readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -199,6 +209,9 @@ correctness is not verified here.
 - An escape sequence written *inside* the exhaustion phrase splits it, so a
   raw-only match misses it: `No space left on \x1b[31mdevice` does not match,
   but its stripped form does. Classification now checks both forms.
+- A single grouped invocation can hide a genuine failure beside a real write
+  failure. Per-group boolean attribution is not enough evidence, so an
+  exhausted group is re-run per target.
 
 ## Decision log
 
@@ -219,6 +232,20 @@ correctness is not verified here.
 - **`QualityStop` as a distinct outcome.** Returning a sentinel `HookState`
   would have made "blocked" ambiguous with "nothing to report"; a separate type
   keeps the orchestrator's match exhaustive.
+- **Attribute exhaustion per target by re-running the group.** A grouped make
+  invocation can contain both a genuine diagnostic and a write failure, and its
+  single exit status cannot separate them. Re-running only an exhausted group
+  one target at a time keeps a real failure blocking at the cost of extra work
+  on the rare path. If every target passes, the unexplained group failure is
+  kept with the flag cleared, so it still blocks.
+- **Require context for `ENOSPC`.** A bare identifier can appear in an
+  unrelated diagnostic, and matching it would mask a real failure. A whole-line
+  `ENOSPC` or one beside error/write/disk words still counts, and the other two
+  spellings stay unconditional.
+- **Anchor relative temporary paths to the repository.** `parse_env` runs
+  before the repository is known, so resolving there would use the launcher's
+  directory while builds run in the repository. Resolution happens at probe
+  time instead.
 - **Skip branch gates on an indeterminate quality result.** They could block on
   the same full disk, which is exactly the loop this change removes.
 - **Probe every named temporary volume, not one.** The issue names
@@ -234,6 +261,20 @@ correctness is not verified here.
 - **`QualityStop` as a distinct outcome.** Returning a sentinel `HookState`
   would have made "blocked" ambiguous with "nothing to report"; a separate type
   keeps the orchestrator's match exhaustive.
+- **Attribute exhaustion per target by re-running the group.** A grouped make
+  invocation can contain both a genuine diagnostic and a write failure, and its
+  single exit status cannot separate them. Re-running only an exhausted group
+  one target at a time keeps a real failure blocking at the cost of extra work
+  on the rare path. If every target passes, the unexplained group failure is
+  kept with the flag cleared, so it still blocks.
+- **Require context for `ENOSPC`.** A bare identifier can appear in an
+  unrelated diagnostic, and matching it would mask a real failure. A whole-line
+  `ENOSPC` or one beside error/write/disk words still counts, and the other two
+  spellings stay unconditional.
+- **Anchor relative temporary paths to the repository.** `parse_env` runs
+  before the repository is known, so resolving there would use the launcher's
+  directory while builds run in the repository. Resolution happens at probe
+  time instead.
 
 ## Outcomes & retrospective
 

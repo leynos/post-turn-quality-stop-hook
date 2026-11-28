@@ -30,14 +30,28 @@ DEFAULT_MIN_FREE_MB = 100
 _BYTES_PER_KIB = 1024
 _BYTES_PER_MIB = _BYTES_PER_KIB * _BYTES_PER_KIB
 
+#: Words that turn a mention of ``ENOSPC`` into a report about it. A bare
+#: identifier can appear in a diagnostic for an unrelated reason — a lint
+#: failure such as "Undefined name ENOSPC" — and treating that as disk
+#: exhaustion would mask a real failure. ``error: ENOSPC``, ``[Errno 28]
+#: ENOSPC``, and "failed to write: ENOSPC" all carry one of these words.
+_ENOSPC_CONTEXT = (
+    r"errno|error|errors|write|writes|writing|written|failed|failure|disk|space"
+)
+
 #: Placeholders written by the operating system when a write fails for lack of
-#: space. GNU libc and Rust use the "no space left"/"os error 28" spellings;
-#: ``ENOSPC`` is the errno name that tools such as compilers and package
-#: managers print directly. The word boundary keeps a longer identifier such
-#: as ``NOENOSPC`` from matching.
+#: space. GNU libc and Rust use the "no space left" and "os error 28"
+#: spellings; ``ENOSPC`` is the errno name that tools print directly, but it
+#: is matched only as a whole line or beside context that makes it a failure
+#: report. The word boundary keeps a longer identifier such as ``NOENOSPC``
+#: from matching.
 _DISK_EXHAUSTION = re.compile(
-    r"no space left on device|\benospc\b|\bos error 28\b",
-    re.IGNORECASE,
+    r"no space left on device"
+    r"|\bos error 28\b"
+    r"|^\s*enospc\s*$"
+    rf"|\benospc\b.*\b(?:{_ENOSPC_CONTEXT})\b"
+    rf"|\b(?:{_ENOSPC_CONTEXT})\b.*\benospc\b",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 _BINARY_UNITS = ("KiB", "MiB", "GiB", "TiB")

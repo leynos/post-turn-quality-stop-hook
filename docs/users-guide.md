@@ -235,9 +235,11 @@ Temporary-directory candidates are read from `CLAUDE_CODE_TMPDIR` and `TMPDIR`.
 Both are measured when a launch sets them, so two variables pointing at
 different volumes cannot hide a full one. The platform default from
 `tempfile.gettempdir()` is also measured, because children may still write
-there when only `CLAUDE_CODE_TMPDIR` is set. When no temporary directory can be
-determined — for example because a full disk leaves no usable candidate — the
-hook measures the repository volume alone rather than raising.
+there when only `CLAUDE_CODE_TMPDIR` is set. A relative value is resolved
+against the repository root, which is the working directory of the build
+commands. When no temporary directory can be determined — for example because a
+full disk leaves no usable candidate — the hook measures the repository volume
+alone rather than raising.
 
 `POST_TURN_MIN_FREE_MB` defaults to `100`. A value of `0` disables the
 pre-check. Negative or malformed values fall back to the default. A volume with
@@ -246,15 +248,25 @@ measured, the hook logs a warning and continues rather than assuming the worst.
 
 After a target runs, its captured standard output and standard error are
 classified. When the target exits non-zero and either stream reports disk
-exhaustion (`No space left on device`, `ENOSPC`, or `os error 28`, matched
-case-insensitively), the run is indeterminate rather than failed. The hook
-writes a notice naming the affected target groups and the repository, and
-allows the stop. Standard output stays empty.
+exhaustion, the run is indeterminate rather than failed. The hook writes a
+notice naming the affected target groups and the repository, and allows the
+stop. Standard output stays empty.
+
+The recognized reports are `No space left on device`, `os error 28`, and
+`ENOSPC`, matched case-insensitively. `ENOSPC` is accepted as a line of its own
+or beside error context such as `error`, `errno`, `write`, or `failed`, so a
+diagnostic that merely names the identifier — for example a lint error reading
+`Undefined name ENOSPC` — still blocks.
 
 Classification reads the untruncated output both before and after ANSI escapes
 are stripped: the raw text keeps evidence that stripping would remove, and the
 stripped text rejoins a phrase split by an escape sequence. Truncation happens
 after both matches, so it cannot hide the evidence either.
+
+A code or Markdown group normally runs as one build invocation. When that
+invocation reports exhaustion, the hook re-runs each target in the group
+separately so a genuine failure that shared the invocation is attributed to its
+own target and still blocks. The re-run happens only on the exhaustion path.
 
 Indeterminacy requires every failure to show disk exhaustion. If any failure
 has another cause, the hook reports the usual blocking JSON payload. Branch

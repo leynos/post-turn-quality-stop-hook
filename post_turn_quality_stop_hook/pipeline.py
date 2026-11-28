@@ -254,6 +254,17 @@ def prepare_run_stop_checks(  # noqa: PLR0911, PLR0913 - one return per outcome
     return PreparationReady(state=state, repo=repo)
 
 
+def _anchored_temp_dirs(repo: Path, temp_dirs: tuple[Path, ...]) -> tuple[Path, ...]:
+    """Resolve relative temporary paths against the build working directory.
+
+    ``parse_env`` cannot do this: it runs before the repository is known, and
+    resolving a relative ``TMPDIR`` against the launcher's directory would
+    measure a volume the build commands, which run in the repository, never
+    write to. Absolute paths pass through unchanged.
+    """
+    return tuple(path if path.is_absolute() else repo / path for path in temp_dirs)
+
+
 def _free_space_stop(
     repo: Path,
     state: HookState,
@@ -269,7 +280,7 @@ def _free_space_stop(
     if free_space is None or not free_space.is_enabled:
         return None
     space = check_free_space(
-        (repo, *free_space.temp_dirs),
+        (repo, *_anchored_temp_dirs(repo, free_space.temp_dirs)),
         minimum_bytes=min_free_bytes(free_space.min_free_mb),
     )
     for probe_error in space.errors:

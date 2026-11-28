@@ -227,10 +227,13 @@ class TestCheckFreeSpace:
         "failed with enospc while writing",
         "rustc: os error 28",
         "OS error 28",
+        "ENOSPC",
+        "  enospc  \n",
+        "thread 'main' panicked: ENOSPC (os error 28)",
     ],
 )
 def test_shows_disk_exhaustion_recognises_known_messages(text: str) -> None:
-    """Each documented disk-exhaustion spelling is recognised."""
+    """Each documented disk-exhaustion spelling is recognized."""
     assert disk_mod.shows_disk_exhaustion(text), (
         f"expected {text!r} to report disk exhaustion"
     )
@@ -245,13 +248,21 @@ def test_shows_disk_exhaustion_recognises_known_messages(text: str) -> None:
         "MYENOSPC",
         "ENOSPCX",
         "os error 280",
+        "F821 Undefined name `ENOSPC`",
+        "The ENOSPC constant is never used",
+        "test_enospc_matches_errors failed",
     ],
 )
 def test_shows_disk_exhaustion_ignores_other_failures(text: str) -> None:
-    """Ordinary failures and near-misses never short-circuit the stop."""
+    """Ordinary failures and bare identifier mentions never short-circuit."""
     assert not disk_mod.shows_disk_exhaustion(text), (
         f"expected {text!r} not to report disk exhaustion"
     )
+
+
+def test_a_bare_enospc_line_is_a_failure_report() -> None:
+    """A line that is only the errno name reports a write failure."""
+    assert disk_mod.shows_disk_exhaustion("lint failed\nENOSPC\n")
 
 
 # ---------------------------------------------------------------------------
