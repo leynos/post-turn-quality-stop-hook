@@ -226,6 +226,8 @@ class TestCheckFreeSpace:
         "error: ENOSPC",
         "failed with enospc while writing",
         "OSError: [Errno 28] ENOSPC",
+        "write error (ENOSPC)",
+        "write failed: ENOSPC: /workspace/unused/cache",
         "rustc: os error 28",
         "OS error 28",
         "ENOSPC",
@@ -253,6 +255,8 @@ def test_shows_disk_exhaustion_recognizes_known_messages(text: str) -> None:
         "error: Undefined name ENOSPC",
         "use of undeclared identifier ENOSPC",
         "ENOSPC is not defined",
+        "error: ENOSPC is not defined",
+        'error: Module "errors" has no attribute "ENOSPC"',
         "The ENOSPC constant is never used",
         "test_enospc_matches_errors failed",
     ],
@@ -269,18 +273,25 @@ def test_a_bare_enospc_line_is_a_failure_report() -> None:
     assert disk_mod.shows_disk_exhaustion("lint failed\nENOSPC\n")
 
 
-def test_a_long_line_is_scanned_linearly(
+def test_a_long_line_with_a_mention_is_scanned_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A single long line is inspected once, not rescanned per context word."""
-    line = '{"error":null},' * 2000
-    counter = mock.Mock(wraps=disk_mod._ENOSPC_CONTEXT)
-    monkeypatch.setattr(disk_mod, "_ENOSPC_CONTEXT", counter)
+    """A long line with an ENOSPC mention costs one report-shape scan."""
+    line = '{"error":null},' * 2000 + " ENOSPC is not defined"
+    counter = mock.Mock(wraps=disk_mod._ENOSPC_REPORT)
+    monkeypatch.setattr(disk_mod, "_ENOSPC_REPORT", counter)
 
     assert not disk_mod.shows_disk_exhaustion(line)
-    assert counter.search.call_count <= 1, (
-        f"expected at most one context scan but got {counter.search.call_count}"
+    assert counter.search.call_count == 1, (
+        f"expected exactly one report scan but got {counter.search.call_count}"
     )
+
+
+def test_many_blank_lines_are_scanned_linearly() -> None:
+    """The whole-line rule does not consume newlines while looking ahead."""
+    blank = "\n" * 20000
+
+    assert not disk_mod.shows_disk_exhaustion(blank)
 
 
 # ---------------------------------------------------------------------------

@@ -253,10 +253,12 @@ notice naming the affected target groups and the repository, and allows the
 stop. Standard output stays empty.
 
 The recognized reports are `No space left on device`, `os error 28`, and
-`ENOSPC`, matched case-insensitively. `ENOSPC` is accepted as a line of its own
-or beside error context such as `error`, `errno`, `write`, or `failed`, so a
-diagnostic that merely names the identifier — for example a lint error reading
-`Undefined name ENOSPC` — still blocks.
+`ENOSPC`, matched case-insensitively. `ENOSPC` is accepted as a line of its
+own, or where it is the reported error value: introduced by a colon, equals
+sign, `errno`, or an opening bracket, wrapped in brackets, followed by a colon,
+or following a write or failure verb. A diagnostic that merely names the
+identifier — for example a lint error reading `Undefined name ENOSPC` or a type
+error reading `has no attribute "ENOSPC"` — still blocks.
 
 Classification reads the untruncated output both before and after ANSI escapes
 are stripped: the raw text keeps evidence that stripping would remove, and the

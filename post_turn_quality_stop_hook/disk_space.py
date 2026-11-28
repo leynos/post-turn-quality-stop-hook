@@ -30,34 +30,35 @@ DEFAULT_MIN_FREE_MB = 100
 _BYTES_PER_KIB = 1024
 _BYTES_PER_MIB = _BYTES_PER_KIB * _BYTES_PER_KIB
 
-#: Unambiguous failure text, plus a line that is only the errno name. These
-#: need no further evidence.
+#: Unambiguous failure text, plus a line that is only the errno name. The
+#: inner whitespace class excludes newlines: with ``re.MULTILINE``, plain
+#: ``\s*`` would consume blank lines at every line start and make the search
+#: quadratic on a long run of blank lines.
 _DISK_EXHAUSTION = re.compile(
-    r"no space left on device|\bos error 28\b|^\s*enospc\s*$",
+    r"no space left on device"
+    r"|\bos error 28\b"
+    r"|^[^\S\n]*enospc[^\S\n]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 
-#: The errno name on its own. It is common in real write failures, but it can
-#: also appear in an unrelated diagnostic, so a line that mentions it is
-#: accepted only with error context and without a mention phrase.
-_ENOSPC = re.compile(r"\benospc\b", re.IGNORECASE)
-
-#: Words that turn a mention of ``ENOSPC`` into a report about it. ``error:
-#: ENOSPC``, ``[Errno 28] ENOSPC``, and "failed to write: ENOSPC" all carry
-#: one of these words.
-_ENOSPC_CONTEXT = re.compile(
-    r"\b(?:errno|error|errors|write|writes|writing|written|failed|failure"
-    r"|disk|space)\b",
+#: Shapes in which ``ENOSPC`` is the reported error value rather than an
+#: identifier that a diagnostic happens to name: introduced by a colon,
+#: equals sign, ``errno``, or an opening bracket; wrapped in brackets or
+#: followed by a colon; or following a write/failure verb. An identifier
+#: diagnostic such as ``Undefined name ENOSPC`` or ``has no attribute
+#: "ENOSPC"`` matches none of these shapes.
+_ENOSPC_REPORT = re.compile(
+    r"(?::|=|\(|\berrno\b[^\n]{0,8}?)\s*enospc\b"
+    r"|\benospc\b\s*(?:\)|\]|:)"
+    r"|\b(?:write|writes|writing|written|failed|failure)\b[^\n]{0,16}?\benospc\b",
     re.IGNORECASE,
 )
 
-#: Phrases that introduce an identifier rather than report its failure, such
-#: as a lint diagnostic reading "Undefined name ENOSPC". A line carrying one
-#: of these keeps its ordinary failure authority even when it also mentions
-#: ``ENOSPC``.
+#: A report shape can still be an identifier diagnostic, as in ``error:
+#: ENOSPC is not defined``. The phrase immediately after the token says so.
 _ENOSPC_MENTION = re.compile(
-    r"\b(?:undefined|undeclared|unknown|unresolved|unused|unrecognized"
-    r"|not defined|not declared|no such)\b",
+    r"\benospc\b\s*(?:is\s+)?(?:not\s+(?:defined|declared|used)"
+    r"|undefined|undeclared)\b",
     re.IGNORECASE,
 )
 
@@ -244,15 +245,13 @@ def shows_disk_exhaustion(text: str) -> bool:
     """Return whether captured output reports a full disk.
 
     The unambiguous phrases are searched once. ``ENOSPC`` is judged line by
-    line, with one search for the token, one for the context, and one for a
-    mention phrase, so a long output line cannot make the scan quadratic.
+    line, with one search for a report shape and at most one for an identifier
+    mention, so a long output line cannot make the scan quadratic.
     """
     if _DISK_EXHAUSTION.search(text):
         return True
     return any(
-        _ENOSPC.search(line)
-        and _ENOSPC_CONTEXT.search(line)
-        and not _ENOSPC_MENTION.search(line)
+        _ENOSPC_REPORT.search(line) and not _ENOSPC_MENTION.search(line)
         for line in text.splitlines()
     )
 

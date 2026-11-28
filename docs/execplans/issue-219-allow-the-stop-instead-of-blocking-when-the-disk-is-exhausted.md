@@ -235,12 +235,14 @@ correctness is not verified here.
   stripping would remove; the stripped text rejoins a phrase split by an escape
   sequence. Only afterwards is the capture truncated. The flag is `False` for a
   zero exit, so a successful command that mentions ENOSPC cannot allow a stop.
-- **Require context for `ENOSPC`.** A bare identifier can appear in an unrelated
-  diagnostic, and matching it would mask a real failure. The scan is line by
-  line: a whole-line `ENOSPC` or one beside error, errno, write, or failure
-  words counts, unless the line reads like an identifier mention (`undefined`,
-  `undeclared`, `unused`, and similar). The other two spellings stay
-  unconditional. Scanning per line also keeps the cost linear in the output.
+- **Require `ENOSPC` to be a reported value, not a mentioned identifier.** A
+  bare identifier can appear in an unrelated diagnostic, and matching it would
+  mask a real failure. A whole-line `ENOSPC`, or one in a report shape (after a
+  colon, equals sign, `errno`, or opening bracket; wrapped or followed by a
+  colon; or after a write/failure verb), counts, and an immediate
+  `is not defined`/`undeclared` phrase withdraws it. The other two spellings
+  stay unconditional. The scan is line by line and the whole-line rule excludes
+  newlines from its whitespace class, so the cost stays linear.
 - **Keep each group as one failure unit (reversal).** A third review round
   showed that re-running an exhausted group per target can itself lose a
   genuine diagnostic: the re-run may hit the full disk before rediscovering it.
