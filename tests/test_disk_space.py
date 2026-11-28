@@ -225,6 +225,20 @@ class TestResolveTempDirs:
 
         assert disk_mod.resolve_temp_dirs() == (full,)
 
+    def test_an_unusable_tmpdir_still_measures_the_platform_fallback(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A missing TMPDIR lets tempfile fall back, so that volume is measured."""
+        missing = tmp_path / "missing-tmp"
+        fallback = tmp_path / "fallback"
+        fallback.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (fallback,))
+        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(fallback))
+        monkeypatch.setenv("TMPDIR", str(missing))
+        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+
+        assert disk_mod.resolve_temp_dirs() == (missing, fallback)
+
     def test_relative_tmpdir_does_not_add_a_process_relative_candidate(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -383,6 +397,7 @@ class TestCheckFreeSpace:
         "OSError: [Errno 28] No space left on device: '/repo/inotify/cache'",
         "OSError: [Errno 28] No space left on device: '/repo/inotify/limit/cache'",
         "OSError: [Errno 28] No space left on device: '/repo/watch-limit/cache'",
+        ("npm ERR! code ENOSPC\nnpm ERR! path /repo/inotify_add_watch/cache"),
         "rustc: os error 28",
         "OS error 28",
         "ENOSPC",
@@ -426,6 +441,7 @@ def test_shows_disk_exhaustion_recognizes_known_messages(text: str) -> None:
         "Error: ENOSPC: System limit for number of file watchers reached",
         "inotify_add_watch: No space left on device",
         "lint: unknown rule code ENOSPC",
+        ("inotify_add_watch failed\nNo space left on device"),
         (
             "npm ERR! code ENOSPC\n"
             "npm ERR! System limit for number of file watchers reached"

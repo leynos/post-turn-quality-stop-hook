@@ -297,30 +297,6 @@ class TestDiskExhaustionClassification:
             f"expected the assertion not to be classified but got {result!r}"
         )
 
-    def test_an_exhaustion_report_with_an_inotify_path_is_classified(self) -> None:
-        """A path containing the word inotify does not suppress evidence."""
-        result = self._run(
-            1,
-            stderr=(
-                "OSError: [Errno 28] No space left on device: '/repo/inotify/cache'\n"
-            ),
-        )
-
-        assert result.disk_exhausted is True, (
-            f"expected the report to classify but got {result!r}"
-        )
-
-    def test_an_inotify_watch_limit_is_not_disk_exhaustion(self) -> None:
-        """ENOSPC from the inotify watch limit is a different resource."""
-        result = self._run(
-            1,
-            stderr="Error: ENOSPC: System limit for number of file watchers reached\n",
-        )
-
-        assert result.disk_exhausted is False, (
-            f"expected the watch limit not to be classified but got {result!r}"
-        )
-
     def test_a_traceback_source_line_is_not_disk_exhaustion(self) -> None:
         """A source excerpt naming ENOSPC is not a write failure."""
         traceback = (
@@ -445,6 +421,73 @@ class TestRunBuildTargetsGuards:
 
         assert result.disk_exhausted is False, (
             f"expected the launch failure to stay unmarked but got {result!r}"
+        )
+
+
+class TestInotifyClassification:
+    """Inotify paths and failures must not be confused with disk exhaustion."""
+
+    driver = driver_mod.BuildDriver("make", "make", "Makefile")
+
+    def _run(
+        self,
+        returncode: int,
+        *,
+        stdout: str = "",
+        stderr: str = "",
+    ) -> exec_mod.CommandResult:
+        """Run one lint target against a stubbed process result."""
+        request = exec_mod.BuildTargetRequest(self.driver, "code", ["lint"])
+        with mock.patch.object(exec_mod, "run") as mock_run:
+            mock_run.return_value = _completed(returncode, stdout=stdout, stderr=stderr)
+            return exec_mod.run_build_targets(REPO, request, 12000)
+
+    def test_an_exhaustion_report_with_an_inotify_path_is_classified(self) -> None:
+        """A path containing the word inotify does not suppress evidence."""
+        result = self._run(
+            1,
+            stderr=(
+                "OSError: [Errno 28] No space left on device: '/repo/inotify/cache'\n"
+            ),
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the report to classify but got {result!r}"
+        )
+
+    def test_an_inotify_watch_limit_is_not_disk_exhaustion(self) -> None:
+        """ENOSPC from the inotify watch limit is a different resource."""
+        result = self._run(
+            1,
+            stderr="Error: ENOSPC: System limit for number of file watchers reached\n",
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the watch limit not to be classified but got {result!r}"
+        )
+
+    def test_an_inotify_path_does_not_suppress_a_genuine_report(self) -> None:
+        """A path component naming inotify_add_watch is not a watch limit."""
+        result = self._run(
+            1,
+            stderr=(
+                "npm ERR! code ENOSPC\nnpm ERR! path /repo/inotify_add_watch/cache\n"
+            ),
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the genuine report to classify but got {result!r}"
+        )
+
+    def test_a_split_inotify_error_is_not_exhaustion(self) -> None:
+        """The OS error line belongs to the failed watch operation."""
+        result = self._run(
+            1,
+            stderr="inotify_add_watch failed\nNo space left on device\n",
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the split watch error not to classify but got {result!r}"
         )
 
 

@@ -97,7 +97,7 @@ _SOURCE_EXCERPT = re.compile(r"^\s*>")
 _WATCH_LIMIT = re.compile(
     r"\bSystem limit for number of file watchers\b"
     r"|\b(?:inotify )?(?:file )?watch(?:er)?s? limit (?:reached|exceeded)\b"
-    r"|\binotify_add_watch\b"
+    r"|\binotify_add_watch\b(?:\s*:|\s+(?:failed|error|reached|returned|exceeded)\b)"
     r"|\bmax_user_watches\b",
     re.IGNORECASE,
 )
@@ -239,12 +239,19 @@ def resolve_temp_dirs(
     dirs = tuple(dict.fromkeys(named))
     if environ is not None:
         return dirs
-    # ``tempfile.gettempdir`` honours TMPDIR. When that variable is set, the
-    # named value already covers the volume the children use; asking for the
-    # platform default as well would resolve a relative TMPDIR against the
-    # launcher's directory and probe a volume the build never writes to. The
-    # platform directory is an extra candidate only when TMPDIR is unset.
-    if env.get("TMPDIR", "").strip():
+    # ``tempfile.gettempdir`` honours TMPDIR. When that variable names a usable
+    # directory, the named value covers the volume the children use; asking for
+    # the platform default as well would resolve a relative TMPDIR against the
+    # launcher's directory and probe a volume the build never writes to. When
+    # TMPDIR is unset, missing, inaccessible, or full, ``tempfile`` falls back
+    # to a platform candidate, so those are measured too.
+    # A relative value is anchored to the repository later, so it cannot be
+    # judged from here; treat it as usable and let the probe decide.
+    named_are_usable = bool(dirs) and all(
+        not path.is_absolute() or (path.is_dir() and _probe_temp_dir(path) == "usable")
+        for path in dirs
+    )
+    if named_are_usable:
         return dirs
     return tuple(dict.fromkeys((*dirs, *_platform_temp_dirs())))
 
@@ -402,6 +409,13 @@ def shows_disk_exhaustion(text: str, *, has_watch_limit: bool | None = None) -> 
     lines = text.splitlines()
     if has_watch_limit is None:
         has_watch_limit = shows_watch_limit(text)
+    # A watch-limit diagnostic explains the errno anywhere in the output,
+    # including a later ``No space left on device`` line that is the operating
+    # system's error for the failed watch. Classifying any of it as disk
+    # exhaustion could allow an ordinary failure, so the whole output is
+    # attributed to the watch limit.
+    if has_watch_limit:
+        return False
     in_traceback = False
     for line in lines:
         if "traceback (most recent call last)" in line.casefold():
@@ -411,33 +425,26 @@ def shows_disk_exhaustion(text: str, *, has_watch_limit: bool | None = None) -> 
             if line[:1].isspace():
                 continue
             in_traceback = False
-        if _line_reports_exhaustion(line, has_watch_limit=has_watch_limit):
+        if _line_reports_exhaustion(line):
             return True
     return False
 
 
 def _is_non_evidence(line: str) -> bool:
-    """Return whether a line is a source excerpt, expectation, or watch limit."""
-    if _SOURCE_EXCERPT.match(line):
-        return True
-    if _EXPECTATION.search(line):
-        return True
-    return _WATCH_LIMIT.search(line) is not None
+    """Return whether a line is a source excerpt or an expectation."""
+    return (
+        _SOURCE_EXCERPT.match(line) is not None or _EXPECTATION.search(line) is not None
+    )
 
 
-def _line_reports_exhaustion(line: str, *, has_watch_limit: bool) -> bool:
+def _line_reports_exhaustion(line: str) -> bool:
     """Return whether one output line reports disk exhaustion."""
     if _STANDALONE_ENOSPC.match(line):
-        return not has_watch_limit
+        return True
     if _is_non_evidence(line):
         return False
     if _DISK_EXHAUSTION.search(line):
         return True
-    # An errno-only line is attributed to a watch limit seen anywhere in the
-    # command's streams. A line with the unambiguous phrases above still
-    # counts, so a genuine disk failure beside a watch-limit warning is kept.
-    if has_watch_limit:
-        return False
     if _ENOSPC_CODE.search(line) and _ENOSPC_MENTION.search(line) is None:
         return True
     return (

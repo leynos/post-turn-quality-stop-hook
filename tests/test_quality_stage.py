@@ -1456,6 +1456,36 @@ class TestClassifierThroughPipeline:
             f"expected a blocking decision but got {payload['decision']!r}"
         )
 
+    def test_captured_inotify_path_allows_a_genuine_report(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A path naming inotify_add_watch does not suppress the npm report."""
+        rc = self._run(
+            stderr=(
+                "npm ERR! code ENOSPC\nnpm ERR! path /repo/inotify_add_watch/cache\n"
+            )
+        )
+
+        captured = capsys.readouterr()
+        assert rc == 0, f"expected return 0 but got {rc!r}"
+        assert captured.out == "", "expected no blocking payload on stdout"
+        assert "quality gates skipped" in captured.err, (
+            f"expected the skip notice on stderr but got {captured.err!r}"
+        )
+
+    def test_captured_split_inotify_error_still_blocks(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A split watch error is not disk exhaustion."""
+        rc = self._run(stderr="inotify_add_watch failed\nNo space left on device\n")
+
+        captured = capsys.readouterr()
+        assert rc == 0, f"expected return 0 but got {rc!r}"
+        payload = json.loads(captured.out)
+        assert payload["decision"] == "block", (
+            f"expected a blocking decision but got {payload['decision']!r}"
+        )
+
     def test_captured_split_stream_watch_limit_still_blocks(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:

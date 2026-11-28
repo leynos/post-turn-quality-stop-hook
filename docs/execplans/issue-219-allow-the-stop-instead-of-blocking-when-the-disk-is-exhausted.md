@@ -236,6 +236,11 @@ correctness is not verified here.
       line split from its reason, or a coloured reason, no longer allows the
       stop; errno-only evidence is gated on the absence of a watch limit.
       Execution and pipeline tests added for both.
+- [x] 2026-11-29 Eleventh assessment: a watch-limit diagnostic now attributes
+      the whole output to the watch limit (so a split `No space left on
+      device` line cannot allow the stop); `inotify_add_watch` needs failure
+      wording; and an unusable `TMPDIR` also measures the platform fallback.
+      Regression tests added for all three.
 - [ ] Re-run gates; re-request the assessment; then readiness, formal review,
       merge.
 
