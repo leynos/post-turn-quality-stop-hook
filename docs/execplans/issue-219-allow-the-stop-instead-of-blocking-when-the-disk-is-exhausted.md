@@ -268,6 +268,11 @@ correctness is not verified here.
       `select_conventional_temp_dir`, and the blocking classification moved to
       the pure `failure_policy.py` so `state.py` no longer imports disk policy
       or classifies text. `DEFAULT_MIN_FREE_MB` moved to `config.py`.
+- [x] 2026-11-29 Local CodeRabbit review of the refactor: `max_user_watches`
+      needs failure context; an explicit `ENOSPC` write beside a watch warning
+      still counts; probe cleanup failures are reported; pytest source-context
+      lines are skipped; `TEMP`/`TMP` are measured before platform fallbacks;
+      and the new tests were split into focused modules under the size limit.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries

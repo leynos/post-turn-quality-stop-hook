@@ -1,0 +1,361 @@
+"""Exercise disk-space preparation through the stop-hook pipeline."""
+
+from __future__ import annotations
+
+import contextlib
+import types
+import typing as typ
+from pathlib import Path
+from unittest import mock
+
+import pytest
+from quality_support import GIT_FACTS, REPO, _unused_upstream_source
+
+from post_turn_quality_stop_hook import disk_space as disk_mod
+from post_turn_quality_stop_hook import pipeline as pipeline_mod
+from post_turn_quality_stop_hook import state as state_mod
+from post_turn_quality_stop_hook.config import Config
+from post_turn_quality_stop_hook.errors import HookError
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+#: Free space the shared autouse fixture reports: one tebibyte, far above any
+#: sane threshold.
+TESTING_FREE_BYTES = 1024**4
+
+
+def _usage(free: int) -> types.SimpleNamespace:
+    """Build the part of ``shutil.disk_usage``'s result the policy reads."""
+    return types.SimpleNamespace(total=free, used=0, free=free)
+
+
+def _enter_patchers(
+    patches: cabc.Iterable[contextlib.AbstractContextManager[object]],
+) -> contextlib.ExitStack:
+    """Enter every patcher and return the stack that owns them.
+
+    A failure part way through unwinds the patchers already entered, so one
+    bad patch target cannot leak into later tests.
+    """
+    with contextlib.ExitStack() as stack:
+        for patcher in patches:
+            stack.enter_context(patcher)
+        return stack.pop_all()
+
+
+class TestPrepareRunStopChecks:
+    """Tests for immutable preparation outcomes."""
+
+    def test_low_temporary_space_stops_before_git_facts(self) -> None:
+        """A full temporary volume stops preparation with a notice."""
+        temp_dir = Path("/small/tmp")
+        collect = mock.Mock()
+
+        def disk_usage(path: Path) -> types.SimpleNamespace:
+            """Report a nearly full volume for the temporary directory."""
+            free = 0 if path == temp_dir else TESTING_FREE_BYTES
+            return _usage(free)
+
+        patches = (
+            mock.patch.object(
+                pipeline_mod, "_is_executable_available", return_value=True
+            ),
+            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
+            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(pipeline_mod, "collect_git_facts", collect),
+        )
+        with _enter_patchers(patches):
+            preparation = pipeline_mod.prepare_run_stop_checks(
+                REPO,
+                "origin/main",
+                always_fetch=False,
+                config=Config(),
+                free_space=disk_mod.FreeSpacePolicy(100, (temp_dir,)),
+            )
+
+        match preparation:
+            case state_mod.PreparationStop(notice=notice):
+                pass
+            case _:
+                pytest.fail(f"expected a quiet stop but got {preparation!r}")
+        assert notice is not None, "expected a skip notice for the operator"
+        assert str(temp_dir) in notice, (
+            f"expected the filled volume in the notice but got {notice!r}"
+        )
+        assert "0 B free" in notice, (
+            f"expected the measured free space in the notice but got {notice!r}"
+        )
+        assert "quality gates skipped" in notice, (
+            f"expected the notice to say the gates were skipped but got {notice!r}"
+        )
+        collect.assert_not_called()
+
+    def test_low_repository_space_stops_before_git_facts(self) -> None:
+        """A full repository volume stops preparation with a notice."""
+        collect = mock.Mock()
+        patches = (
+            mock.patch.object(
+                pipeline_mod, "_is_executable_available", return_value=True
+            ),
+            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
+            mock.patch.object(
+                disk_mod.shutil,
+                "disk_usage",
+                return_value=_usage(1024 * 1024),
+            ),
+            mock.patch.object(pipeline_mod, "collect_git_facts", collect),
+        )
+        with _enter_patchers(patches):
+            preparation = pipeline_mod.prepare_run_stop_checks(
+                REPO,
+                "origin/main",
+                always_fetch=False,
+                config=Config(),
+                free_space=disk_mod.FreeSpacePolicy(100, (Path("/scratch/tmp"),)),
+            )
+
+        match preparation:
+            case state_mod.PreparationStop(notice=notice):
+                pass
+            case _:
+                pytest.fail(f"expected a quiet stop but got {preparation!r}")
+        assert notice is not None, "expected a skip notice for the operator"
+        assert str(REPO) in notice, (
+            f"expected the filled volume in the notice but got {notice!r}"
+        )
+        collect.assert_not_called()
+
+    def test_relative_temporary_paths_are_anchored_to_the_repository(self) -> None:
+        """A relative TMPDIR is measured where the build commands run."""
+        probed: list[Path] = []
+
+        def disk_usage(path: Path) -> types.SimpleNamespace:
+            """Report only the anchored temporary path as full."""
+            probed.append(path)
+            free = 0 if path == REPO / "scratch" else TESTING_FREE_BYTES
+            return _usage(free)
+
+        collect = mock.Mock()
+        patches = (
+            mock.patch.object(
+                pipeline_mod, "_is_executable_available", return_value=True
+            ),
+            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
+            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(pipeline_mod, "collect_git_facts", collect),
+        )
+        with _enter_patchers(patches):
+            preparation = pipeline_mod.prepare_run_stop_checks(
+                REPO,
+                "origin/main",
+                always_fetch=False,
+                config=Config(),
+                free_space=disk_mod.FreeSpacePolicy(100, (Path("scratch"),)),
+            )
+
+        match preparation:
+            case state_mod.PreparationStop(notice=notice):
+                pass
+            case _:
+                pytest.fail(f"expected a quiet stop but got {preparation!r}")
+        assert REPO / "scratch" in probed, (
+            f"expected the repository-anchored path to be probed but got {probed!r}"
+        )
+        assert notice is not None, "expected a skip notice for the operator"
+        assert str(REPO / "scratch") in notice, (
+            f"expected the anchored path in the notice but got {notice!r}"
+        )
+        collect.assert_not_called()
+
+    def test_a_missing_anchored_temporary_directory_measures_the_fallback(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A relative TMPDIR that is missing at the repository falls back."""
+        fallback = tmp_path / "fallback"
+        fallback.mkdir()
+
+        def disk_usage(path: Path) -> types.SimpleNamespace:
+            """Report only the platform fallback as full."""
+            return _usage(0 if path == fallback else TESTING_FREE_BYTES)
+
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (fallback,))
+        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(fallback))
+        collect = mock.Mock()
+        patches = (
+            mock.patch.object(
+                pipeline_mod, "_is_executable_available", return_value=True
+            ),
+            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
+            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(pipeline_mod, "collect_git_facts", collect),
+        )
+        with _enter_patchers(patches):
+            preparation = pipeline_mod.prepare_run_stop_checks(
+                REPO,
+                "origin/main",
+                always_fetch=False,
+                config=Config(),
+                free_space=disk_mod.FreeSpacePolicy(
+                    100, (Path("scratch"),), Path("scratch")
+                ),
+            )
+
+        match preparation:
+            case state_mod.PreparationStop(notice=notice):
+                pass
+            case _:
+                pytest.fail(f"expected a quiet stop but got {preparation!r}")
+        assert notice is not None, "expected a skip notice for the operator"
+        assert str(fallback) in notice, (
+            f"expected the fallback volume in the notice but got {notice!r}"
+        )
+        collect.assert_not_called()
+
+    def test_a_trailing_space_build_temp_dir_avoids_an_unrelated_fallback(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A usable 'scratch ' does not fall back because 'scratch' is missing."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "scratch ").mkdir()
+        conventional = tmp_path / "conventional"
+        conventional.mkdir()
+
+        def disk_usage(path: Path) -> types.SimpleNamespace:
+            """Report the unrelated conventional directory as full."""
+            return _usage(0 if path == conventional else TESTING_FREE_BYTES)
+
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional,))
+        collect = mock.Mock(return_value=GIT_FACTS)
+        patches = (
+            mock.patch.object(
+                pipeline_mod, "_is_executable_available", return_value=True
+            ),
+            mock.patch.object(pipeline_mod, "repo_root", return_value=(repo, None)),
+            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(pipeline_mod, "collect_git_facts", collect),
+            mock.patch.object(
+                pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
+            ),
+            mock.patch.object(
+                pipeline_mod, "merge_base", return_value=("abc123", None)
+            ),
+            mock.patch.object(pipeline_mod, "changed_files", return_value=((), None)),
+        )
+        with _enter_patchers(patches):
+            preparation = pipeline_mod.prepare_run_stop_checks(
+                repo,
+                "origin/main",
+                always_fetch=False,
+                config=Config(),
+                free_space=disk_mod.FreeSpacePolicy(
+                    100, (Path("scratch "),), Path("scratch ")
+                ),
+            )
+
+        match preparation:
+            case state_mod.PreparationReady():
+                pass
+            case _:
+                pytest.fail(f"expected preparation to proceed but got {preparation!r}")
+        collect.assert_called_once()
+
+    def test_a_missing_claude_scratch_dir_does_not_probe_a_fallback(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Only TMPDIR decides whether the build needs a fallback."""
+        healthy = tmp_path / "healthy"
+        missing = tmp_path / "missing-claude"
+        conventional = tmp_path / "conventional"
+        healthy.mkdir()
+        conventional.mkdir()
+
+        def disk_usage(path: Path) -> types.SimpleNamespace:
+            """Report the unrelated conventional directory as full."""
+            return _usage(0 if path == conventional else TESTING_FREE_BYTES)
+
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional,))
+        collect = mock.Mock(return_value=GIT_FACTS)
+        patches = (
+            mock.patch.object(
+                pipeline_mod, "_is_executable_available", return_value=True
+            ),
+            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
+            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(pipeline_mod, "collect_git_facts", collect),
+            mock.patch.object(
+                pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
+            ),
+            mock.patch.object(
+                pipeline_mod, "merge_base", return_value=("abc123", None)
+            ),
+            mock.patch.object(pipeline_mod, "changed_files", return_value=((), None)),
+        )
+        with _enter_patchers(patches):
+            preparation = pipeline_mod.prepare_run_stop_checks(
+                REPO,
+                "origin/main",
+                always_fetch=False,
+                config=Config(),
+                free_space=disk_mod.FreeSpacePolicy(100, (missing, healthy), healthy),
+            )
+
+        match preparation:
+            case state_mod.PreparationReady():
+                pass
+            case _:
+                pytest.fail(f"expected preparation to proceed but got {preparation!r}")
+        collect.assert_called_once()
+
+    def test_run_stop_checks_prints_the_notice_and_allows_the_stop(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The orchestrator writes the skip notice to stderr and exits zero."""
+        options = state_mod.StopCheckOptions(
+            always_fetch=False,
+            max_out=12000,
+            min_free_mb=100,
+            temp_dirs=(Path("/small/tmp"),),
+        )
+        with (
+            mock.patch.object(
+                pipeline_mod, "_is_executable_available", return_value=True
+            ),
+            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
+            mock.patch.object(disk_mod.shutil, "disk_usage", return_value=_usage(0)),
+        ):
+            rc = pipeline_mod.run_stop_checks(
+                REPO, "origin/main", options, _unused_upstream_source
+            )
+
+        captured = capsys.readouterr()
+        assert rc == 0, f"expected return 0 but got {rc!r}"
+        assert captured.out == "", "expected no blocking payload on stdout"
+        assert "quality gates skipped" in captured.err, (
+            f"expected the skip notice on stderr but got {captured.err!r}"
+        )
+
+    def test_quiet_stop_writes_no_notice(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A non-repository stop keeps stderr as quiet as stdout."""
+        options = state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
+        with (
+            mock.patch.object(
+                pipeline_mod, "_is_executable_available", return_value=True
+            ),
+            mock.patch.object(
+                pipeline_mod,
+                "repo_root",
+                return_value=(None, HookError("repo_root", "not a git repository")),
+            ),
+        ):
+            rc = pipeline_mod.run_stop_checks(
+                Path("/not-a-repo"), "origin/main", options, _unused_upstream_source
+            )
+
+        captured = capsys.readouterr()
+        assert rc == 0, f"expected return 0 but got {rc!r}"
+        assert captured.out == "", "expected no stdout on a quiet stop"
+        assert captured.err == "", "expected no notice on a quiet stop"

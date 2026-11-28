@@ -295,7 +295,7 @@ def _free_space_stop(
         else _anchored_temp_dirs(repo, (free_space.build_temp_dir,))[0]
     )
     if build_temp is None or probe_temp_dir(build_temp).outcome != "usable":
-        fallback = select_conventional_temp_dir()
+        fallback = select_conventional_temp_dir(base=repo)
         if fallback is not None:
             paths.append(fallback)
     space = check_free_space(

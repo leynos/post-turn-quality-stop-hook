@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import os
 import types
 from pathlib import Path
 from unittest import mock
@@ -127,6 +128,67 @@ class TestProbeTempDir:
         assert not created[0].exists(), "expected the probe file to be removed"
 
 
+class TestProbeCleanup:
+    """Cleanup failures are reported without masking an established outcome."""
+
+    def test_a_close_failure_is_reported(self, tmp_path: Path) -> None:
+        """The unlink still runs and the close error is returned."""
+        probe_path = tmp_path / "probe"
+        descriptor = os.open(probe_path, os.O_CREAT | os.O_WRONLY)
+        error = PermissionError("close denied")
+        with mock.patch.object(disk_mod.os, "close", side_effect=error):
+            returned = disk_mod._close_and_remove(descriptor, str(probe_path))
+
+        assert returned is error, f"expected the close error but got {returned!r}"
+        assert not probe_path.exists(), "expected the probe file to be removed"
+
+    def test_an_unlink_failure_is_reported(self, tmp_path: Path) -> None:
+        """A missing probe file is reported as a cleanup failure."""
+        probe_path = tmp_path / "probe"
+        descriptor = os.open(probe_path, os.O_CREAT | os.O_WRONLY)
+
+        returned = disk_mod._close_and_remove(descriptor, str(probe_path) + ".gone")
+
+        assert isinstance(returned, FileNotFoundError), (
+            f"expected the unlink error but got {returned!r}"
+        )
+
+    def test_cleanup_error_marks_a_usable_probe_unusable(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A cleanup failure is unknown, never a usable or low volume."""
+        cleanup = PermissionError("unlink denied")
+        monkeypatch.setattr(
+            disk_mod, "_close_and_remove", lambda _descriptor, _name: cleanup
+        )
+
+        probe = disk_mod.probe_temp_dir(tmp_path)
+
+        assert probe.outcome == "unusable", f"expected unusable but got {probe!r}"
+        assert probe.error is cleanup, f"expected the cleanup error but got {probe!r}"
+
+    def test_cleanup_error_does_not_mask_a_full_probe(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """An established ENOSPC outcome is preserved over a cleanup failure."""
+        cleanup = PermissionError("unlink denied")
+        monkeypatch.setattr(
+            disk_mod, "_close_and_remove", lambda _descriptor, _name: cleanup
+        )
+
+        def failing_write(_descriptor: int, _data: bytes) -> int:
+            """Fail the data write the way a full filesystem does."""
+            message = "No space left on device"
+            raise OSError(errno.ENOSPC, message)
+
+        monkeypatch.setattr(disk_mod.os, "write", failing_write)
+
+        probe = disk_mod.probe_temp_dir(tmp_path)
+
+        assert probe.outcome == "full", f"expected full but got {probe!r}"
+        assert probe.error is not None, "expected the ENOSPC error to be reported"
+
+
 class TestSelectConventionalTempDir:
     """Tests for the explicit fallback selection."""
 
@@ -180,6 +242,64 @@ class TestSelectConventionalTempDir:
         )
 
         assert disk_mod.select_conventional_temp_dir() == full
+
+    def test_temp_is_used_before_platform_directories(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """TEMP is the build's first fallback, as tempfile treats it."""
+        temp = tmp_path / "temp"
+        platform = tmp_path / "platform"
+        temp.mkdir()
+        platform.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (platform,))
+
+        assert (
+            disk_mod.select_conventional_temp_dir(environ={"TEMP": str(temp)}) == temp
+        )
+
+    def test_tmp_is_used_when_temp_is_inaccessible(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """TMP follows TEMP when TEMP cannot be used."""
+        temp = tmp_path / "temp"
+        tmp = tmp_path / "tmp-env"
+        platform = tmp_path / "platform"
+        temp.mkdir()
+        tmp.mkdir()
+        platform.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (platform,))
+        monkeypatch.setattr(
+            disk_mod,
+            "probe_temp_dir",
+            lambda path: disk_mod.TempDirProbe(
+                "unusable" if path == temp else "usable"
+            ),
+        )
+
+        assert (
+            disk_mod.select_conventional_temp_dir(
+                environ={"TEMP": str(temp), "TMP": str(tmp)}
+            )
+            == tmp
+        )
+
+    def test_a_relative_temp_value_is_anchored_to_the_build_directory(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A relative TEMP resolves where the build runs, not the launcher."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "scratch").mkdir()
+        platform = tmp_path / "platform"
+        platform.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (platform,))
+
+        assert (
+            disk_mod.select_conventional_temp_dir(
+                base=repo, environ={"TEMP": "scratch"}
+            )
+            == repo / "scratch"
+        )
 
     def test_no_existing_candidate_returns_none(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -319,125 +439,6 @@ class TestCheckFreeSpace:
 
 # ---------------------------------------------------------------------------
 # shows_disk_exhaustion
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "No space left on device",
-        "write failed: no space left on device",
-        "OSError: [Errno 28] No space left on device",
-        "error: ENOSPC",
-        "ERROR ENOSPC",
-        "error code ENOSPC",
-        "npm ERR! code ENOSPC",
-        "failed with enospc while writing",
-        "OSError: [Errno 28] ENOSPC",
-        "write error (ENOSPC)",
-        "write failed: ENOSPC: /workspace/unused/cache",
-        "write /repo/expected/output: No space left on device",
-        '{"error": "No space left on device"}',
-        "OSError: [Errno 28] No space left on device: '/repo/inotify/cache'",
-        "OSError: [Errno 28] No space left on device: '/repo/inotify/limit/cache'",
-        "OSError: [Errno 28] No space left on device: '/repo/watch-limit/cache'",
-        (
-            "warning: System limit for number of file watchers reached; using polling\n"
-            "compiler: error writing /repo/target: No space left on device"
-        ),
-        ("npm ERR! code ENOSPC\nnpm ERR! path /repo/inotify_add_watch/cache"),
-        "rustc: os error 28",
-        "OS error 28",
-        "ENOSPC",
-        (
-            "Traceback (most recent call last):\n"
-            '  File "x.py", line 3, in <module>\n'
-            "    write_file()\n"
-            "OSError: [Errno 28] No space left on device"
-        ),
-    ],
-)
-def test_shows_disk_exhaustion_recognizes_known_messages(text: str) -> None:
-    """Each documented disk-exhaustion spelling is recognized."""
-    assert disk_mod.shows_disk_exhaustion(text), (
-        f"expected {text!r} to report disk exhaustion"
-    )
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "",
-        "compilation failed",
-        "not enough disk space",
-        "MYENOSPC",
-        "ENOSPCX",
-        "os error 280",
-        "test_enospc_matches_errors failed",
-        "F821 Undefined name `ENOSPC`",
-        "error: Undefined name ENOSPC",
-        "use of undeclared identifier ENOSPC",
-        "ENOSPC is not defined",
-        'error: Module "errors" has no attribute "ENOSPC"',
-        "The ENOSPC constant is never used",
-        'assert message == "No space left on device"',
-        "assert 'os error 28' in output",
-        "Expected: No space left on device",
-        '>       check("No space left on device", missing)',
-        "    raise RuntimeError(ENOSPC)",
-        "    ENOSPC",
-        "Error: ENOSPC: System limit for number of file watchers reached",
-        "inotify_add_watch: No space left on device",
-        "lint: unknown rule code ENOSPC",
-        ("inotify_add_watch failed\nNo space left on device"),
-        (
-            "npm ERR! code ENOSPC\n"
-            "npm ERR! System limit for number of file watchers reached"
-        ),
-        (
-            "Traceback (most recent call last):\n"
-            '  File "x.py", line 3, in <module>\n'
-            "    raise RuntimeError(ENOSPC)\n"
-            "NameError: name 'ENOSPC' is not defined"
-        ),
-        (
-            "Traceback (most recent call last):\n"
-            '  File "x.py", line 3, in <module>\n'
-            '    check("No space left on device", missing)\n'
-            "NameError: name 'missing' is not defined"
-        ),
-    ],
-)
-def test_shows_disk_exhaustion_ignores_other_failures(text: str) -> None:
-    """Ordinary diagnostics, quotations, and near-misses never short-circuit."""
-    assert not disk_mod.shows_disk_exhaustion(text), (
-        f"expected {text!r} not to report disk exhaustion"
-    )
-
-
-def test_a_long_line_with_evidence_is_scanned_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A long line with write evidence costs one report-shape scan."""
-    line = '{"error":null},' * 2000 + " write failed: ENOSPC"
-    counter = mock.Mock(wraps=disk_mod._ENOSPC_REPORT)
-    monkeypatch.setattr(disk_mod, "_ENOSPC_REPORT", counter)
-
-    assert disk_mod.shows_disk_exhaustion(line)
-    assert counter.search.call_count == 1, (
-        f"expected exactly one report scan but got {counter.search.call_count}"
-    )
-
-
-def test_many_blank_lines_are_scanned_linearly() -> None:
-    """A blank-heavy stream is judged line by line without quadratic scans."""
-    blank = "\n" * 20000
-
-    assert not disk_mod.shows_disk_exhaustion(blank)
-
-
-# ---------------------------------------------------------------------------
-# format_bytes
 # ---------------------------------------------------------------------------
 
 

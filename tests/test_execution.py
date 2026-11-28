@@ -493,6 +493,36 @@ class TestInotifyClassification:
             f"expected the watch errno not to classify but got {result!r}"
         )
 
+    def test_an_explicit_enospc_write_beside_a_watch_warning_is_exhaustion(
+        self,
+    ) -> None:
+        """A write report with the errno survives a watch-limit warning."""
+        result = self._run(
+            1,
+            stderr=(
+                "warning: watch limit reached\nerror writing /repo/cache: ENOSPC\n"
+            ),
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the write report to classify but got {result!r}"
+        )
+
+    def test_a_pytest_source_context_line_is_not_exhaustion(self) -> None:
+        """Unmarked pytest source context is code, not a failure report."""
+        result = self._run(
+            1,
+            stdout=(
+                '    message = "No space left on device"\n'
+                ">       assert message\n"
+                "E       AssertionError\n"
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the source context not to classify but got {result!r}"
+        )
+
     def test_a_recovered_watch_warning_does_not_hide_a_disk_error(self) -> None:
         """A warning about the watch limit does not suppress a write failure."""
         result = self._run(

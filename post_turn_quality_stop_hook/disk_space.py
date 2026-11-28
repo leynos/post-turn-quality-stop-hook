@@ -103,7 +103,7 @@ _WATCH_LIMIT = re.compile(
     r"\bSystem limit for number of file watchers\b"
     r"|\b(?:inotify )?(?:file )?watch(?:er)?s? limit (?:reached|exceeded)\b"
     r"|\binotify_add_watch\b(?:\s*:|\s+(?:failed|error|reached|returned|exceeded)\b)"
-    r"|\bmax_user_watches\b",
+    r"|\bmax_user_watches\b[^\n]{0,20}?\b(?:reached|exceeded)\b",
     re.IGNORECASE,
 )
 
@@ -280,42 +280,79 @@ def probe_temp_dir(path: Path) -> TempDirProbe:
     except OSError as exc:
         outcome = "full" if exc.errno == errno.ENOSPC else "unusable"
         return TempDirProbe(outcome, exc)
+    outcome = "usable"
+    error: OSError | None = None
     try:
         os.write(descriptor, b"x")
     except OSError as exc:
         outcome = "full" if exc.errno == errno.ENOSPC else "unusable"
-        return TempDirProbe(outcome, exc)
-    finally:
+        error = exc
+    cleanup_error = _close_and_remove(descriptor, name)
+    if error is None and cleanup_error is not None:
+        # The probe file could not be removed. The directory is unknown, not
+        # low on space, so report the cleanup failure rather than "usable".
+        return TempDirProbe("unusable", cleanup_error)
+    return TempDirProbe(outcome, error)
+
+
+def _close_and_remove(descriptor: int, name: str) -> OSError | None:
+    """Close and remove a probe file, returning the first cleanup failure."""
+    cleanup_error: OSError | None = None
+    try:
         os.close(descriptor)
+    except OSError as exc:
+        cleanup_error = exc
+    try:
         Path(name).unlink()
-    return TempDirProbe("usable")
+    except OSError as exc:
+        if cleanup_error is None:
+            cleanup_error = exc
+    return cleanup_error
 
 
-def select_conventional_temp_dir() -> Path | None:
-    """Return the conventional fallback the build process would select.
+def select_conventional_temp_dir(
+    base: Path | None = None,
+    environ: cabc.Mapping[str, str] | None = None,
+) -> Path | None:
+    """Return the fallback the build process would select.
 
-    A build whose ``TMPDIR`` is unusable falls back to the first conventional
-    temporary directory it can use. The candidates are probed by writing a
-    one-byte file, so this function is fallible in the same way that decision
-    is. An inaccessible candidate is skipped, because the build skips it too.
-    A usable candidate is returned. A full candidate is returned as well: a
-    tool writing to it directly still fails, so its volume must not go
-    unnoticed.
+    A build whose ``TMPDIR`` is unusable falls back in the order ``TEMP``,
+    ``TMP``, then the conventional platform directories. The candidates are
+    probed by writing a one-byte file, so this function is fallible in the same
+    way that decision is. An inaccessible candidate is skipped, because the
+    build skips it too. A usable candidate is returned. A full candidate is
+    returned as well: a tool writing to it directly still fails, so its volume
+    must not go unnoticed.
+
+    Parameters
+    ----------
+    base
+        Build working directory used to resolve relative candidate values.
+    environ
+        Environment mapping to read. Defaults to ``os.environ``.
 
     Returns
     -------
     Path | None
-        The selected conventional directory, or ``None`` when none exists or
-        every candidate is inaccessible.
+        The selected fallback, or ``None`` when none exists or every candidate
+        is inaccessible.
 
     """
-    for path in _STANDARD_TEMP_DIRS:
-        if not path.is_dir():
+    env = os.environ if environ is None else environ
+    named = (
+        Path(value).expanduser()
+        for value in (env.get(name, "") for name in ("TEMP", "TMP"))
+        if value.strip()
+    )
+    candidates = tuple(dict.fromkeys((*named, *_STANDARD_TEMP_DIRS)))
+    for path in candidates:
+        candidate = path if path.is_absolute() or base is None else base / path
+        if not candidate.is_dir():
             continue
-        probe = probe_temp_dir(path)
+        probe = probe_temp_dir(candidate)
         if probe.outcome == "unusable":
             continue
-        return path
+        return candidate
     return None
 
 
@@ -395,8 +432,11 @@ def shows_disk_exhaustion(text: str, *, has_watch_limit: bool | None = None) -> 
     lines = text.splitlines()
     if has_watch_limit is None:
         has_watch_limit = shows_watch_limit(text)
+    source_context = _pytest_source_lines(lines)
     in_traceback = False
-    for line in lines:
+    for index, line in enumerate(lines):
+        if index in source_context:
+            continue
         if "traceback (most recent call last)" in line.casefold():
             in_traceback = True
             continue
@@ -407,6 +447,26 @@ def shows_disk_exhaustion(text: str, *, has_watch_limit: bool | None = None) -> 
         if _line_reports_exhaustion(line, has_watch_limit=has_watch_limit):
             return True
     return False
+
+
+def _pytest_source_lines(lines: list[str]) -> frozenset[int]:
+    """Return the indices of unmarked pytest source-context lines.
+
+    Pytest prints a block of source lines before the ``>``-marked failing
+    line. Those lines are code and may quote an exhaustion phrase, so they are
+    not evidence. The walk stops at the first non-indented line, which is
+    usually the enclosing ``def`` or a separator.
+    """
+    marked: set[int] = set()
+    for index, line in enumerate(lines):
+        if not line.lstrip().startswith(">"):
+            continue
+        marked.add(index)
+        previous = index - 1
+        while previous >= 0 and lines[previous][:1].isspace():
+            marked.add(previous)
+            previous -= 1
+    return frozenset(marked)
 
 
 def _is_non_evidence(line: str) -> bool:
@@ -427,7 +487,13 @@ def _line_reports_exhaustion(line: str, *, has_watch_limit: bool) -> bool:
     if _DISK_EXHAUSTION.search(line):
         return not has_watch_limit or _WRITE_CONTEXT.search(line) is not None
     if has_watch_limit:
-        return False
+        # An errno-only line is attributed to the watch limit, but an explicit
+        # write or create report on the same line is still a disk failure.
+        return (
+            _WRITE_CONTEXT.search(line) is not None
+            and _ENOSPC_REPORT.search(line) is not None
+            and _ENOSPC_MENTION.search(line) is None
+        )
     if _ENOSPC_CODE.search(line) and _ENOSPC_MENTION.search(line) is None:
         return True
     return (

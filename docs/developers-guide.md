@@ -137,9 +137,12 @@ touches no filesystem. The write probe is a separate, explicitly fallible
 function: `probe_temp_dir` creates and writes a one-byte file and returns a
 `TempDirProbe` whose outcome is `usable`, `full` (`ENOSPC`), or `unusable` with
 the error. `select_conventional_temp_dir` uses that probe to choose the
-conventional fallback a build would select: it skips an inaccessible directory
-and returns a usable or full one. The default threshold lives in `config.py` as
-`DEFAULT_MIN_FREE_MB`, so `state.py` does not import disk policy.
+fallback a build would select, in `TEMP`, `TMP`, then platform order, anchoring
+relative values to the build working directory; it skips an inaccessible
+candidate and returns a usable or full one. A cleanup failure during the probe
+is reported as `unusable`, never as usable or low. The default threshold lives
+in `config.py` as `DEFAULT_MIN_FREE_MB`, so `state.py` does not import disk
+policy.
 
 `FreeSpacePolicy` groups the floor with the directories and the build's
 `TMPDIR` value, so "no probe" is a missing policy rather than a sentinel
@@ -183,12 +186,14 @@ spaced comparisons) are rejected first. Watch-limit evidence is gathered across
 both command streams and both the raw and ANSI-stripped forms before
 classification, so an errno-only line is attributed to a watch limit split
 across streams or coloured inside its reason. A phrase line naming a write or
-create operation still counts, so a recovered watch warning does not hide a
-genuine write failure; a bare `OSError: [Errno 28] ...` line does not. Source
-excerpts are skipped: indented lines inside a Python traceback and pytest's
-`>`-marked failing source line; the unindented exception line is still judged.
-These rules keep a quoted phrase, a lint message naming the identifier, a
-source excerpt, and a watch limit from suppressing a real failure.
+create operation still counts, as does an explicit `ENOSPC` write report, so a
+recovered watch warning does not hide a genuine write failure; a bare
+`OSError: [Errno 28] ...` line does not. `max_user_watches` counts only with
+`reached`/`exceeded` context. Source excerpts are skipped: indented lines
+inside a Python traceback and pytest's source context, including the unmarked
+lines before a `>` marker; the unindented exception line is still judged. These
+rules keep a quoted phrase, a lint message naming the identifier, a source
+excerpt, and a watch limit from suppressing a real failure.
 
 One case is an acknowledged exception to the no-masking rule: a single target
 invocation includes its prerequisites' output, and text cannot prove which line
@@ -222,11 +227,16 @@ notice for a decision.
 
 Tests stub `disk_space.shutil.disk_usage` through the module attribute. The
 autouse fixture in `tests/conftest.py` reports an ample volume so no test
-depends on the host's free space, and low-space tests override it.
-`tests/test_disk_space.py` covers the policy, `tests/test_execution.py` the
-classification boundaries, and `tests/test_quality_stage.py` the preparation
-and terminal-allow paths. `tests/test_hook_cli_integration.py` proves the
-notice, and the unchanged block payload, end to end in child processes.
+depends on the host's free space, and low-space tests override it. The tests
+are split by responsibility: `tests/test_disk_space.py` covers the space check,
+probe, selection and formatting; `tests/test_disk_exhaustion_matcher.py` the
+textual matcher; `tests/test_execution.py` the classification boundaries;
+`tests/test_disk_space_pipeline.py` and `tests/test_free_space_probe.py` the
+preparation boundary; `tests/test_disk_exhaustion_pipeline.py` and
+`tests/test_classifier_pipeline.py` the terminal allow and the classifier
+integration; `tests/test_failure_policy.py` the blocking decision; and
+`tests/test_hook_cli_integration.py` the notice and unchanged block payload end
+to end in child processes.
 
 ### Subprocess timeouts
 
