@@ -262,6 +262,12 @@ correctness is not verified here.
       defect**; the main issue paths are implemented. The within-invocation
       exception remains the documented departure from strict no-masking, as
       previously accepted.
+- [x] 2026-11-29 CodeRabbit pre-merge architecture review: the read-only
+      resolver was separated from the explicit write probe (`probe_temp_dir`
+      returning `TempDirProbe`), fallback selection became
+      `select_conventional_temp_dir`, and the blocking classification moved to
+      the pure `failure_policy.py` so `state.py` no longer imports disk policy
+      or classifies text. `DEFAULT_MIN_FREE_MB` moved to `config.py`.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -344,6 +350,17 @@ correctness is not verified here.
   measured only when a probe write to it fails with `ENOSPC`, which covers a
   full `/tmp` behind a writable fallback and excludes an inaccessible or unused
   volume.
+- **Separate environment queries from write probes, and keep the state model
+  free of disk policy.** CodeRabbit's pre-merge architecture checks flagged
+  that query-named functions wrote probe files, and that `state.py` imported
+  disk policy and classified output text. `resolve_temp_dirs` is now a pure
+  mapping query. `probe_temp_dir` is the one explicit, fallible write probe and
+  returns a `TempDirProbe` with its outcome and error.
+  `select_conventional_temp_dir` uses it to choose the build's fallback. The
+  blocking decision moved to `failure_policy.py`, a pure module that
+  `QualityEvaluation` delegates to, and the default threshold moved to
+  `config.py`. This keeps the domain model data-only and makes the one
+  filesystem-writing step visible in its name and return type.
 - **Anchor relative temporary paths to the repository.** `parse_env` runs before
   the repository is known, so resolving there would use the launcher's
   directory while builds run in the repository. Resolution happens at probe

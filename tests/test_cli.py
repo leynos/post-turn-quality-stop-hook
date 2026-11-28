@@ -11,8 +11,7 @@ import pytest
 from post_turn_quality_stop_hook import disk_space as disk_mod
 from post_turn_quality_stop_hook import hook
 from post_turn_quality_stop_hook import pipeline as pipeline_mod
-from post_turn_quality_stop_hook.config import Config
-from post_turn_quality_stop_hook.disk_space import DEFAULT_MIN_FREE_MB
+from post_turn_quality_stop_hook.config import DEFAULT_MIN_FREE_MB, Config
 from post_turn_quality_stop_hook.errors import HookError
 from post_turn_quality_stop_hook.state import StopCheckOptions
 

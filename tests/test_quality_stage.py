@@ -737,7 +737,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                free_space=disk_mod.FreeSpacePolicy(100, (tmp_path,)),
+                free_space=disk_mod.FreeSpacePolicy(100, (tmp_path,), tmp_path),
             )
 
         match preparation:

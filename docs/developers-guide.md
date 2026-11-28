@@ -125,40 +125,33 @@ The two upstream kinds then behave differently:
 ### Disk-space guard
 
 A full disk makes every gate fail identically, and no agent action can free
-space, so the hook must allow the stop rather than re-prompt the agent. Three
-modules split that work.
+space, so the hook must allow the stop rather than re-prompt the agent. The
+work splits across `disk_space.py`, `execution.py`, `failure_policy.py`, and
+`pipeline.py`.
 
-`disk_space.py` owns the policy: `DEFAULT_MIN_FREE_MB`, mebibyte-to-byte
-conversion, the temporary-directory rule, the volume probe, the exhaustion
-pattern, and byte formatting. `resolve_temp_dirs` returns every directory the
-launch names through `CLAUDE_CODE_TMPDIR` and `TMPDIR`, deduplicated, so a
-build cannot write to a volume the probe skipped. When neither is set, the
-directory `tempfile.gettempdir()` selected is measured together with the first
-existing conventional directory (usually `/tmp`), but only when a probe that
-creates a file and writes one byte to it fails with `ENOSPC`: `gettempdir`
-proves a candidate by writing to it, so a full `/tmp` makes it return a
-fallback such as `/var/tmp` while a tool may still write to `/tmp`. A
-conventional directory that is merely inaccessible, or one that is neither
-selected nor full, is not measured, because an unused fallback volume must not
-skip the gates. When `TMPDIR` is unset, the platform directory is measured even
-if `CLAUDE_CODE_TMPDIR` is usable. A named `TMPDIR` that is missing or not
-writable lets `tempfile` fall back, so the platform candidates are measured as
-well; an absolute usable `TMPDIR` is the only candidate. A relative `TMPDIR` is
-anchored to the repository before its usability is judged, and the pipeline
-adds the conventional candidate the build would select when the anchored build
-directory is unusable. `conventional_temp_dirs` skips an inaccessible directory
-and returns a usable or full one. `FreeSpacePolicy.build_temp_dir` carries that
-`TMPDIR` value byte for byte, so a missing `CLAUDE_CODE_TMPDIR` or a trailing
-space does not trigger an unrelated fallback. A resolution failure yields no
-candidate instead of raising. An injected environment mapping returns only the
-directories it names, so a test never depends on process state.
-`FreeSpacePolicy` groups the floor with the directories, so "no probe" is a
-missing policy rather than a sentinel threshold. `check_free_space` probes each
-distinct path through `shutil.disk_usage`, called through the module attribute
-so a test can replace it, and returns low volumes and probe failures
-separately. A probe failure is a value rather than an exception: the caller
-logs it and treats the volume as unknown, never as low. The exhaustion pattern
-matches `No space left on device`, word-bounded `ENOSPC`, and `os error 28`,
+`disk_space.py` owns the policy: the free-space floor, mebibyte-to-byte
+conversion, the exhaustion pattern, and byte formatting. `resolve_temp_dirs` is
+a pure environment query: it returns the directories named by
+`CLAUDE_CODE_TMPDIR` and `TMPDIR`, deduplicated and kept byte for byte, and
+touches no filesystem. The write probe is a separate, explicitly fallible
+function: `probe_temp_dir` creates and writes a one-byte file and returns a
+`TempDirProbe` whose outcome is `usable`, `full` (`ENOSPC`), or `unusable` with
+the error. `select_conventional_temp_dir` uses that probe to choose the
+conventional fallback a build would select: it skips an inaccessible directory
+and returns a usable or full one. The default threshold lives in `config.py` as
+`DEFAULT_MIN_FREE_MB`, so `state.py` does not import disk policy.
+
+`FreeSpacePolicy` groups the floor with the directories and the build's
+`TMPDIR` value, so "no probe" is a missing policy rather than a sentinel
+threshold. The pipeline anchors relative values to the repository, probes the
+build directory, and adds the conventional fallback only when that directory is
+unset or unusable; a missing Claude Code scratch directory alone never requests
+a fallback. `check_free_space` measures each distinct path through
+`shutil.disk_usage`, called through the module attribute so a test can replace
+it, and returns low volumes and probe failures separately. A probe failure is a
+value rather than an exception: the caller logs it and treats the volume as
+unknown, never as low. The exhaustion pattern matches
+`No space left on device`, word-bounded `ENOSPC`, and `os error 28`,
 case-insensitively.
 
 `pipeline.prepare_run_stop_checks` runs the probe immediately after resolving
@@ -212,14 +205,16 @@ invocation per target makes each result the evidence for exactly that target.
 The extra driver startup and repeated prerequisites are accepted for that
 attribution guarantee.
 
-`QualityEvaluation` treats the classification, or an enumeration-error message
-that matches the pattern, as a failure for blocking purposes; `indeterminate`
-is true only when failures exist and all of them report exhaustion. `blocked`
-is then false, so `run_quality_checks_if_needed` returns `QualityStop`.
-`run_stop_checks` writes its notice, returns `0`, and skips the branch gates,
-which could otherwise block on the same full disk. A mixed failure — one target
-exhausted and another failing for a real reason — keeps blocking, because a
-real failure must not be masked.
+The blocking decision lives in `failure_policy.py`, a pure domain module:
+`failures`, `reports_disk_exhaustion`, `is_indeterminate`, and `is_blocked`.
+`QualityEvaluation` delegates its `indeterminate` and `blocked` properties to
+it, so `state.py` holds data and imports no disk policy or text classifier.
+`is_indeterminate` is true only when failures exist and all of them report
+exhaustion. `blocked` is then false, so `run_quality_checks_if_needed` returns
+`QualityStop`. `run_stop_checks` writes its notice, returns `0`, and skips the
+branch gates, which could otherwise block on the same full disk. A mixed
+failure — one target exhausted and another failing for a real reason — keeps
+blocking, because a real failure must not be masked.
 
 The stdout contract is unchanged: blocking JSON is the only stdout output.
 Notices use standard error so a runner that logs that stream cannot mistake a

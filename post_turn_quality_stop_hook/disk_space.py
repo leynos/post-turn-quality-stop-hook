@@ -11,7 +11,6 @@ reported, not guessed at.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import errno
 import os
@@ -23,11 +22,6 @@ from pathlib import Path
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-
-#: Conservative default free-space floor, in mebibytes. Quality gates that
-#: write caches and build output fail well below this, and the value is small
-#: enough that a healthy machine never trips it.
-DEFAULT_MIN_FREE_MB = 100
 
 _BYTES_PER_KIB = 1024
 _BYTES_PER_MIB = _BYTES_PER_KIB * _BYTES_PER_KIB
@@ -211,25 +205,39 @@ class SpaceCheck:
     errors: tuple[ProbeError, ...] = ()
 
 
+@dataclasses.dataclass(slots=True, frozen=True)
+class TempDirProbe:
+    """Outcome of the write probe used to judge a temporary directory.
+
+    Attributes
+    ----------
+    outcome
+        ``usable`` when the probe file could be written, ``full`` when the
+        filesystem reported ``ENOSPC``, and ``unusable`` for any other
+        failure, such as a permission error.
+    error
+        The failure behind ``full`` or ``unusable``, when one occurred.
+
+    """
+
+    outcome: typ.Literal["usable", "full", "unusable"]
+    error: OSError | None = None
+
+
 def resolve_temp_dirs(
     environ: cabc.Mapping[str, str] | None = None,
 ) -> tuple[Path, ...]:
-    """Return every temporary volume the build targets may write to.
+    """Return the temporary directories named by the environment.
 
-    Two variables can name the temporary directory, and a launch may set both
-    to different volumes: ``CLAUDE_CODE_TMPDIR`` is Claude Code's own scratch
-    directory, while the build subprocesses inherit ``TMPDIR`` unchanged and
-    the tools they run read ``TMPDIR``. Measuring only one of them would let a
-    full volume go unnoticed, so both are returned, deduplicated, in probe
-    order. Blank values are ignored rather than becoming a relative path.
+    This is a pure query: it reads only the supplied mapping and touches no
+    filesystem. ``CLAUDE_CODE_TMPDIR`` and ``TMPDIR`` are both returned,
+    deduplicated, because a launch may set them to different volumes. Blank
+    values are ignored; any other value is kept byte for byte, because a
+    trailing space is a legal directory character and the build children
+    receive the original value unchanged.
 
-    A process read also includes the platform default, because a launch that
-    sets only ``CLAUDE_CODE_TMPDIR`` still leaves its children writing to the
-    platform directory. ``tempfile.gettempdir`` proves a candidate by writing
-    to it, which raises once no directory is usable — a full disk is exactly
-    when that happens — so a failed resolution yields no candidate rather than
-    an exception that would cost the whole guard. An injected mapping never
-    reads process state, so its result depends only on the values supplied.
+    The build's fallback when a named directory is unusable is decided later,
+    with the repository known, by `select_conventional_temp_dir`.
 
     Parameters
     ----------
@@ -239,150 +247,76 @@ def resolve_temp_dirs(
     Returns
     -------
     tuple[Path, ...]
-        Distinct temporary directories to measure, in probe order. Empty when
-        every candidate is unknown.
+        Named temporary directories, in probe order. Empty when none is set.
 
     """
     env = os.environ if environ is None else environ
-    named = (
-        Path(value)
-        for value in (env.get(name, "") for name in _TEMP_DIR_VARIABLES)
-        # Blank values fall through; any other value is kept byte for byte,
-        # because a trailing space is a legal directory character and the
-        # build children receive the original value unchanged.
-        if value.strip()
-    )
-    dirs = tuple(dict.fromkeys(named))
-    if environ is not None:
-        return dirs
-    # ``tempfile.gettempdir`` honours TMPDIR. When TMPDIR is unset, the build
-    # children use the platform default (or their own fallback), which must be
-    # measured even when CLAUDE_CODE_TMPDIR names a usable directory. When
-    # TMPDIR is absolute and usable, only the named directories are relevant.
-    # A relative TMPDIR cannot be judged before the repository is known; it is
-    # anchored and probed later, and the caller adds the platform fallback if
-    # the anchored directory turns out to be unusable.
-    tmpdir_raw = env.get("TMPDIR", "")
-    if tmpdir_raw.strip():
-        # Probe the value as given: a trailing space is a legal directory
-        # character, and stripping it here would judge a different directory.
-        tmpdir = Path(tmpdir_raw)
-        if not tmpdir.is_absolute():
-            return dirs
-        if tmpdir.is_dir() and _probe_temp_dir(tmpdir) == "usable":
-            return dirs
-    return tuple(dict.fromkeys((*dirs, *_platform_temp_dirs())))
+    values = (env.get(name, "") for name in _TEMP_DIR_VARIABLES)
+    return tuple(dict.fromkeys(Path(value) for value in values if value.strip()))
 
 
-def conventional_temp_dirs() -> tuple[Path, ...]:
-    """Return the conventional fallback the build process would select.
+def probe_temp_dir(path: Path) -> TempDirProbe:
+    """Write and remove a one-byte probe file to judge a temporary directory.
 
-    This is the fallback a build reaches after its relative ``TMPDIR`` is
-    unusable in the repository. ``tempfile.gettempdir`` cannot answer for that
-    process: it would resolve the relative value against the hook's working
-    directory, which may be a different, usable directory.
-
-    Directories are considered in order. An inaccessible directory is skipped,
-    because the build would skip it too. A usable directory is the fallback.
-    A full directory is returned as well: a tool writing to it directly still
-    fails, and the full volume must not go unnoticed.
-    """
-    for path in _STANDARD_TEMP_DIRS:
-        if not path.is_dir():
-            continue
-        outcome = _probe_temp_dir(path)
-        if outcome == "unusable":
-            continue
-        return (path,)
-    return ()
-
-
-def needs_platform_fallback(paths: cabc.Iterable[Path]) -> bool:
-    """Return whether a named temporary path is unusable.
-
-    A path that is missing or not writable makes ``tempfile`` fall back to a
-    platform candidate, so the caller measures that candidate as well.
-    """
-    return any(not path.is_dir() or _probe_temp_dir(path) != "usable" for path in paths)
-
-
-def _platform_temp_dirs() -> tuple[Path, ...]:
-    """Return the platform temporary directories that are actually relevant.
-
-    ``tempfile.gettempdir`` is the directory the process will use, but it
-    proves a candidate by writing a file: a full ``/tmp`` makes it return a
-    writable fallback such as ``/var/tmp``, while a tool that writes to
-    ``/tmp`` directly would never be covered. The selected directory and the
-    first existing conventional directory are therefore both measured. Other
-    conventional directories are not: an unused ``/var/tmp`` on a separate
-    volume must not skip the gates when the selected directory has space.
-    Non-existent paths are skipped so the probe does not log a failure for
-    each one.
-    """
-    selected: Path | None = None
-    with contextlib.suppress(OSError):
-        selected = Path(tempfile.gettempdir())
-    conventional = _conventional_temp_dir(selected)
-    return tuple(
-        dict.fromkeys(path for path in (selected, conventional) if path is not None)
-    )
-
-
-def _conventional_temp_dir(selected: Path | None) -> Path | None:
-    """Return the conventional directory only when it is relevant.
-
-    The first existing conventional directory is relevant when it is the
-    selected directory, when it is full (``tempfile`` then chose a writable
-    fallback while a tool that writes to the conventional path still fails),
-    or when no selection was possible and the directory is usable. A directory
-    that is merely inaccessible — for example one the process may not write to
-    for permission reasons — is not a disk-space problem, and including its
-    free-space reading could skip the gates although no tool writes there.
-    """
-    for path in _STANDARD_TEMP_DIRS:
-        if not path.is_dir():
-            continue
-        if selected is not None and path == selected:
-            return path
-        outcome = _probe_temp_dir(path)
-        if outcome == "full":
-            return path
-        if selected is not None:
-            # A healthy directory was selected, so an unused fallback must not
-            # be measured.
-            return None
-        if outcome == "usable":
-            return path
-        # No directory could be selected and this candidate is inaccessible:
-        # check the next one, because a later candidate may be full.
-    return None
-
-
-#: Outcome of the executable probe used for a conventional temporary
-#: directory: writable, full, or unusable for another reason.
-ProbeOutcome = typ.Literal["usable", "full", "unusable"]
-
-
-def _probe_temp_dir(path: Path) -> ProbeOutcome:
-    """Return whether a probe file can be written in ``path``.
-
+    This function writes to the filesystem, so it is not a read-only query.
     Creating the file is not enough: a filesystem can allow an empty file and
     fail when data is written. A byte is written before the file is removed,
-    mirroring the proof ``tempfile`` itself uses. A failure other than
-    ``ENOSPC`` (for example a permission error) is not a disk-space signal.
+    mirroring the proof ``tempfile`` itself uses. ``ENOSPC`` is reported as
+    ``full``; any other failure is ``unusable`` and carries its error.
+
+    Parameters
+    ----------
+    path
+        Directory to probe.
+
+    Returns
+    -------
+    TempDirProbe
+        The outcome and, when it failed, the error.
+
     """
     try:
         descriptor, name = tempfile.mkstemp(dir=path)
     except OSError as exc:
-        return "full" if exc.errno == errno.ENOSPC else "unusable"
+        outcome = "full" if exc.errno == errno.ENOSPC else "unusable"
+        return TempDirProbe(outcome, exc)
     try:
         os.write(descriptor, b"x")
     except OSError as exc:
-        return "full" if exc.errno == errno.ENOSPC else "unusable"
+        outcome = "full" if exc.errno == errno.ENOSPC else "unusable"
+        return TempDirProbe(outcome, exc)
     finally:
         os.close(descriptor)
         Path(name).unlink()
-    return "usable"
+    return TempDirProbe("usable")
+
+
+def select_conventional_temp_dir() -> Path | None:
+    """Return the conventional fallback the build process would select.
+
+    A build whose ``TMPDIR`` is unusable falls back to the first conventional
+    temporary directory it can use. The candidates are probed by writing a
+    one-byte file, so this function is fallible in the same way that decision
+    is. An inaccessible candidate is skipped, because the build skips it too.
+    A usable candidate is returned. A full candidate is returned as well: a
+    tool writing to it directly still fails, so its volume must not go
+    unnoticed.
+
+    Returns
+    -------
+    Path | None
+        The selected conventional directory, or ``None`` when none exists or
+        every candidate is inaccessible.
+
+    """
+    for path in _STANDARD_TEMP_DIRS:
+        if not path.is_dir():
+            continue
+        probe = probe_temp_dir(path)
+        if probe.outcome == "unusable":
+            continue
+        return path
+    return None
 
 
 def min_free_bytes(megabytes: int) -> int:

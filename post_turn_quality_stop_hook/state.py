@@ -11,16 +11,13 @@ from __future__ import annotations
 import dataclasses
 import typing as typ
 
-from post_turn_quality_stop_hook.config import Config
-from post_turn_quality_stop_hook.disk_space import (
-    DEFAULT_MIN_FREE_MB,
-    shows_disk_exhaustion,
-)
-from post_turn_quality_stop_hook.errors import HookError
+from post_turn_quality_stop_hook import failure_policy
+from post_turn_quality_stop_hook.config import DEFAULT_MIN_FREE_MB, Config
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
 
+    from post_turn_quality_stop_hook.errors import HookError
     from post_turn_quality_stop_hook.git_facts import GitFacts
     from post_turn_quality_stop_hook.quality_policy import CommandResult
 
@@ -258,17 +255,8 @@ class QualityEvaluation:
 
     @property
     def failures(self) -> tuple[CommandResult | HookError, ...]:
-        """Every recorded failure, with the evaluation error first.
-
-        A failed group is one unit: the code and Markdown groups are separate
-        commands, so a mixed failure means at least one group failed for a
-        reason that is not disk exhaustion.
-        """
-        failures: list[CommandResult | HookError] = []
-        if self.error is not None:
-            failures.append(self.error)
-        failures.extend(command for command in self.commands if command.exit_code != 0)
-        return tuple(failures)
+        """Every recorded failure, with the evaluation error first."""
+        return failure_policy.failures(self.commands, self.error)
 
     @property
     def indeterminate(self) -> bool:
@@ -279,27 +267,12 @@ class QualityEvaluation:
         indeterminate, and one ordinary failure among exhausted ones keeps
         the ordinary failure's authority to block.
         """
-        failures = self.failures
-        return bool(failures) and all(
-            _reports_disk_exhaustion(failure) for failure in failures
-        )
+        return failure_policy.is_indeterminate(self.commands, self.error)
 
     @property
     def blocked(self) -> bool:
         """Whether the evaluation must block the hook."""
-        return bool(self.failures) and not self.indeterminate
-
-
-def _reports_disk_exhaustion(failure: CommandResult | HookError) -> bool:
-    """Return whether one recorded failure reports disk exhaustion.
-
-    Command failures carry the adapter's classification, which was made
-    before output truncation could hide the evidence. Enumeration failures
-    have no captured stream, so their untruncated message is matched instead.
-    """
-    if isinstance(failure, HookError):
-        return shows_disk_exhaustion(failure.message)
-    return failure.disk_exhausted
+        return failure_policy.is_blocked(self.commands, self.error)
 
 
 @dataclasses.dataclass(slots=True, frozen=True)

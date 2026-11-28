@@ -29,10 +29,10 @@ def _usage(free: int) -> types.SimpleNamespace:
 
 
 class TestResolveTempDirs:
-    """Tests for resolve_temp_dirs()."""
+    """Tests for the pure environment query resolve_temp_dirs()."""
 
     def test_both_named_directories_are_returned_in_probe_order(self) -> None:
-        """Both variables are measured, Claude Code's first."""
+        """Both variables are returned, Claude Code's first."""
         environ = {
             "CLAUDE_CODE_TMPDIR": "/claude/tmp",
             "TMPDIR": "/configured/scratch",
@@ -50,7 +50,7 @@ class TestResolveTempDirs:
         assert disk_mod.resolve_temp_dirs(environ) == (Path("/mnt/build-tmp "),)
 
     def test_equal_directories_are_reported_once(self) -> None:
-        """A launch that points both variables at one directory probes once."""
+        """A launch that points both variables at one directory returns it once."""
         environ = {
             "CLAUDE_CODE_TMPDIR": "/same/tmp",
             "TMPDIR": "/same/tmp",
@@ -64,121 +64,39 @@ class TestResolveTempDirs:
 
         assert disk_mod.resolve_temp_dirs(environ) == (Path("/configured/runtime"),)
 
-    def test_empty_mapping_never_observes_the_process_environment(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """An injected mapping is the only source for an isolated call."""
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: "/platform")
-        monkeypatch.setenv("TMPDIR", "/from/process")
-        monkeypatch.setenv("CLAUDE_CODE_TMPDIR", "/from/process")
-
+    def test_empty_mapping_returns_no_named_directories(self) -> None:
+        """An isolated empty mapping yields no candidates and reads no process."""
         assert disk_mod.resolve_temp_dirs({}) == ()
 
-    @pytest.mark.parametrize("value", ["", "  "], ids=["empty", "blank"])
-    def test_blank_overrides_use_the_platform_default_for_the_process(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, value: str
-    ) -> None:
-        """A process read with blank overrides falls back to the platform."""
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(tmp_path))
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", ())
-        monkeypatch.setenv("CLAUDE_CODE_TMPDIR", value)
-        monkeypatch.setenv("TMPDIR", value)
-
-        assert disk_mod.resolve_temp_dirs() == (tmp_path,)
-
-    def test_unusable_platform_default_yields_no_candidates(
+    def test_absent_mapping_reads_the_process_environment(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A full disk can make gettempdir raise; the guard must survive."""
-
-        def unavailable() -> str:
-            """Fail the way CPython does when no candidate is writable."""
-            message = "No usable temporary directory found"
-            raise FileNotFoundError(message)
-
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", unavailable)
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", ())
+        """Omitting the mapping reads ``os.environ``."""
+        monkeypatch.setenv("CLAUDE_CODE_TMPDIR", "/from/process")
         monkeypatch.delenv("TMPDIR", raising=False)
+
+        assert disk_mod.resolve_temp_dirs() == (Path("/from/process"),)
+
+    def test_an_absolute_value_with_trailing_space_is_returned_as_given(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The query does not strip a value before returning it."""
+        actual = tmp_path / "scratch "
+        monkeypatch.setenv("TMPDIR", str(actual))
         monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
 
-        assert disk_mod.resolve_temp_dirs() == ()
+        assert disk_mod.resolve_temp_dirs() == (actual,)
 
-    def test_a_full_conventional_directory_is_measured_alongside_the_fallback(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """A writable fallback does not hide a conventional directory that is full."""
-        conventional = tmp_path / "tmp"
-        fallback = tmp_path / "var-tmp"
-        conventional.mkdir()
-        fallback.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional, fallback))
-        # tempfile chose the writable fallback because the conventional
-        # directory is full; both must still be measured.
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(fallback))
-        monkeypatch.setattr(disk_mod, "_probe_temp_dir", lambda _path: "full")
-        monkeypatch.delenv("TMPDIR", raising=False)
-        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
 
-        assert disk_mod.resolve_temp_dirs() == (fallback, conventional)
+class TestProbeTempDir:
+    """Tests for the explicit write probe probe_temp_dir()."""
 
-    def test_an_inaccessible_conventional_directory_is_not_measured(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """A conventional directory skipped for permission is not a disk case."""
-        conventional = tmp_path / "tmp"
-        fallback = tmp_path / "var-tmp"
-        conventional.mkdir()
-        fallback.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional, fallback))
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(fallback))
-        monkeypatch.setattr(disk_mod, "_probe_temp_dir", lambda _path: "unusable")
-        monkeypatch.delenv("TMPDIR", raising=False)
-        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+    def test_a_usable_directory_is_reported(self, tmp_path: Path) -> None:
+        """A writable directory yields a usable probe with no error."""
+        probe = disk_mod.probe_temp_dir(tmp_path)
 
-        assert disk_mod.resolve_temp_dirs() == (fallback,)
-
-    def test_an_unused_fallback_volume_is_not_probed(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """Only the selected directory and the conventional one are relevant."""
-        conventional = tmp_path / "tmp"
-        unused = tmp_path / "var-tmp"
-        conventional.mkdir()
-        unused.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional, unused))
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(conventional))
-        monkeypatch.delenv("TMPDIR", raising=False)
-        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
-
-        assert disk_mod.resolve_temp_dirs() == (conventional,)
-
-    def test_an_unusable_conventional_directory_is_skipped_for_a_usable_one(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """The build skips an inaccessible /tmp and uses the next candidate."""
-        inaccessible = tmp_path / "tmp"
-        usable = tmp_path / "var-tmp"
-        inaccessible.mkdir()
-        usable.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (inaccessible, usable))
-        monkeypatch.setattr(
-            disk_mod,
-            "_probe_temp_dir",
-            lambda path: "unusable" if path == inaccessible else "usable",
-        )
-
-        assert disk_mod.conventional_temp_dirs() == (usable,)
-
-    def test_a_full_conventional_directory_is_still_selected(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """A full conventional directory is relevant even if the build skips it."""
-        full = tmp_path / "tmp"
-        full.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (full,))
-        monkeypatch.setattr(disk_mod, "_probe_temp_dir", lambda _path: "full")
-
-        assert disk_mod.conventional_temp_dirs() == (full,)
+        assert probe.outcome == "usable", f"expected usable but got {probe!r}"
+        assert probe.error is None, f"expected no error but got {probe.error!r}"
 
     def test_a_probe_that_cannot_write_data_counts_as_full(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -201,37 +119,50 @@ class TestResolveTempDirs:
         monkeypatch.setattr(disk_mod.tempfile, "mkstemp", mkstemp)
         monkeypatch.setattr(disk_mod.os, "write", failing_write)
 
-        assert disk_mod._probe_temp_dir(tmp_path) == "full"
+        probe = disk_mod.probe_temp_dir(tmp_path)
+
+        assert probe.outcome == "full", f"expected full but got {probe!r}"
+        assert probe.error is not None, "expected the probe error to be reported"
         assert created, "expected the probe to create a file"
         assert not created[0].exists(), "expected the probe file to be removed"
 
-    def test_an_unusable_conventional_directory_without_a_selection_is_excluded(
+
+class TestSelectConventionalTempDir:
+    """Tests for the explicit fallback selection."""
+
+    def test_an_unusable_directory_is_skipped_for_a_usable_one(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """A permission failure is not evidence that /tmp is relevant."""
-        conventional = tmp_path / "tmp"
-        conventional.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional,))
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", unavailable_temp_dir)
-        monkeypatch.setattr(disk_mod, "_probe_temp_dir", lambda _path: "unusable")
-        monkeypatch.delenv("TMPDIR", raising=False)
-        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+        """The build skips an inaccessible /tmp and uses the next candidate."""
+        inaccessible = tmp_path / "tmp"
+        usable = tmp_path / "var-tmp"
+        inaccessible.mkdir()
+        usable.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (inaccessible, usable))
+        monkeypatch.setattr(
+            disk_mod,
+            "probe_temp_dir",
+            lambda path: disk_mod.TempDirProbe(
+                "unusable" if path == inaccessible else "usable"
+            ),
+        )
 
-        assert disk_mod.resolve_temp_dirs() == ()
+        assert disk_mod.select_conventional_temp_dir() == usable
 
-    def test_a_usable_conventional_directory_without_a_selection_is_included(
+    def test_a_full_directory_is_still_selected(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """A usable conventional directory is a sensible fallback."""
-        conventional = tmp_path / "tmp"
-        conventional.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional,))
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", unavailable_temp_dir)
-        monkeypatch.setattr(disk_mod, "_probe_temp_dir", lambda _path: "usable")
-        monkeypatch.delenv("TMPDIR", raising=False)
-        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+        """A full conventional directory is relevant even if the build skips it."""
+        full = tmp_path / "tmp"
+        full.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (full,))
+        monkeypatch.setattr(
+            disk_mod,
+            "probe_temp_dir",
+            lambda _path: disk_mod.TempDirProbe("full"),
+        )
 
-        assert disk_mod.resolve_temp_dirs() == (conventional,)
+        assert disk_mod.select_conventional_temp_dir() == full
 
     def test_a_full_later_candidate_is_found_after_an_inaccessible_first(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -242,68 +173,38 @@ class TestResolveTempDirs:
         inaccessible.mkdir()
         full.mkdir()
         monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (inaccessible, full))
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", unavailable_temp_dir)
         monkeypatch.setattr(
             disk_mod,
-            "_probe_temp_dir",
-            lambda path: "full" if path == full else "unusable",
+            "probe_temp_dir",
+            lambda path: disk_mod.TempDirProbe("full" if path == full else "unusable"),
         )
-        monkeypatch.delenv("TMPDIR", raising=False)
-        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
 
-        assert disk_mod.resolve_temp_dirs() == (full,)
+        assert disk_mod.select_conventional_temp_dir() == full
 
-    def test_an_unusable_tmpdir_still_measures_the_platform_fallback(
+    def test_no_existing_candidate_returns_none(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """A missing TMPDIR lets tempfile fall back, so that volume is measured."""
-        missing = tmp_path / "missing-tmp"
-        fallback = tmp_path / "fallback"
-        fallback.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (fallback,))
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(fallback))
-        monkeypatch.setenv("TMPDIR", str(missing))
-        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+        """No conventional directory at all yields no fallback."""
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (tmp_path / "missing",))
 
-        assert disk_mod.resolve_temp_dirs() == (missing, fallback)
+        assert disk_mod.select_conventional_temp_dir() is None
 
-    def test_an_absolute_tmpdir_with_trailing_space_is_probed_as_given(
+    def test_every_candidate_inaccessible_returns_none(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """Stripping the value must not judge a different directory."""
-        actual = tmp_path / "scratch "
-        actual.mkdir()
-        conventional = tmp_path / "conventional"
-        conventional.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional,))
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(conventional))
-        monkeypatch.setenv("TMPDIR", str(actual))
-        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
-
-        assert disk_mod.resolve_temp_dirs() == (actual,)
-
-    def test_relative_tmpdir_does_not_add_a_process_relative_candidate(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A relative TMPDIR is anchored later, not resolved by tempfile."""
-        monkeypatch.setenv("TMPDIR", "scratch")
-        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
-
-        assert disk_mod.resolve_temp_dirs() == (Path("scratch"),)
-
-    def test_absent_mapping_reads_the_process_environment(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """A process read includes the platform default and named variables."""
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(tmp_path))
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", ())
-        monkeypatch.setenv("CLAUDE_CODE_TMPDIR", "/from/process")
-        monkeypatch.delenv("TMPDIR", raising=False)
-
-        assert disk_mod.resolve_temp_dirs() == (
-            Path("/from/process"),
-            tmp_path,
+        """When every candidate exists but is inaccessible, there is no fallback."""
+        first = tmp_path / "tmp"
+        second = tmp_path / "var-tmp"
+        first.mkdir()
+        second.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (first, second))
+        monkeypatch.setattr(
+            disk_mod,
+            "probe_temp_dir",
+            lambda _path: disk_mod.TempDirProbe("unusable"),
         )
+
+        assert disk_mod.select_conventional_temp_dir() is None
 
 
 # ---------------------------------------------------------------------------
