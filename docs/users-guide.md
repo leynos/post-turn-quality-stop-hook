@@ -243,9 +243,13 @@ quality gates skipped: /data has 0 B free; free disk space and re-run
 
 Temporary-directory candidates are read from `CLAUDE_CODE_TMPDIR` and `TMPDIR`.
 Both are measured when a launch sets them, so two variables pointing at
-different volumes cannot hide a full one. The platform default from
-`tempfile.gettempdir()` is also measured, because children may still write
-there when only `CLAUDE_CODE_TMPDIR` is set. A relative value is resolved
+different volumes cannot hide a full one. When neither is set, the directory
+`tempfile.gettempdir()` selected is measured, together with the first existing
+conventional temporary directory (usually `/tmp`). The second measurement
+covers the case where `/tmp` is full, so `gettempdir()` selected a writable
+fallback such as `/var/tmp`, while a tool still writes to `/tmp`. Unused
+fallback directories are not measured, so a full `/var/tmp` cannot skip the
+gates when the selected directory has space. A relative value is resolved
 against the repository root, which is the working directory of the build
 commands. When no temporary directory can be determined — for example because a
 full disk leaves no usable candidate — the hook measures the repository volume
@@ -265,14 +269,17 @@ stop. Standard output stays empty.
 The recognized reports are `No space left on device` and `os error 28`, matched
 case-insensitively on any line. `ENOSPC` additionally has to be the reported
 error value: a whole line of its own, or introduced by a colon, equals sign,
-`errno`, or an opening bracket, wrapped or followed by a colon, or following a
-write or failure verb, with an error, write, or disk word on the same line.
-Identifier diagnostics such as `Undefined name ENOSPC` or a traceback source
-excerpt do not count. A line that states an expected value —
-`assert message == "No space left on device"`, `Expected: ...`, or an
-`assertion failed` header — is skipped. An inotify watch-limit `ENOSPC`
-(`System limit for number of file watchers reached`) is a different resource
-and also does not count. Any output without qualifying evidence still blocks.
+`errno`, or an opening bracket, wrapped or followed by a colon, following a
+write or failure verb, or following `error`/`errno`, with an error, write, or
+disk word on the same line. Identifier diagnostics such as
+`Undefined name ENOSPC` do not count. Indented lines inside a Python traceback
+are source excerpts, not reports, so a source line that quotes the phrase is
+skipped; the traceback's unindented exception line is still judged. A line that
+states an expected value — `assert message == "No space left on device"`,
+`Expected: …`, or an `assertion failed` header — is also skipped. An inotify
+watch-limit `ENOSPC` (`System limit for number of file watchers reached`) is a
+different resource and does not count. Any output without qualifying evidence
+still blocks.
 
 Classification reads the untruncated output both before and after ANSI escapes
 are stripped: the raw text keeps evidence that stripping would remove, and the

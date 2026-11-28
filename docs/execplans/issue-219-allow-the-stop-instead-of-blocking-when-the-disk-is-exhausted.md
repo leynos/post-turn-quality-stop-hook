@@ -196,7 +196,10 @@ correctness is not verified here.
       findings: ordinary failures masked by marker text or grouping, and a
       full default temporary volume missed when `tempfile` picks a writable
       fallback. Both repaired: per-target execution, precise marker evidence,
-      and all standard temporary candidates probed.
+      and the selected and conventional temporary candidates probed.
+- [x] 2026-11-28 Re-assessment returned `incomplete` again: a quoted marker in
+      a traceback source line, `ERROR ENOSPC` missed, and an unused fallback
+      volume skipping the gates. All three repaired with regression tests.
 - [ ] Re-run gates; re-request the assessment; then readiness, formal review,
       merge.
 
@@ -263,14 +266,18 @@ correctness is not verified here.
   matcher also requires evidence: `No space left on device` and `os error 28`
   on a non-expectation line; `ENOSPC` only as a whole line or in a report shape
   beside an error, write, or disk word and without an identifier-mention
-  phrase. Expectation lines and inotify watch-limit reports are rejected first.
-  The per-target cost — repeated driver startup and shared prerequisites — is
-  accepted for the attribution guarantee.
-- **Probe every standard temporary candidate, not just `gettempdir()`'s
-  choice.** The function proves a candidate by writing a file, so a full `/tmp`
-  makes it return a writable fallback such as `/var/tmp`; probing only that
-  result would miss the volume a tool writing to `/tmp` directly hits. Existing
-  standard candidates are measured alongside it.
+  phrase. Expectation lines and inotify watch-limit reports are rejected first,
+  indented traceback source excerpts are skipped while the unindented exception
+  line is still judged, and `ERROR ENOSPC` is a report shape. The per-target
+  cost — repeated driver startup and shared prerequisites — is accepted for the
+  attribution guarantee.
+- **Probe the selected temporary directory and the conventional one.** The
+  function proves a candidate by writing a file, so a full `/tmp` makes it
+  return a writable fallback such as `/var/tmp`; probing only that result would
+  miss the volume a tool writing to `/tmp` directly hits. Probing every
+  standard candidate, however, lets an unused `/var/tmp` skip the gates when
+  the selected directory has space. The selected directory plus the first
+  existing conventional directory covers both cases.
 - **Anchor relative temporary paths to the repository.** `parse_env` runs before
   the repository is known, so resolving there would use the launcher's
   directory while builds run in the repository. Resolution happens at probe

@@ -48,7 +48,8 @@ _STANDALONE_ENOSPC = re.compile(r"^enospc$", re.IGNORECASE)
 _ENOSPC_REPORT = re.compile(
     r"(?::|=|\(|\berrno\b[^\n]{0,8}?)\s*enospc\b"
     r"|\benospc\b\s*(?:\)|\]|:)"
-    r"|\b(?:write|writes|writing|written|failed|failure)\b[^\n]{0,16}?\benospc\b",
+    r"|\b(?:write|writes|writing|written|failed|failure)\b[^\n]{0,16}?\benospc\b"
+    r"|\b(?:error|errors|errno)\b\s+enospc\b",
     re.IGNORECASE,
 )
 
@@ -234,19 +235,24 @@ def resolve_temp_dirs(
 
 
 def _platform_temp_dirs() -> tuple[Path, ...]:
-    """Return the platform temporary directories a tool may fall back to.
+    """Return the platform temporary directories that are actually relevant.
 
-    ``tempfile.gettempdir`` is not enough on its own: it proves a candidate by
-    writing a file, so a full ``/tmp`` makes it return a writable fallback such
-    as ``/var/tmp``, and a tool that writes to ``/tmp`` directly would never be
-    covered. Every standard candidate that exists is measured instead, without
-    requiring it to be writable. Paths that do not exist on this platform are
-    skipped so the probe does not log a failure for each one.
+    ``tempfile.gettempdir`` is the directory the process will use, but it
+    proves a candidate by writing a file: a full ``/tmp`` makes it return a
+    writable fallback such as ``/var/tmp``, while a tool that writes to
+    ``/tmp`` directly would never be covered. The selected directory and the
+    first existing conventional directory are therefore both measured. Other
+    conventional directories are not: an unused ``/var/tmp`` on a separate
+    volume must not skip the gates when the selected directory has space.
+    Non-existent paths are skipped so the probe does not log a failure for
+    each one.
     """
     candidates: list[Path] = []
     with contextlib.suppress(OSError):
         candidates.append(Path(tempfile.gettempdir()))
-    candidates.extend(_STANDARD_TEMP_DIRS)
+    conventional = next((path for path in _STANDARD_TEMP_DIRS if path.is_dir()), None)
+    if conventional is not None:
+        candidates.append(conventional)
     return tuple(dict.fromkeys(path for path in candidates if path.is_dir()))
 
 
@@ -300,8 +306,24 @@ def shows_disk_exhaustion(text: str) -> bool:
     line. Expectation lines and inotify watch-limit reports are rejected first;
     they mention the errno without a disk write failing. ``ENOSPC`` then needs
     a report shape, an error/write/disk word, and no identifier-mention phrase.
+
+    Indented lines inside a Python traceback are source excerpts and caret
+    markers, not reports, so they are skipped. The traceback's final exception
+    line is not indented and is still judged, which keeps a genuine
+    ``OSError: [Errno 28] ...`` report.
     """
-    return any(_line_reports_exhaustion(line) for line in text.splitlines())
+    in_traceback = False
+    for line in text.splitlines():
+        if "traceback (most recent call last)" in line.casefold():
+            in_traceback = True
+            continue
+        if in_traceback:
+            if line[:1].isspace():
+                continue
+            in_traceback = False
+        if _line_reports_exhaustion(line):
+            return True
+    return False
 
 
 def _line_reports_exhaustion(line: str) -> bool:

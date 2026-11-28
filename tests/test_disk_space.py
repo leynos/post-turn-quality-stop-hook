@@ -113,6 +113,21 @@ class TestResolveTempDirs:
 
         assert disk_mod.resolve_temp_dirs() == (fallback, conventional)
 
+    def test_an_unused_fallback_volume_is_not_probed(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Only the selected directory and the conventional one are relevant."""
+        conventional = tmp_path / "tmp"
+        unused = tmp_path / "var-tmp"
+        conventional.mkdir()
+        unused.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional, unused))
+        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(conventional))
+        monkeypatch.delenv("TMPDIR", raising=False)
+        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+
+        assert disk_mod.resolve_temp_dirs() == (conventional,)
+
     def test_relative_tmpdir_does_not_add_a_process_relative_candidate(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -259,6 +274,7 @@ class TestCheckFreeSpace:
         "write failed: no space left on device",
         "OSError: [Errno 28] No space left on device",
         "error: ENOSPC",
+        "ERROR ENOSPC",
         "failed with enospc while writing",
         "OSError: [Errno 28] ENOSPC",
         "write error (ENOSPC)",
@@ -268,6 +284,12 @@ class TestCheckFreeSpace:
         "rustc: os error 28",
         "OS error 28",
         "ENOSPC",
+        (
+            "Traceback (most recent call last):\n"
+            '  File "x.py", line 3, in <module>\n'
+            "    write_file()\n"
+            "OSError: [Errno 28] No space left on device"
+        ),
     ],
 )
 def test_shows_disk_exhaustion_recognizes_known_messages(text: str) -> None:
@@ -304,6 +326,12 @@ def test_shows_disk_exhaustion_recognizes_known_messages(text: str) -> None:
             '  File "x.py", line 3, in <module>\n'
             "    raise RuntimeError(ENOSPC)\n"
             "NameError: name 'ENOSPC' is not defined"
+        ),
+        (
+            "Traceback (most recent call last):\n"
+            '  File "x.py", line 3, in <module>\n'
+            '    check("No space left on device", missing)\n'
+            "NameError: name 'missing' is not defined"
         ),
     ],
 )
