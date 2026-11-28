@@ -10,7 +10,10 @@ from __future__ import annotations
 import re
 import typing as typ
 
-from post_turn_quality_stop_hook.disk_space import shows_disk_exhaustion
+from post_turn_quality_stop_hook.disk_space import (
+    shows_disk_exhaustion,
+    shows_watch_limit,
+)
 from post_turn_quality_stop_hook.process import run
 from post_turn_quality_stop_hook.quality_policy import (
     BuildTargetRequest,
@@ -136,13 +139,12 @@ def run_build_targets(
         exit_code=exit_code,
         stdout=truncate(strip_ansi(p.stdout), max_out),
         stderr=truncate(strip_ansi(p.stderr), max_out),
-        disk_exhausted=exit_code != 0
-        and any(_reports_exhaustion(stream) for stream in (p.stdout, p.stderr)),
+        disk_exhausted=exit_code != 0 and _reports_exhaustion(p.stdout, p.stderr),
     )
 
 
-def _reports_exhaustion(stream: str) -> bool:
-    """Return whether a captured stream reports disk exhaustion.
+def _reports_exhaustion(stdout: str, stderr: str) -> bool:
+    """Return whether the captured streams report disk exhaustion.
 
     Both the raw and the stripped text are matched, for opposite reasons. The
     raw match catches evidence that stripping would remove, such as text
@@ -150,8 +152,18 @@ def _reports_exhaustion(stream: str) -> bool:
     written *inside* the phrase, which splits it so the raw text no longer
     matches. Neither transformation is applied before matching, so the
     capture limit cannot hide the evidence either.
+
+    Watch-limit evidence is gathered across both streams and both forms before
+    either is classified. A wrapper can split the errno from its reason across
+    streams or colour the reason, and the errno line must not be accepted
+    before that reason is seen.
     """
-    return shows_disk_exhaustion(stream) or shows_disk_exhaustion(strip_ansi(stream))
+    combined = f"{stdout}\n{stderr}"
+    normalized = strip_ansi(combined)
+    has_watch_limit = shows_watch_limit(combined, normalized)
+    return shows_disk_exhaustion(
+        combined, has_watch_limit=has_watch_limit
+    ) or shows_disk_exhaustion(normalized, has_watch_limit=has_watch_limit)
 
 
 def build_command(driver: BuildDriver, targets: list[str]) -> list[str]:

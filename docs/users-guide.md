@@ -284,9 +284,11 @@ still judged. A line that states an expected value —
 `assert message == "No space left on device"`, `Expected: …`, or an
 `assertion failed` header — is also skipped. An inotify watch-limit `ENOSPC`
 (`System limit for number of file watchers reached`, or an `inotify_add_watch`
-failure) is a different resource and does not count, including when an npm
-`code ENOSPC` line precedes the watch-limit detail. A path that merely contains
-words such as `inotify`, `watch`, or `limit` does not suppress a genuine report.
+failure) is a different resource and does not count. That exclusion also covers
+an npm `code ENOSPC` line before the watch-limit detail, a report split across
+standard output and standard error, and colour escapes inside the reason. A
+path that merely contains words such as `inotify`, `watch`, or `limit` does not
+suppress a genuine report.
 
 One case is an acknowledged exception to "never mask real failures": when a
 single target invocation fails and its output contains a marker — including

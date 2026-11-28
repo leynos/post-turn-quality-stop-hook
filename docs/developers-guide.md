@@ -176,13 +176,14 @@ followed by a colon, after a write/failure verb, after `error`/`errno`, or in
 the npm form `npm ERR! code ENOSPC` — with an error, write, or disk word on the
 same line, and without an identifier-mention phrase. A bare `code ENOSPC` is
 not enough. Expectation lines (`assert`, `assertion failed`, `Expected:`,
-spaced comparisons) and inotify watch-limit reports are rejected first, and
-when a watch-limit line is present anywhere in the output an npm code line is
-treated as that report's errno. Source excerpts are skipped: indented lines
-inside a Python traceback and pytest's `>`-marked failing source line; the
-unindented exception line is still judged. These rules keep a quoted phrase, a
-lint message naming the identifier, a source excerpt, and a watch limit from
-suppressing a real failure.
+spaced comparisons) are rejected first. Watch-limit evidence is gathered across
+both command streams and both the raw and ANSI-stripped forms before
+classification, so an errno-only line is attributed to a watch limit split
+across streams or coloured inside its reason. Source excerpts are skipped:
+indented lines inside a Python traceback and pytest's `>`-marked failing source
+line; the unindented exception line is still judged. These rules keep a quoted
+phrase, a lint message naming the identifier, a source excerpt, and a watch
+limit from suppressing a real failure.
 
 One case is an acknowledged exception to the no-masking rule: a single target
 invocation includes its prerequisites' output, and text cannot prove which line

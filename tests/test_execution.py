@@ -351,6 +351,43 @@ class TestDiskExhaustionClassification:
             f"expected the lint diagnostic not to classify but got {result!r}"
         )
 
+    def test_a_watch_limit_split_across_streams_is_not_exhaustion(self) -> None:
+        """The errno on stdout belongs to the reason on stderr."""
+        result = self._run(
+            1,
+            stdout="npm ERR! code ENOSPC\n",
+            stderr="npm ERR! System limit for number of file watchers reached\n",
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the split streams not to classify but got {result!r}"
+        )
+
+    def test_a_coloured_watch_limit_is_not_exhaustion(self) -> None:
+        """Colour inside the watch-limit reason cannot bypass the exclusion."""
+        result = self._run(
+            1,
+            stderr=(
+                "Error: ENOSPC: System limit for number of file "
+                "\x1b[31mwatchers\x1b[0m reached\n"
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the coloured watch limit not to classify but got {result!r}"
+        )
+
+    def test_a_coloured_genuine_report_is_exhaustion(self) -> None:
+        """Colour inside an exhaustion phrase is stripped before the second pass."""
+        result = self._run(
+            1,
+            stderr="OSError: [Errno 28] No space left on \x1b[31mdevice\x1b[0m\n",
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the coloured report to classify but got {result!r}"
+        )
+
     def test_a_split_watch_limit_report_is_not_exhaustion(self) -> None:
         """The npm errno line belongs to the watch-limit line below it."""
         result = self._run(
@@ -381,6 +418,12 @@ class TestDiskExhaustionClassification:
             f"expected the errno report to classify but got {result!r}"
         )
 
+
+class TestRunBuildTargetsGuards:
+    """Success and setup paths that must never be marked as exhaustion."""
+
+    driver = driver_mod.BuildDriver("make", "make", "Makefile")
+
     def test_empty_targets_are_never_marked(self) -> None:
         """The empty-target sentinel is a success with no stream to inspect."""
         request = exec_mod.BuildTargetRequest(self.driver, "code", [])
@@ -403,12 +446,6 @@ class TestDiskExhaustionClassification:
         assert result.disk_exhausted is False, (
             f"expected the launch failure to stay unmarked but got {result!r}"
         )
-
-
-# ---------------------------------------------------------------------------
-# strip_ansi
-
-# ---------------------------------------------------------------------------
 
 
 class TestStripAnsi:

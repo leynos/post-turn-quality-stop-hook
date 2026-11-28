@@ -231,6 +231,11 @@ correctness is not verified here.
       and an npm code line is suppressed when the output also carries a
       watch-limit line (the split two-line report). Classifier, execution, and
       pipeline tests added for both.
+- [x] 2026-11-29 Tenth assessment: watch-limit evidence is correlated across
+      both command streams and both raw and ANSI-stripped forms, so an errno
+      line split from its reason, or a coloured reason, no longer allows the
+      stop; errno-only evidence is gated on the absence of a watch limit.
+      Execution and pipeline tests added for both.
 - [ ] Re-run gates; re-request the assessment; then readiness, formal review,
       merge.
 

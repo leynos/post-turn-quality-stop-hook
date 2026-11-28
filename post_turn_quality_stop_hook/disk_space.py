@@ -371,7 +371,17 @@ def check_free_space(paths: cabc.Iterable[Path], *, minimum_bytes: int) -> Space
     return SpaceCheck(low=tuple(low), errors=tuple(errors))
 
 
-def shows_disk_exhaustion(text: str) -> bool:
+def shows_watch_limit(*texts: str) -> bool:
+    """Return whether any supplied text reports the inotify watch limit.
+
+    The classifier accepts an optional result so a caller can correlate all of
+    a command's streams, including their ANSI-stripped forms, before deciding
+    that an npm errno line is disk exhaustion.
+    """
+    return any(_WATCH_LIMIT.search(text) for text in texts)
+
+
+def shows_disk_exhaustion(text: str, *, has_watch_limit: bool | None = None) -> bool:
     """Return whether captured output reports a full disk.
 
     The output is judged line by line with a fixed number of searches per
@@ -390,7 +400,8 @@ def shows_disk_exhaustion(text: str) -> bool:
     exhaustion.
     """
     lines = text.splitlines()
-    has_watch_limit = any(_WATCH_LIMIT.search(line) for line in lines)
+    if has_watch_limit is None:
+        has_watch_limit = shows_watch_limit(text)
     in_traceback = False
     for line in lines:
         if "traceback (most recent call last)" in line.casefold():
@@ -405,18 +416,30 @@ def shows_disk_exhaustion(text: str) -> bool:
     return False
 
 
+def _is_non_evidence(line: str) -> bool:
+    """Return whether a line is a source excerpt, expectation, or watch limit."""
+    if _SOURCE_EXCERPT.match(line):
+        return True
+    if _EXPECTATION.search(line):
+        return True
+    return _WATCH_LIMIT.search(line) is not None
+
+
 def _line_reports_exhaustion(line: str, *, has_watch_limit: bool) -> bool:
     """Return whether one output line reports disk exhaustion."""
     if _STANDALONE_ENOSPC.match(line):
-        return True
-    if _SOURCE_EXCERPT.match(line):
-        return False
-    if _EXPECTATION.search(line) or _WATCH_LIMIT.search(line):
+        return not has_watch_limit
+    if _is_non_evidence(line):
         return False
     if _DISK_EXHAUSTION.search(line):
         return True
+    # An errno-only line is attributed to a watch limit seen anywhere in the
+    # command's streams. A line with the unambiguous phrases above still
+    # counts, so a genuine disk failure beside a watch-limit warning is kept.
+    if has_watch_limit:
+        return False
     if _ENOSPC_CODE.search(line) and _ENOSPC_MENTION.search(line) is None:
-        return not has_watch_limit
+        return True
     return (
         _ENOSPC_REPORT.search(line) is not None
         and _ENOSPC_CONTEXT.search(line) is not None

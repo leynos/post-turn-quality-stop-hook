@@ -1456,6 +1456,55 @@ class TestClassifierThroughPipeline:
             f"expected a blocking decision but got {payload['decision']!r}"
         )
 
+    def test_captured_split_stream_watch_limit_still_blocks(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A watch limit split across streams is not exhaustion."""
+        rc = self._run(
+            stdout="npm ERR! code ENOSPC\n",
+            stderr="npm ERR! System limit for number of file watchers reached\n",
+        )
+
+        captured = capsys.readouterr()
+        assert rc == 0, f"expected return 0 but got {rc!r}"
+        payload = json.loads(captured.out)
+        assert payload["decision"] == "block", (
+            f"expected a blocking decision but got {payload['decision']!r}"
+        )
+
+    def test_captured_coloured_watch_limit_still_blocks(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Colour in the watch-limit reason does not bypass the exclusion."""
+        rc = self._run(
+            stderr=(
+                "Error: ENOSPC: System limit for number of file "
+                "\x1b[31mwatchers\x1b[0m reached\n"
+            )
+        )
+
+        captured = capsys.readouterr()
+        assert rc == 0, f"expected return 0 but got {rc!r}"
+        payload = json.loads(captured.out)
+        assert payload["decision"] == "block", (
+            f"expected a blocking decision but got {payload['decision']!r}"
+        )
+
+    def test_captured_coloured_exhaustion_allows_the_stop(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Colour inside a genuine exhaustion phrase still allows the stop."""
+        rc = self._run(
+            stderr="OSError: [Errno 28] No space left on \x1b[31mdevice\x1b[0m\n"
+        )
+
+        captured = capsys.readouterr()
+        assert rc == 0, f"expected return 0 but got {rc!r}"
+        assert captured.out == "", "expected no blocking payload on stdout"
+        assert "quality gates skipped" in captured.err, (
+            f"expected the skip notice on stderr but got {captured.err!r}"
+        )
+
     def test_captured_unknown_rule_code_still_blocks(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
