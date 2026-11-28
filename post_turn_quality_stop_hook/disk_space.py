@@ -11,6 +11,7 @@ reported, not guessed at.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import os
 import re
@@ -30,22 +31,58 @@ DEFAULT_MIN_FREE_MB = 100
 _BYTES_PER_KIB = 1024
 _BYTES_PER_MIB = _BYTES_PER_KIB * _BYTES_PER_KIB
 
-#: Text that tools emit when a write fails for lack of space. GNU libc and
-#: Rust use the "no space left" and "os error 28" spellings; ``ENOSPC`` is the
-#: errno name that compilers and package managers print directly.
-#:
-#: This is deliberately a textual test, exactly as the issue specifies. Output
-#: cannot say whether the phrase is a live report or a quotation, and every
-#: attempt to infer that from wording (identifier mentions, assertions,
-#: tracebacks, inotify limits) left another ordinary diagnostic misclassified.
-#: The accepted cost is that a diagnostic which prints one of these strings —
-#: a lint message naming ``ENOSPC``, for example — keeps allowing the stop on
-#: every turn until that diagnostic or the output classification changes. The
-#: alternative, refusing to recognise textual evidence, reintroduces the
-#: full-disk loop the issue exists to remove. The word boundary keeps a longer
-#: identifier such as ``NOENOSPC`` from matching.
+#: Unambiguous failure text, matched line by line.
 _DISK_EXHAUSTION = re.compile(
-    r"no space left on device|\benospc\b|\bos error 28\b",
+    r"no space left on device|\bos error 28\b",
+    re.IGNORECASE,
+)
+
+#: A line that is only the errno name reports a write failure. Requiring
+#: column zero keeps a traceback's indented source excerpt out.
+_STANDALONE_ENOSPC = re.compile(r"^enospc$", re.IGNORECASE)
+
+#: Shapes in which ``ENOSPC`` is the reported error value: introduced by a
+#: colon, equals sign, ``errno``, or an opening bracket; wrapped or followed by
+#: a colon; or following a write/failure verb. A quoted identifier or a
+#: traceback source excerpt matches none of these.
+_ENOSPC_REPORT = re.compile(
+    r"(?::|=|\(|\berrno\b[^\n]{0,8}?)\s*enospc\b"
+    r"|\benospc\b\s*(?:\)|\]|:)"
+    r"|\b(?:write|writes|writing|written|failed|failure)\b[^\n]{0,16}?\benospc\b",
+    re.IGNORECASE,
+)
+
+#: Words that mark a line as an error report rather than source code or a
+#: bare identifier mention.
+_ENOSPC_CONTEXT = re.compile(
+    r"\b(?:errno|error|errors|write|writes|writing|written|failed|failure"
+    r"|disk|space)\b",
+    re.IGNORECASE,
+)
+
+#: A report shape can still be an identifier diagnostic, as in ``error:
+#: ENOSPC is not defined``. The phrase immediately after the token says so.
+_ENOSPC_MENTION = re.compile(
+    r"\benospc\b\s*(?:is\s+)?(?:not\s+(?:defined|declared|used)"
+    r"|undefined|undeclared)\b",
+    re.IGNORECASE,
+)
+
+#: A line that states an expected value is evidence about a test, not about
+#: the disk. The syntax is restricted so that a path containing ``==`` or a
+#: word such as ``expected`` does not suppress a real report.
+_EXPECTATION = re.compile(
+    r"(?:^|\s)assert(?:ion)?\b"
+    r"|\b(?:expected|actual)\s*:"
+    r"|\s==\s|\s!=\s",
+    re.IGNORECASE,
+)
+
+#: Linux returns ENOSPC when the inotify watch limit is reached, even with
+#: disk space free. That is a different resource and must not allow a stop
+#: with advice to free disk space.
+_WATCH_LIMIT = re.compile(
+    r"\b(?:inotify|file watchers?|watch(?:er)? limit|max_user_watches)\b",
     re.IGNORECASE,
 )
 
@@ -54,6 +91,15 @@ _BINARY_UNITS = ("KiB", "MiB", "GiB", "TiB")
 #: Environment variables that can name the temporary directory, in probe order.
 #: Both are probed because a launch may set them to different volumes.
 _TEMP_DIR_VARIABLES = ("CLAUDE_CODE_TMPDIR", "TMPDIR")
+
+#: Directory names the platform tools fall back to when no environment
+#: variable names one. CPython's own candidate list, minus the environment
+#: entries that the resolver already handles.
+_STANDARD_TEMP_DIRS = (
+    Path("/tmp"),  # noqa: S108 - probed read-only, never written
+    Path("/var/tmp"),  # noqa: S108 - probed read-only, never written
+    Path("/usr/tmp"),
+)
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -184,15 +230,24 @@ def resolve_temp_dirs(
     # platform directory is an extra candidate only when TMPDIR is unset.
     if env.get("TMPDIR", "").strip():
         return dirs
-    return tuple(dict.fromkeys((*dirs, *_platform_temp_dir())))
+    return tuple(dict.fromkeys((*dirs, *_platform_temp_dirs())))
 
 
-def _platform_temp_dir() -> tuple[Path, ...]:
-    """Return the platform default temporary directory, or no candidates."""
-    try:
-        return (Path(tempfile.gettempdir()),)
-    except OSError:
-        return ()
+def _platform_temp_dirs() -> tuple[Path, ...]:
+    """Return the platform temporary directories a tool may fall back to.
+
+    ``tempfile.gettempdir`` is not enough on its own: it proves a candidate by
+    writing a file, so a full ``/tmp`` makes it return a writable fallback such
+    as ``/var/tmp``, and a tool that writes to ``/tmp`` directly would never be
+    covered. Every standard candidate that exists is measured instead, without
+    requiring it to be writable. Paths that do not exist on this platform are
+    skipped so the probe does not log a failure for each one.
+    """
+    candidates: list[Path] = []
+    with contextlib.suppress(OSError):
+        candidates.append(Path(tempfile.gettempdir()))
+    candidates.extend(_STANDARD_TEMP_DIRS)
+    return tuple(dict.fromkeys(path for path in candidates if path.is_dir()))
 
 
 def min_free_bytes(megabytes: int) -> int:
@@ -241,11 +296,27 @@ def check_free_space(paths: cabc.Iterable[Path], *, minimum_bytes: int) -> Space
 def shows_disk_exhaustion(text: str) -> bool:
     """Return whether captured output reports a full disk.
 
-    The check is textual and case-insensitive, as the issue specifies. See
-    the pattern's comment for why output cannot be asked to prove that the
-    phrase is a live report rather than a quotation.
+    The output is judged line by line with a fixed number of searches per
+    line. Expectation lines and inotify watch-limit reports are rejected first;
+    they mention the errno without a disk write failing. ``ENOSPC`` then needs
+    a report shape, an error/write/disk word, and no identifier-mention phrase.
     """
-    return _DISK_EXHAUSTION.search(text) is not None
+    return any(_line_reports_exhaustion(line) for line in text.splitlines())
+
+
+def _line_reports_exhaustion(line: str) -> bool:
+    """Return whether one output line reports disk exhaustion."""
+    if _STANDALONE_ENOSPC.match(line):
+        return True
+    if _EXPECTATION.search(line) or _WATCH_LIMIT.search(line):
+        return False
+    if _DISK_EXHAUSTION.search(line):
+        return True
+    return (
+        _ENOSPC_REPORT.search(line) is not None
+        and _ENOSPC_CONTEXT.search(line) is not None
+        and _ENOSPC_MENTION.search(line) is None
+    )
 
 
 def format_bytes(size: int) -> str:

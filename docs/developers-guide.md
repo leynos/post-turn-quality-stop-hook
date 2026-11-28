@@ -164,33 +164,30 @@ matches the exhaustion pattern. It matches both the raw and ANSI-stripped text,
 and only afterwards truncates for capture, so neither stripping nor truncation
 can hide the evidence. The result is recorded in
 `CommandResult.disk_exhausted`. A zero exit, the empty-target sentinel, and a
-missing executable are never marked. The pattern is the issue's textual set —
-`No space left on device`, word-bounded `ENOSPC`, and `os error 28`, matched
-case-insensitively — applied to the untruncated raw and stripped streams.
+missing executable are never marked. The pattern is applied to the untruncated
+raw and stripped streams, line by line. `No space left on device` and
+`os error 28` match on any line. `ENOSPC` must be the reported error value — a
+whole line, after a colon, equals sign, `errno`, or opening bracket, wrapped or
+followed by a colon, or after a write/failure verb — with an error, write, or
+disk word on the same line, and without an identifier-mention phrase.
+Expectation lines (`assert`, `assertion failed`, `Expected:`, spaced
+comparisons) and inotify watch-limit reports are rejected first. These rules
+keep a quoted phrase, a lint message naming the identifier, a traceback source
+excerpt, and a watch limit from suppressing a real failure.
 
-The textual rule is deliberate. Review rounds proposed excluding identifier
-mentions, assertions, traceback excerpts, and inotify watch-limit reports; each
-rule left another ordinary diagnostic misclassified, because output text cannot
-prove whether a phrase is a live report or a quotation. The hook therefore
-accepts the issue's specified evidence and relies on the next turn's re-run
-after space is freed. Any failure whose output does not contain one of the
-three strings still blocks.
-
-A grouped invocation is one result and one failure unit. Its single exit status
-cannot attribute a mixed output to individual targets, and splitting every
-group into one invocation per target would duplicate prerequisites and change
-gate cost for every repository. The hook therefore classifies the group's
-combined output: a group reporting exhaustion is indeterminate, and the next
-turn re-runs all of its targets after space is freed. This is the documented
-group-as-unit rule; per-target attribution would be a separate
-execution-granularity change.
+`quality.execute_quality_targets` runs each selected target as its own
+invocation. A grouped invocation reports one exit status, so a marker printed
+by one target could be attributed to another target's genuine failure; one
+invocation per target makes each result the evidence for exactly that target.
+The extra driver startup and repeated prerequisites are accepted for that
+attribution guarantee.
 
 `QualityEvaluation` treats the classification, or an enumeration-error message
 that matches the pattern, as a failure for blocking purposes; `indeterminate`
 is true only when failures exist and all of them report exhaustion. `blocked`
 is then false, so `run_quality_checks_if_needed` returns `QualityStop`.
 `run_stop_checks` writes its notice, returns `0`, and skips the branch gates,
-which could otherwise block on the same full disk. A mixed failure — one group
+which could otherwise block on the same full disk. A mixed failure — one target
 exhausted and another failing for a real reason — keeps blocking, because a
 real failure must not be masked.
 
@@ -270,8 +267,8 @@ to the decision that reports it.
 
 Quality evaluation is split into focused units: `select_categories` detects
 categories and requested targets, `enumerate_quality_targets` resolves targets
-against the selected driver, `execute_quality_targets` runs the grouped
-targets, and `evaluate_changes` composes enumeration and execution from a
+against the selected driver, `execute_quality_targets` runs each target
+separately, and `evaluate_changes` composes enumeration and execution from a
 caller-supplied `CategorySelection`. The units live in
 `post_turn_quality_stop_hook/quality.py`; the pipeline imports
 `select_categories`, `evaluate_changes`, and `evaluation_report` for

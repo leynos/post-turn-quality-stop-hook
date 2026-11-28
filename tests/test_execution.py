@@ -285,6 +285,51 @@ class TestDiskExhaustionClassification:
             f"expected the split evidence to match after stripping but got {result!r}"
         )
 
+    def test_an_assertion_quoting_the_phrase_is_not_exhaustion(self) -> None:
+        """A failure that only quotes the phrase keeps its ordinary status."""
+        result = self._run(
+            1,
+            stdout='assert message == "No space left on device"\n',
+            stderr="",
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the assertion not to be classified but got {result!r}"
+        )
+
+    def test_an_inotify_watch_limit_is_not_disk_exhaustion(self) -> None:
+        """ENOSPC from the inotify watch limit is a different resource."""
+        result = self._run(
+            1,
+            stderr="Error: ENOSPC: System limit for number of file watchers reached\n",
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the watch limit not to be classified but got {result!r}"
+        )
+
+    def test_a_traceback_source_line_is_not_disk_exhaustion(self) -> None:
+        """A source excerpt naming ENOSPC is not a write failure."""
+        traceback = (
+            "Traceback (most recent call last):\n"
+            '  File "x.py", line 3, in <module>\n'
+            "    raise RuntimeError(ENOSPC)\n"
+            "NameError: name 'ENOSPC' is not defined\n"
+        )
+        result = self._run(1, stderr=traceback)
+
+        assert result.disk_exhausted is False, (
+            f"expected the traceback not to be classified but got {result!r}"
+        )
+
+    def test_a_genuine_errno_report_is_exhaustion(self) -> None:
+        """The error-value forms remain eligible."""
+        result = self._run(1, stderr="OSError: [Errno 28] No space left on device\n")
+
+        assert result.disk_exhausted is True, (
+            f"expected the errno report to classify but got {result!r}"
+        )
+
     def test_empty_targets_are_never_marked(self) -> None:
         """The empty-target sentinel is a success with no stream to inspect."""
         request = exec_mod.BuildTargetRequest(self.driver, "code", [])

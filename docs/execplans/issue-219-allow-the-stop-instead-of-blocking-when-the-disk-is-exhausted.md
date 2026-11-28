@@ -122,13 +122,17 @@ Obligations, and the evidence that discharges each:
   `TestCheckFreeSpace::test_probe_errors_are_returned_separately` and
   `tests/test_quality_stage.py::TestPrepareRunStopChecks::test_probe_failure_...`.
 - The pattern matches the three documented spellings anywhere in the output
-  and rejects near-misses such as `MYENOSPC`. Identifier mentions and quoted
-  expectations also match, by design; the guides state that limitation.
-  `tests/test_disk_space.py` matcher cases and
-  `test_matching_is_textual_by_design`.
-- A grouped invocation is one failure unit: exhaustion in its combined
-  output makes it indeterminate, and a genuine failure in another group still
-  blocks. `TestRunStopChecksDiskExhaustion`.
+  and rejects near-misses such as `MYENOSPC`; identifier mentions, quoted
+  expectations, traceback excerpts, and inotify watch-limit reports are
+  rejected. `tests/test_disk_space.py` matcher cases and
+  `tests/test_execution.py::TestDiskExhaustionClassification`.
+- Each target is one invocation and one failure unit, so a marker from a
+  passing target cannot mask a failing target, and a genuine failure among
+  exhausted targets still blocks. `TestRunStopChecksQualityIntegration` and
+  `TestRunStopChecksDiskExhaustion`.
+- Every existing standard temporary candidate is probed, so a full `/tmp`
+  is measured even when `gettempdir()` picks a writable fallback.
+  `TestResolveTempDirs::test_standard_platform_candidates_are_measured_when_they_exist`.
 - A relative temporary path is measured against the repository root.
   `TestPrepareRunStopChecks::test_relative_temporary_paths_are_anchored_to_the_repository`.
 - Classification reads pre-truncation, pre-strip output: a marker in the middle
@@ -184,13 +188,17 @@ correctness is not verified here.
       verified and repaired; `FreeSpacePolicy` and multi-directory probing
       came out of it.
 - [x] 2026-11-28 Second `coderabbit review --agent` round: three findings
-      (relative temp paths, per-invocation attribution, bare `ENOSPC`); two
-      were repaired and the attribution finding was resolved by restoring the
-      plan's documented group-as-unit rule.
-- [x] 2026-11-28 Review rounds 3-7: the attribution reversal and the matcher
-      precision work; the matcher was finally simplified back to the issue's
-      textual rule after each heuristic was defeated by a new diagnostic.
-- [ ] Re-run gates; then readiness, formal review, merge.
+      (relative temp paths, per-invocation attribution, bare `ENOSPC`); all
+      were repaired, with attribution later settled as per-target execution.
+- [x] 2026-11-28 Review rounds 3-7: matcher precision work and one
+      simplification attempt.
+- [x] 2026-11-28 Original-issue assessment returned `incomplete` with two
+      findings: ordinary failures masked by marker text or grouping, and a
+      full default temporary volume missed when `tempfile` picks a writable
+      fallback. Both repaired: per-target execution, precise marker evidence,
+      and all standard temporary candidates probed.
+- [ ] Re-run gates; re-request the assessment; then readiness, formal review,
+      merge.
 
 ## Surprises & discoveries
 
@@ -215,14 +223,17 @@ correctness is not verified here.
   raw-only match misses it: `No space left on \x1b[31mdevice` does not match,
   but its stripped form does. Classification now checks both forms.
 - A single grouped invocation can hide a genuine failure beside a real write
-  failure. Per-target attribution needs one invocation per target, which would
-  duplicate prerequisites for every repository; the plan's group-as-unit rule
-  is kept and documented instead.
-- Text classification has no natural stopping point. Seven review rounds each
-  produced a plausible ordinary diagnostic containing the phrase, and the
-  heuristics that handled one shape created a suppression bug for another. The
-  issue's textual rule is the only stable contract; the limitation is now
-  explicit in both guides.
+  failure. The original-issue assessment made this a blocking finding, so
+  targets now run one per invocation; the repeated prerequisites are the
+  accepted price of attribution.
+- Text classification has no natural stopping point, but the assessment made
+  the requirement concrete: reject quoted expectations, identifier mentions,
+  traceback excerpts, and watch-limit reports. The final matcher uses a small,
+  tested set of evidence rules rather than a list of blocked words.
+- `tempfile.gettempdir()` proves a candidate by writing to it, so a full
+  `/tmp` makes it return a writable fallback such as `/var/tmp`. Probing only
+  that result would miss the volume a tool writing to `/tmp` hits. Every
+  standard candidate that exists is measured instead.
 
 ## Decision log
 
@@ -244,27 +255,22 @@ correctness is not verified here.
   stripping would remove; the stripped text rejoins a phrase split by an escape
   sequence. Only afterwards is the capture truncated. The flag is `False` for a
   zero exit, so a successful command that mentions ENOSPC cannot allow a stop.
-- **Keep the issue's textual evidence rule (final simplification).** Review
-  rounds 2-7 each defeated a word-guessing heuristic with a new ordinary
-  diagnostic: an identifier mention (`Undefined name ENOSPC`), an assertion
-  (`assert message == "No space left on device"`), a traceback source excerpt
-  (`raise RuntimeError(ENOSPC)`), an expectation word inside a path, and an
-  inotify watch-limit `ENOSPC`. Each fix left another input misclassified,
-  because output text cannot prove whether a phrase is a live report or a
-  quotation. The matcher therefore returns to the issue's literal set —
-  `No space left on device`, word-bounded `ENOSPC`, and `os error 28`, matched
-  case-insensitively — and the limitation is documented. A quoted phrase costs
-  one deferred report: the next turn re-runs every gate after space is freed.
-  Any failure without one of the three strings still blocks.
-- **Keep each group as one failure unit (reversal).** A third review round
-  showed that re-running an exhausted group per target can itself lose a
-  genuine diagnostic: the re-run may hit the full disk before rediscovering it.
-  The approved plan defines each group as one unit, and the ticket classifies a
-  gate whose captured output shows exhaustion. Splitting every group into one
-  invocation per target would duplicate prerequisites and change gate cost for
-  every repository, which is outside this guard's scope. The documented rule is
-  therefore group-as-unit; a mixed-output group is indeterminate and is
-  re-evaluated next turn.
+- **Require evidence that a write failed, and attribute it per target.** The
+  original-issue assessment rejected a purely textual matcher because a passing
+  target's marker or a quoted expectation could suppress a real failure. Two
+  changes resolve it. Every selected target now runs as its own invocation, so
+  one target's output cannot be attributed to another's exit status. The
+  matcher also requires evidence: `No space left on device` and `os error 28`
+  on a non-expectation line; `ENOSPC` only as a whole line or in a report shape
+  beside an error, write, or disk word and without an identifier-mention
+  phrase. Expectation lines and inotify watch-limit reports are rejected first.
+  The per-target cost — repeated driver startup and shared prerequisites — is
+  accepted for the attribution guarantee.
+- **Probe every standard temporary candidate, not just `gettempdir()`'s
+  choice.** The function proves a candidate by writing a file, so a full `/tmp`
+  makes it return a writable fallback such as `/var/tmp`; probing only that
+  result would miss the volume a tool writing to `/tmp` directly hits. Existing
+  standard candidates are measured alongside it.
 - **Anchor relative temporary paths to the repository.** `parse_env` runs before
   the repository is known, so resolving there would use the launcher's
   directory while builds run in the repository. Resolution happens at probe

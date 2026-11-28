@@ -69,14 +69,15 @@ class TestResolveTempDirs:
 
     @pytest.mark.parametrize("value", ["", "  "], ids=["empty", "blank"])
     def test_blank_overrides_use_the_platform_default_for_the_process(
-        self, monkeypatch: pytest.MonkeyPatch, value: str
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, value: str
     ) -> None:
         """A process read with blank overrides falls back to the platform."""
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: "/platform")
+        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", ())
         monkeypatch.setenv("CLAUDE_CODE_TMPDIR", value)
         monkeypatch.setenv("TMPDIR", value)
 
-        assert disk_mod.resolve_temp_dirs() == (Path("/platform"),)
+        assert disk_mod.resolve_temp_dirs() == (tmp_path,)
 
     def test_unusable_platform_default_yields_no_candidates(
         self, monkeypatch: pytest.MonkeyPatch
@@ -89,10 +90,28 @@ class TestResolveTempDirs:
             raise FileNotFoundError(message)
 
         monkeypatch.setattr(disk_mod.tempfile, "gettempdir", unavailable)
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", ())
         monkeypatch.delenv("TMPDIR", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
 
         assert disk_mod.resolve_temp_dirs() == ()
+
+    def test_standard_platform_candidates_are_measured_when_they_exist(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A writable fallback does not hide the conventional /tmp candidate."""
+        conventional = tmp_path / "tmp"
+        fallback = tmp_path / "var-tmp"
+        conventional.mkdir()
+        fallback.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional, fallback))
+        # tempfile chose the writable fallback because the conventional
+        # directory is full; both must still be measured.
+        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(fallback))
+        monkeypatch.delenv("TMPDIR", raising=False)
+        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+
+        assert disk_mod.resolve_temp_dirs() == (fallback, conventional)
 
     def test_relative_tmpdir_does_not_add_a_process_relative_candidate(
         self, monkeypatch: pytest.MonkeyPatch
@@ -104,16 +123,17 @@ class TestResolveTempDirs:
         assert disk_mod.resolve_temp_dirs() == (Path("scratch"),)
 
     def test_absent_mapping_reads_the_process_environment(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """A process read includes the platform default and named variables."""
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: "/platform")
+        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", ())
         monkeypatch.setenv("CLAUDE_CODE_TMPDIR", "/from/process")
         monkeypatch.delenv("TMPDIR", raising=False)
 
         assert disk_mod.resolve_temp_dirs() == (
             Path("/from/process"),
-            Path("/platform"),
+            tmp_path,
         )
 
 
@@ -240,6 +260,11 @@ class TestCheckFreeSpace:
         "OSError: [Errno 28] No space left on device",
         "error: ENOSPC",
         "failed with enospc while writing",
+        "OSError: [Errno 28] ENOSPC",
+        "write error (ENOSPC)",
+        "write failed: ENOSPC: /workspace/unused/cache",
+        "write /repo/expected/output: No space left on device",
+        '{"error": "No space left on device"}',
         "rustc: os error 28",
         "OS error 28",
         "ENOSPC",
@@ -262,23 +287,52 @@ def test_shows_disk_exhaustion_recognizes_known_messages(text: str) -> None:
         "ENOSPCX",
         "os error 280",
         "test_enospc_matches_errors failed",
+        "F821 Undefined name `ENOSPC`",
+        "error: Undefined name ENOSPC",
+        "use of undeclared identifier ENOSPC",
+        "ENOSPC is not defined",
+        'error: Module "errors" has no attribute "ENOSPC"',
+        "The ENOSPC constant is never used",
+        'assert message == "No space left on device"',
+        "assert 'os error 28' in output",
+        "Expected: No space left on device",
+        "    raise RuntimeError(ENOSPC)",
+        "    ENOSPC",
+        "Error: ENOSPC: System limit for number of file watchers reached",
+        (
+            "Traceback (most recent call last):\n"
+            '  File "x.py", line 3, in <module>\n'
+            "    raise RuntimeError(ENOSPC)\n"
+            "NameError: name 'ENOSPC' is not defined"
+        ),
     ],
 )
 def test_shows_disk_exhaustion_ignores_other_failures(text: str) -> None:
-    """Unrelated failures and near-misses never short-circuit."""
+    """Ordinary diagnostics, quotations, and near-misses never short-circuit."""
     assert not disk_mod.shows_disk_exhaustion(text), (
         f"expected {text!r} not to report disk exhaustion"
     )
 
 
-def test_matching_is_textual_by_design() -> None:
-    """A quoted phrase matches; the issue defines a textual rule.
+def test_a_long_line_with_evidence_is_scanned_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A long line with write evidence costs one report-shape scan."""
+    line = '{"error":null},' * 2000 + " write failed: ENOSPC"
+    counter = mock.Mock(wraps=disk_mod._ENOSPC_REPORT)
+    monkeypatch.setattr(disk_mod, "_ENOSPC_REPORT", counter)
 
-    Output cannot prove that the phrase is a live report, and the next turn
-    re-runs the gates after space is freed. This test pins the documented
-    boundary rather than pretending to distinguish quotation from evidence.
-    """
-    assert disk_mod.shows_disk_exhaustion('assert message == "No space left on device"')
+    assert disk_mod.shows_disk_exhaustion(line)
+    assert counter.search.call_count == 1, (
+        f"expected exactly one report scan but got {counter.search.call_count}"
+    )
+
+
+def test_many_blank_lines_are_scanned_linearly() -> None:
+    """A blank-heavy stream is judged line by line without quadratic scans."""
+    blank = "\n" * 20000
+
+    assert not disk_mod.shows_disk_exhaustion(blank)
 
 
 # ---------------------------------------------------------------------------

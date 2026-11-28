@@ -181,20 +181,30 @@ Requested targets that are absent from the selected driver are skipped. This
 allows small repositories to implement only the quality surface they actually
 support.
 
-Code targets and Markdown targets are run as separate command groups. For
-example, Python and Markdown changes in a Make repository can run:
+Each target runs as its own build invocation, so a failure is attributed to
+exactly that target. For example, Python and Markdown changes in a Make
+repository run:
 
 ```bash
-make --no-print-directory check-fmt lint typecheck
-make --no-print-directory markdownlint nixie
+make --no-print-directory check-fmt
+make --no-print-directory lint
+make --no-print-directory typecheck
+make --no-print-directory markdownlint
+make --no-print-directory nixie
 ```
 
 With Netsuke selected, equivalent targets run through:
 
 ```bash
-netsuke build check-fmt lint typecheck
-netsuke build markdownlint nixie
+netsuke build check-fmt
+netsuke build lint
+netsuke build typecheck
+netsuke build markdownlint
+netsuke build nixie
 ```
+
+The extra invocations repeat driver startup and any shared prerequisites, but
+they keep one target's output from being attributed to another's failure.
 
 ## Blocking output
 
@@ -252,32 +262,29 @@ exhaustion, the run is indeterminate rather than failed. The hook writes a
 notice naming the affected target groups and the repository, and allows the
 stop. Standard output stays empty.
 
-The recognized reports are `No space left on device`, `os error 28`, and
-`ENOSPC`, matched case-insensitively anywhere in the captured output. This is a
-textual test, as the issue specifies. Output cannot show whether the phrase is
-a live report or a quoted expectation, so a diagnostic that merely mentions one
-of these strings — a test assertion, a lint message, a traceback excerpt — is
-also treated as exhaustion. A one-off match costs one deferred report, because
-the next turn re-runs the gates. A diagnostic that prints one of these strings
-on every run — a lint message naming `ENOSPC`, for example — keeps matching
-until that diagnostic or its output changes, so its blocking report stays
-suppressed. Any output without one of the three strings still blocks.
+The recognized reports are `No space left on device` and `os error 28`, matched
+case-insensitively on any line. `ENOSPC` additionally has to be the reported
+error value: a whole line of its own, or introduced by a colon, equals sign,
+`errno`, or an opening bracket, wrapped or followed by a colon, or following a
+write or failure verb, with an error, write, or disk word on the same line.
+Identifier diagnostics such as `Undefined name ENOSPC` or a traceback source
+excerpt do not count. A line that states an expected value —
+`assert message == "No space left on device"`, `Expected: ...`, or an
+`assertion failed` header — is skipped. An inotify watch-limit `ENOSPC`
+(`System limit for number of file watchers reached`) is a different resource
+and also does not count. Any output without qualifying evidence still blocks.
 
 Classification reads the untruncated output both before and after ANSI escapes
 are stripped: the raw text keeps evidence that stripping would remove, and the
 stripped text rejoins a phrase split by an escape sequence. Truncation happens
 after both matches, so it cannot hide the evidence either.
 
-Each code or Markdown group is one build invocation and therefore one failure
-unit: a make or Netsuke run reports a single exit status, so the hook
-classifies the group's combined output. A group that reports exhaustion is
-indeterminate as a whole even if the same invocation also printed other output,
-because a full disk prevents the gates from completing. The next turn re-runs
-every target after space is freed and reports any genuine failure then.
-
-Indeterminacy requires every failure to show disk exhaustion. If any failure
-has another cause, the hook reports the usual blocking JSON payload. Branch
-gates are skipped only on the allowed-stop paths above.
+Each target is one build invocation and one failure unit, so a marker printed
+by a passing target cannot make another target's genuine failure look like
+exhaustion. Indeterminacy requires every failing target to show disk
+exhaustion. If any failure has another cause, the hook reports the usual
+blocking JSON payload. Branch gates are skipped only on the allowed-stop paths
+above.
 
 ## Branch-state gates
 

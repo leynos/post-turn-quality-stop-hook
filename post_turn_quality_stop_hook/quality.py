@@ -136,14 +136,15 @@ def enumerate_quality_targets(
 def execute_quality_targets(
     stage: QualityStage, selection: TargetSelection
 ) -> tuple[CommandResult, ...]:
-    """Run non-empty code and Markdown target groups in order.
+    """Run each selected target as its own invocation, in category order.
 
-    Each group is one invocation and therefore one failure unit: a make or
-    Netsuke run reports a single exit status, so the hook classifies the
-    group's combined output. A group whose output reports disk exhaustion is
-    indeterminate as a whole; the next turn re-runs every target after space
-    is freed. Per-target attribution would require one invocation per target,
-    which changes gate cost and is outside this guard's scope.
+    One invocation per target is deliberate. A grouped make or Netsuke run
+    reports a single exit status and one combined output stream, so a marker
+    printed by one target could be attributed to another target's genuine
+    failure. Running targets separately makes every result the evidence for
+    exactly that target, which is what lets an exhausted result allow the stop
+    without masking a real failure. The cost is repeated driver startup and
+    any shared prerequisites, paid once per hook run.
 
     Parameters
     ----------
@@ -155,7 +156,7 @@ def execute_quality_targets(
     Returns
     -------
     tuple[CommandResult, ...]
-        Results for every non-empty group, in code-then-Markdown order.
+        One result per selected target, in code-then-Markdown order.
 
     """
     groups = (
@@ -165,11 +166,11 @@ def execute_quality_targets(
     return tuple(
         stage.run_commands(
             stage.repo,
-            BuildTargetRequest(stage.driver, kind, list(targets)),
+            BuildTargetRequest(stage.driver, kind, [target]),
             stage.max_out,
         )
         for kind, targets in groups
-        if targets
+        for target in targets
     )
 
 

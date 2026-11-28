@@ -534,11 +534,10 @@ class TestNetsukeTargets:
             f"expected the code targets to be selected but got "
             f"{evaluation.targets_present!r}"
         )
-        mock_run_targets.assert_called_once_with(
-            REPO,
-            exec_mod.BuildTargetRequest(driver, "code", ["check-fmt", "lint"]),
-            12000,
-        )
+        assert [call.args[1] for call in mock_run_targets.call_args_list] == [
+            exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"]),
+            exec_mod.BuildTargetRequest(driver, "code", ["lint"]),
+        ], f"expected one invocation per target but got {mock_run_targets.mock_calls!r}"
 
     def test_python_changes_run_netsuke_typecheck(self) -> None:
         """Check Python changes run the code targets, including typecheck."""
@@ -571,13 +570,11 @@ class TestNetsukeTargets:
             f"expected typecheck to be selected for Python changes but got "
             f"{evaluation.targets_present!r}"
         )
-        mock_run_targets.assert_called_once_with(
-            REPO,
-            exec_mod.BuildTargetRequest(
-                driver, "code", ["check-fmt", "lint", "typecheck"]
-            ),
-            12000,
-        )
+        assert [call.args[1] for call in mock_run_targets.call_args_list] == [
+            exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"]),
+            exec_mod.BuildTargetRequest(driver, "code", ["lint"]),
+            exec_mod.BuildTargetRequest(driver, "code", ["typecheck"]),
+        ], f"expected one invocation per target but got {mock_run_targets.mock_calls!r}"
 
     def test_failed_build_target_is_recorded_in_the_evaluation(self) -> None:
         """A failed build target is recorded with its label and command."""

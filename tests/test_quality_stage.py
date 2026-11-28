@@ -217,27 +217,55 @@ class TestQualityUnits:
             f"{targets!r}"
         )
 
-    def test_execute_quality_targets_runs_code_then_markdown_after_failure(
-        self,
-    ) -> None:
-        """A code failure does not prevent the Markdown group from running."""
-        code_result = _command(kind="code", exit_code=1)
-        markdown_result = _command(kind="markdown")
+    def test_execute_quality_targets_runs_each_target_separately(self) -> None:
+        """A failure in one target does not prevent later targets from running."""
         selection = state_mod.TargetSelection(
-            code_targets=("check-fmt",),
+            code_targets=("check-fmt", "lint"),
             markdown_targets=("markdownlint",),
         )
-        run_targets = mock.Mock(side_effect=[code_result, markdown_result])
-        stage = _stage(run_commands=run_targets)
+
+        def run_target(
+            _repo: Path, request: exec_mod.BuildTargetRequest, _max_out: int
+        ) -> exec_mod.CommandResult:
+            """Fail lint and pass every other target."""
+            fail = request.targets == ["lint"]
+            return _command(
+                kind=request.kind,
+                exit_code=1 if fail else 0,
+                cmd=" ".join(request.targets),
+            )
+
+        stage = _stage(run_commands=run_target)
         commands = quality_mod.execute_quality_targets(stage, selection)
 
-        assert commands == (code_result, markdown_result), (
-            f"expected both command results in order but got {commands!r}"
+        assert [command.cmd for command in commands] == [
+            "check-fmt",
+            "lint",
+            "markdownlint",
+        ], f"expected one result per target in order but got {commands!r}"
+        assert [command.exit_code for command in commands] == [0, 1, 0], (
+            f"expected only lint to fail but got {commands!r}"
         )
-        kinds = [call.args[1].kind for call in run_targets.call_args_list]
-        assert kinds == ["code", "markdown"], (
-            f"expected code then markdown groups but got {kinds!r}"
+
+    def test_execute_quality_targets_passes_one_target_per_request(self) -> None:
+        """Attribution depends on each request carrying exactly one target."""
+        run_targets = mock.Mock(return_value=_command())
+        stage = _stage(run_commands=run_targets)
+        selection = state_mod.TargetSelection(
+            code_targets=("check-fmt", "lint", "typecheck"),
+            markdown_targets=("markdownlint", "nixie"),
         )
+
+        quality_mod.execute_quality_targets(stage, selection)
+
+        requests = [call.args[1] for call in run_targets.call_args_list]
+        assert [request.targets for request in requests] == [
+            ["check-fmt"],
+            ["lint"],
+            ["typecheck"],
+            ["markdownlint"],
+            ["nixie"],
+        ], f"expected one target per invocation but got {requests!r}"
 
     def test_execute_quality_targets_skips_empty_groups(self) -> None:
         """Groups with no present targets do not invoke the build driver."""
@@ -892,10 +920,10 @@ def _run_stop_checks_with_quality(
 class TestRunStopChecksQualityIntegration:
     """Integration tests for run_stop_checks with the real quality units."""
 
-    def test_failed_code_build_blocks_before_branch_gates(
+    def test_failed_target_blocks_before_branch_gates(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Mixed changes run code then Markdown and block on the code failure."""
+        """Each target runs separately and the failing one blocks."""
         targets = {
             "check-fmt",
             "lint",
@@ -906,37 +934,26 @@ class TestRunStopChecksQualityIntegration:
         result = _run_stop_checks_with_quality(
             targets,
             [
-                _command(
-                    kind="code",
-                    exit_code=1,
-                    cmd="make --no-print-directory check-fmt lint typecheck",
-                ),
-                _command(
-                    kind="markdown",
-                    cmd="make --no-print-directory markdownlint nixie",
-                ),
+                _command(kind="code", cmd="check-fmt"),
+                _command(kind="code", exit_code=1, cmd="lint"),
+                _command(kind="code", cmd="typecheck"),
+                _command(kind="markdown", cmd="markdownlint"),
+                _command(kind="markdown", cmd="nixie"),
             ],
         )
 
         assert result.rc == 0, f"expected return 0 but got {result.rc!r}"
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
-        assert result.run_targets.call_args_list[0].args == (
-            REPO,
-            exec_mod.BuildTargetRequest(
-                driver, "code", ["check-fmt", "lint", "typecheck"]
-            ),
-            12000,
-        ), (
-            "expected the code group to be run first but got "
-            f"{result.run_targets.call_args_list[0].args!r}"
-        )
-        assert result.run_targets.call_args_list[1].args == (
-            REPO,
-            exec_mod.BuildTargetRequest(driver, "markdown", ["markdownlint", "nixie"]),
-            12000,
-        ), (
-            "expected the Markdown group to be run second but got "
-            f"{result.run_targets.call_args_list[1].args!r}"
+        expected_requests = [
+            exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"]),
+            exec_mod.BuildTargetRequest(driver, "code", ["lint"]),
+            exec_mod.BuildTargetRequest(driver, "code", ["typecheck"]),
+            exec_mod.BuildTargetRequest(driver, "markdown", ["markdownlint"]),
+            exec_mod.BuildTargetRequest(driver, "markdown", ["nixie"]),
+        ]
+        actual_requests = [call.args[1] for call in result.run_targets.call_args_list]
+        assert actual_requests == expected_requests, (
+            f"expected one request per target in order but got {actual_requests!r}"
         )
         payload = json.loads(capsys.readouterr().out)
         reason = payload["reason"]
@@ -952,18 +969,17 @@ class TestRunStopChecksQualityIntegration:
         assert "Targets run: check-fmt lint typecheck markdownlint nixie" in reason, (
             f"expected the executed targets in the reason but got {reason!r}"
         )
-        assert (
-            "Command failed (exit 1): "
-            "make --no-print-directory check-fmt lint typecheck"
-        ) in reason, f"expected the code failure in the reason but got {reason!r}"
-        assert "make --no-print-directory markdownlint nixie" not in reason, (
-            f"expected the passing Markdown group to be omitted but got {reason!r}"
+        assert "Command failed (exit 1): lint" in reason, (
+            f"expected only the lint failure in the reason but got {reason!r}"
+        )
+        assert "Command failed (exit 1): check-fmt" not in reason, (
+            f"expected the passing targets to be omitted but got {reason!r}"
         )
         result.uncommitted.assert_not_called()
         result.unpushed.assert_not_called()
         result.rebase.assert_not_called()
 
-    def test_failed_code_build_reports_only_the_run_targets(
+    def test_failed_target_reports_only_the_run_targets(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """A missing target is reported as skipped, not as run."""
@@ -971,15 +987,10 @@ class TestRunStopChecksQualityIntegration:
         result = _run_stop_checks_with_quality(
             targets,
             [
-                _command(
-                    kind="code",
-                    exit_code=1,
-                    cmd="make --no-print-directory check-fmt lint typecheck",
-                ),
-                _command(
-                    kind="markdown",
-                    cmd="make --no-print-directory markdownlint",
-                ),
+                _command(kind="code", cmd="check-fmt"),
+                _command(kind="code", exit_code=1, cmd="lint"),
+                _command(kind="code", cmd="typecheck"),
+                _command(kind="markdown", cmd="markdownlint"),
             ],
         )
 
@@ -1080,7 +1091,13 @@ class TestRunStopChecksQualityIntegration:
         """Passing quality checks continue to the branch-state gates."""
         result = _run_stop_checks_with_quality(
             {"check-fmt", "lint", "typecheck", "markdownlint", "nixie"},
-            [_command(kind="code"), _command(kind="markdown")],
+            [
+                _command(kind="code"),
+                _command(kind="code"),
+                _command(kind="code"),
+                _command(kind="markdown"),
+                _command(kind="markdown"),
+            ],
         )
 
         assert result.rc == 0, f"expected return 0 but got {result.rc!r}"
@@ -1130,19 +1147,31 @@ class TestRunStopChecksQualityIntegration:
 class TestRunStopChecksDiskExhaustion:
     """Disk exhaustion during quality checks allows the stop with a notice."""
 
-    def test_exhausted_code_group_allows_the_stop(
+    def test_exhausted_code_targets_allow_the_stop(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """A gate that failed only for lack of space does not block."""
+        """Targets that failed only for lack of space do not block."""
         result = _run_stop_checks_with_quality(
             {"check-fmt", "lint", "typecheck"},
             [
                 _command(
                     kind="code",
                     exit_code=1,
-                    cmd="make --no-print-directory check-fmt lint typecheck",
+                    cmd="check-fmt",
                     disk_exhausted=True,
-                )
+                ),
+                _command(
+                    kind="code",
+                    exit_code=1,
+                    cmd="lint",
+                    disk_exhausted=True,
+                ),
+                _command(
+                    kind="code",
+                    exit_code=1,
+                    cmd="typecheck",
+                    disk_exhausted=True,
+                ),
             ],
         )
 
@@ -1162,19 +1191,25 @@ class TestRunStopChecksDiskExhaustion:
         result.unpushed.assert_not_called()
         result.rebase.assert_not_called()
 
-    def test_exhausted_markdown_group_allows_the_stop(
+    def test_exhausted_markdown_targets_allow_the_stop(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """An indeterminate Markdown group is terminal like a code group."""
+        """An indeterminate Markdown target is terminal like a code target."""
         result = _run_stop_checks_with_quality(
             {"markdownlint", "nixie"},
             [
                 _command(
                     kind="markdown",
                     exit_code=1,
-                    cmd="make --no-print-directory markdownlint nixie",
+                    cmd="markdownlint",
                     disk_exhausted=True,
-                )
+                ),
+                _command(
+                    kind="markdown",
+                    exit_code=1,
+                    cmd="nixie",
+                    disk_exhausted=True,
+                ),
             ],
             changed_files=["docs/users-guide.md"],
         )
@@ -1190,7 +1225,7 @@ class TestRunStopChecksDiskExhaustion:
     def test_mixed_exhaustion_and_a_genuine_failure_still_blocks(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """One real failure among exhausted groups keeps the block contract."""
+        """One real failure among exhausted targets keeps the block contract."""
         result = _run_stop_checks_with_quality(
             {
                 "check-fmt",
@@ -1201,16 +1236,14 @@ class TestRunStopChecksDiskExhaustion:
             },
             [
                 _command(
-                    kind="code",
-                    exit_code=1,
-                    cmd="make --no-print-directory check-fmt lint typecheck",
-                    disk_exhausted=True,
+                    kind="code", exit_code=1, cmd="check-fmt", disk_exhausted=True
                 ),
+                _command(kind="code", exit_code=1, cmd="lint", disk_exhausted=True),
                 _command(
-                    kind="markdown",
-                    exit_code=2,
-                    cmd="make --no-print-directory markdownlint nixie",
+                    kind="code", exit_code=1, cmd="typecheck", disk_exhausted=True
                 ),
+                _command(kind="markdown", exit_code=2, cmd="markdownlint"),
+                _command(kind="markdown", cmd="nixie"),
             ],
         )
 
@@ -1220,8 +1253,36 @@ class TestRunStopChecksDiskExhaustion:
         assert payload["decision"] == "block", (
             f"expected a blocking decision but got {payload['decision']!r}"
         )
-        assert "Command failed (exit 2)" in payload["reason"], (
+        assert "Command failed (exit 2): markdownlint" in payload["reason"], (
             f"expected the genuine failure in the reason but got {payload['reason']!r}"
+        )
+        result.uncommitted.assert_not_called()
+
+    def test_a_marker_from_a_passing_target_cannot_mask_a_real_failure(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A separate invocation keeps one target's marker out of another."""
+        result = _run_stop_checks_with_quality(
+            {"check-fmt", "lint", "typecheck"},
+            [
+                _command(
+                    kind="code",
+                    cmd="check-fmt",
+                    disk_exhausted=True,
+                ),
+                _command(kind="code", exit_code=1, cmd="lint"),
+                _command(kind="code", cmd="typecheck"),
+            ],
+        )
+
+        captured = capsys.readouterr()
+        assert result.rc == 0, f"expected return 0 but got {result.rc!r}"
+        payload = json.loads(captured.out)
+        assert payload["decision"] == "block", (
+            f"expected the real failure to block but got {payload['decision']!r}"
+        )
+        assert "Command failed (exit 1): lint" in payload["reason"], (
+            f"expected the lint failure in the reason but got {payload['reason']!r}"
         )
         result.uncommitted.assert_not_called()
 
