@@ -245,6 +245,11 @@ correctness is not verified here.
       platform directory, a relative `TMPDIR` is anchored before fallback is
       decided, and a recovered watch warning no longer hides a phrase line
       that carries its own error or write context. Regression tests added.
+- [x] 2026-11-29 Thirteenth assessment: only a write/create verb makes a
+      phrase line genuine beside a watch limit; the build's `TMPDIR` alone
+      (`FreeSpacePolicy.build_temp_dir`) decides the fallback; and a relative
+      build temp dir falls back to the conventional platform directory rather
+      than a launcher-resolved one. Regression tests added.
 - [ ] Re-run gates; re-request the assessment; then readiness, formal review,
       merge.
 

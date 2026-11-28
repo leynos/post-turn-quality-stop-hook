@@ -30,9 +30,9 @@ if typ.TYPE_CHECKING:
 from post_turn_quality_stop_hook.disk_space import (
     FreeSpacePolicy,
     check_free_space,
+    conventional_temp_dirs,
     min_free_bytes,
     needs_platform_fallback,
-    platform_temp_dirs,
 )
 from post_turn_quality_stop_hook.driver import (
     BuildDriver,
@@ -284,10 +284,17 @@ def _free_space_stop(
     temp_dirs = _anchored_temp_dirs(repo, free_space.temp_dirs)
     paths = [repo, *temp_dirs]
     # A relative TMPDIR was anchored here rather than at parse time. If the
-    # anchored directory is missing or unwritable, tempfile falls back to a
-    # platform candidate, so those volumes are measured too.
-    if temp_dirs and needs_platform_fallback(temp_dirs):
-        paths.extend(platform_temp_dirs())
+    # anchored build directory is missing or unwritable, the build falls back
+    # to a conventional directory, so that volume is measured too. Only TMPDIR
+    # decides this: a missing Claude Code scratch directory is not a reason to
+    # probe an unrelated volume.
+    build_temp = (
+        None
+        if free_space.build_temp_dir is None
+        else _anchored_temp_dirs(repo, (free_space.build_temp_dir,))[0]
+    )
+    if build_temp is not None and needs_platform_fallback((build_temp,)):
+        paths.extend(conventional_temp_dirs())
     space = check_free_space(
         tuple(dict.fromkeys(paths)),
         minimum_bytes=min_free_bytes(free_space.min_free_mb),
@@ -928,7 +935,9 @@ def run_stop_checks(
         base_ref,
         always_fetch=options.always_fetch,
         config=options.config,
-        free_space=FreeSpacePolicy(options.min_free_mb, options.temp_dirs),
+        free_space=FreeSpacePolicy(
+            options.min_free_mb, options.temp_dirs, options.build_temp_dir
+        ),
     ):
         case PreparationStop(notice=notice):
             return _allow_stop(notice)

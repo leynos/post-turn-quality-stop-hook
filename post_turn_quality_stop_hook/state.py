@@ -329,6 +329,9 @@ class StopCheckOptions:
         Temporary directories whose volumes are probed, in probe order. Empty
         means no temporary directory could be determined, so only the
         repository volume is measured.
+    build_temp_dir
+        The directory named by ``TMPDIR`` for the build, when set. Only this
+        value decides whether the build falls back to a platform directory.
 
     """
 
@@ -341,3 +344,4 @@ class StopCheckOptions:
     make_bin: str = "make"
     min_free_mb: int = DEFAULT_MIN_FREE_MB
     temp_dirs: tuple[Path, ...] = ()
+    build_temp_dir: Path | None = None

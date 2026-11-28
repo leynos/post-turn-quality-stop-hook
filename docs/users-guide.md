@@ -257,8 +257,10 @@ When `TMPDIR` names a missing, inaccessible, or full directory, the platform
 candidates `tempfile` falls back to are measured as well. When `TMPDIR` is
 unset, the platform directory is measured even if `CLAUDE_CODE_TMPDIR` is
 usable, because build tools still use the platform default. A relative `TMPDIR`
-is anchored to the repository before its usability is judged, and the platform
-fallback is measured if the anchored directory is unusable. A relative value is
+is anchored to the repository before its usability is judged, and the
+conventional platform directory is measured if the anchored directory is
+unusable. Only `TMPDIR` decides that fallback; a missing Claude Code scratch
+directory does not cause an unrelated volume to be probed. A relative value is
 resolved against the repository root, which is the working directory of the
 build commands. When no temporary directory can be determined — for example
 because a full disk leaves no usable candidate — the hook measures the
@@ -295,8 +297,9 @@ an npm `code ENOSPC` line before the watch-limit detail, a report split across
 standard output and standard error, and colour escapes inside the reason. A
 watch-limit diagnostic attributes an errno-only line to the watch limit, even
 if an operating-system `No space left on device` line follows it. A phrase line
-with its own error or write context still counts, so a recovered watch warning
-does not hide a genuine write failure. A path that merely contains words such as
+that names a write or create operation still counts, so a recovered watch
+warning does not hide a genuine write failure; a bare `OSError: [Errno 28] ...`
+line stays attributed to the watch. A path that merely contains words such as
 `inotify`, `watch`, or `limit` does not suppress a genuine report, and
 `inotify_add_watch` counts only as a failed operation.
 

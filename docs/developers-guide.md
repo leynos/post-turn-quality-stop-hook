@@ -145,10 +145,12 @@ if `CLAUDE_CODE_TMPDIR` is usable. A named `TMPDIR` that is missing or not
 writable lets `tempfile` fall back, so the platform candidates are measured as
 well; an absolute usable `TMPDIR` is the only candidate. A relative `TMPDIR` is
 anchored to the repository before its usability is judged, and the pipeline
-adds the platform fallback when the anchored directory is unusable. A
-resolution failure yields no candidate instead of raising. An injected
-environment mapping returns only the directories it names, so a test never
-depends on process state. `FreeSpacePolicy` groups the floor with the
+adds the first existing conventional directory when the anchored build
+directory is unusable. `FreeSpacePolicy.build_temp_dir` carries that `TMPDIR`
+value, so a missing `CLAUDE_CODE_TMPDIR` does not trigger an unrelated
+fallback. A resolution failure yields no candidate instead of raising. An
+injected environment mapping returns only the directories it names, so a test
+never depends on process state. `FreeSpacePolicy` groups the floor with the
 directories, so "no probe" is a missing policy rather than a sentinel threshold.
 `check_free_space` probes each distinct path through `shutil.disk_usage`,
 called through the module attribute so a test can replace it, and returns low
@@ -185,13 +187,13 @@ not enough. Expectation lines (`assert`, `assertion failed`, `Expected:`,
 spaced comparisons) are rejected first. Watch-limit evidence is gathered across
 both command streams and both the raw and ANSI-stripped forms before
 classification, so an errno-only line is attributed to a watch limit split
-across streams or coloured inside its reason. A phrase line carrying its own
-error or write word still counts, so a recovered watch warning does not hide a
-genuine write failure. Source excerpts are skipped: indented lines inside a
-Python traceback and pytest's `>`-marked failing source line; the unindented
-exception line is still judged. These rules keep a quoted phrase, a lint
-message naming the identifier, a source excerpt, and a watch limit from
-suppressing a real failure.
+across streams or coloured inside its reason. A phrase line naming a write or
+create operation still counts, so a recovered watch warning does not hide a
+genuine write failure; a bare `OSError: [Errno 28] ...` line does not. Source
+excerpts are skipped: indented lines inside a Python traceback and pytest's
+`>`-marked failing source line; the unindented exception line is still judged.
+These rules keep a quoted phrase, a lint message naming the identifier, a
+source excerpt, and a watch limit from suppressing a real failure.
 
 One case is an acknowledged exception to the no-masking rule: a single target
 invocation includes its prerequisites' output, and text cannot prove which line

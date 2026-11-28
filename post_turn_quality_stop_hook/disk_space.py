@@ -68,12 +68,14 @@ _ENOSPC_CONTEXT = re.compile(
 #: ``npm ERR!`` carries no word from the context list.
 _ENOSPC_CODE = re.compile(r"\bnpm ERR!\s*code\s+enospc\b", re.IGNORECASE)
 
-#: Words that give a phrase line its own failure context. Unlike
-#: ``_ENOSPC_CONTEXT``, this excludes ``space`` and ``disk``: the phrase
-#: itself contains them, so including them would make every phrase line look
-#: contextual and defeat the watch-limit attribution.
+#: Verbs that make a phrase line a live write failure rather than the bare OS
+#: error of a failed watch operation. ``OSError: [Errno 28] No space left on
+#: device`` has error context but names no write; ``compiler: error writing
+#: /repo/target: No space left on device`` does. The phrase itself contains
+#: ``space`` and ``disk``, so those words cannot be used here.
 _WRITE_CONTEXT = re.compile(
-    r"\b(?:errno|error|errors|write|writes|writing|written|failed|failure)\b",
+    r"\b(?:write|writes|writing|written|create|creates|creating"
+    r"|copied|copying|save|saves|saving|flush|flushes|flushing)\b",
     re.IGNORECASE,
 )
 
@@ -174,11 +176,16 @@ class FreeSpacePolicy:
         Free-space floor in mebibytes. Zero disables the probe.
     temp_dirs
         Temporary directories whose volumes must be measured, in probe order.
+    build_temp_dir
+        The directory named by ``TMPDIR`` for the build, when set. Only this
+        value decides whether ``tempfile`` falls back for the build; a
+        separate Claude Code scratch directory does not.
 
     """
 
     min_free_mb: int
     temp_dirs: tuple[Path, ...] = ()
+    build_temp_dir: Path | None = None
 
     @property
     def is_enabled(self) -> bool:
@@ -265,9 +272,18 @@ def resolve_temp_dirs(
     return tuple(dict.fromkeys((*dirs, *_platform_temp_dirs())))
 
 
-def platform_temp_dirs() -> tuple[Path, ...]:
-    """Return the platform candidates ``tempfile`` may fall back to."""
-    return _platform_temp_dirs()
+def conventional_temp_dirs() -> tuple[Path, ...]:
+    """Return the first existing conventional temporary directory, if any.
+
+    This is the fallback a build process reaches after its relative ``TMPDIR``
+    is unusable in the repository. ``tempfile.gettempdir`` cannot answer for
+    that process: it would resolve the relative value against the hook's
+    working directory, which may be a different, usable directory.
+    """
+    for path in _STANDARD_TEMP_DIRS:
+        if path.is_dir():
+            return (path,)
+    return ()
 
 
 def needs_platform_fallback(paths: cabc.Iterable[Path]) -> bool:

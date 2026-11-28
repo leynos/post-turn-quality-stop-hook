@@ -168,6 +168,7 @@ def parse_env(
     min_free_mb = parse_min_free_mb(
         env.get("POST_TURN_MIN_FREE_MB", str(DEFAULT_MIN_FREE_MB))
     )
+    tmpdir_value = env.get("TMPDIR", "").strip()
     return env.get("POST_TURN_BASE_REF", "origin/main"), StopCheckOptions(
         always_fetch=parse_bool_env(env.get("POST_TURN_ALWAYS_FETCH", "")),
         max_out=parse_max_output(
@@ -182,6 +183,7 @@ def parse_env(
         # (and probing one for writability) would be wasted work on the entry
         # path.
         temp_dirs=resolve_temp_dirs(environ) if min_free_mb > 0 else (),
+        build_temp_dir=Path(tmpdir_value) if tmpdir_value else None,
     )
 
 

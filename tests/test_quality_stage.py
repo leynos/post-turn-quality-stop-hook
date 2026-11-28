@@ -780,7 +780,9 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                free_space=disk_mod.FreeSpacePolicy(100, (Path("scratch"),)),
+                free_space=disk_mod.FreeSpacePolicy(
+                    100, (Path("scratch"),), Path("scratch")
+                ),
             )
 
         match preparation:
@@ -793,6 +795,53 @@ class TestPrepareRunStopChecks:
             f"expected the fallback volume in the notice but got {notice!r}"
         )
         collect.assert_not_called()
+
+    def test_a_missing_claude_scratch_dir_does_not_probe_a_fallback(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Only TMPDIR decides whether the build needs a fallback."""
+        healthy = tmp_path / "healthy"
+        missing = tmp_path / "missing-claude"
+        conventional = tmp_path / "conventional"
+        healthy.mkdir()
+        conventional.mkdir()
+
+        def disk_usage(path: Path) -> types.SimpleNamespace:
+            """Report the unrelated conventional directory as full."""
+            return _usage(0 if path == conventional else TESTING_FREE_BYTES)
+
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional,))
+        collect = mock.Mock(return_value=GIT_FACTS)
+        patches = (
+            mock.patch.object(
+                pipeline_mod, "_is_executable_available", return_value=True
+            ),
+            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
+            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(pipeline_mod, "collect_git_facts", collect),
+            mock.patch.object(
+                pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
+            ),
+            mock.patch.object(
+                pipeline_mod, "merge_base", return_value=("abc123", None)
+            ),
+            mock.patch.object(pipeline_mod, "changed_files", return_value=((), None)),
+        )
+        with _enter_patchers(patches):
+            preparation = pipeline_mod.prepare_run_stop_checks(
+                REPO,
+                "origin/main",
+                always_fetch=False,
+                config=Config(),
+                free_space=disk_mod.FreeSpacePolicy(100, (missing, healthy), healthy),
+            )
+
+        match preparation:
+            case state_mod.PreparationReady():
+                pass
+            case _:
+                pytest.fail(f"expected preparation to proceed but got {preparation!r}")
+        collect.assert_called_once()
 
     def test_run_stop_checks_prints_the_notice_and_allows_the_stop(
         self, capsys: pytest.CaptureFixture[str]
@@ -1513,6 +1562,24 @@ class TestClassifierThroughPipeline:
         assert captured.out == "", "expected no blocking payload on stdout"
         assert "quality gates skipped" in captured.err, (
             f"expected the skip notice on stderr but got {captured.err!r}"
+        )
+
+    def test_captured_watch_errno_line_still_blocks(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A bare OSError line after a watch error belongs to the watch."""
+        rc = self._run(
+            stderr=(
+                "inotify_add_watch failed\n"
+                "OSError: [Errno 28] No space left on device\n"
+            )
+        )
+
+        captured = capsys.readouterr()
+        assert rc == 0, f"expected return 0 but got {rc!r}"
+        payload = json.loads(captured.out)
+        assert payload["decision"] == "block", (
+            f"expected a blocking decision but got {payload['decision']!r}"
         )
 
     def test_captured_recovered_watch_warning_allows_a_disk_error(
