@@ -89,8 +89,9 @@ _SOURCE_EXCERPT = re.compile(r"^\s*>")
 #: with advice to free disk space. The limit must be named: a path such as
 #: ``/repo/inotify/cache`` in a genuine exhaustion report is not an exclusion.
 _WATCH_LIMIT = re.compile(
-    r"\b(?:inotify|file watchers?|watches|max_user_watches)\b[^\n]{0,40}?\blimit\b"
-    r"|\blimit\b[^\n]{0,40}?\b(?:inotify|file watchers?|watches)\b"
+    r"\b(?:file watchers?|watches|watch)\b[^/\n]{0,40}?\blimit\b"
+    r"|\blimit\b[^/\n]{0,40}?\b(?:file watchers?|watches|watch)\b"
+    r"|\binotify_add_watch\b"
     r"|\bmax_user_watches\b",
     re.IGNORECASE,
 )
@@ -268,43 +269,52 @@ def _conventional_temp_dir(selected: Path | None) -> Path | None:
     """Return the conventional directory only when it is relevant.
 
     The first existing conventional directory is relevant when it is the
-    selected directory, when no selection was possible, or when it is full:
-    ``tempfile`` then chose a writable fallback while a tool that writes to the
-    conventional path still fails. A directory that is merely inaccessible —
-    for example one the process may not write to for permission reasons — is
-    not a disk-space problem, and including its free-space reading could skip
-    the gates although no tool writes there.
+    selected directory, when it is full (``tempfile`` then chose a writable
+    fallback while a tool that writes to the conventional path still fails),
+    or when no selection was possible and the directory is usable. A directory
+    that is merely inaccessible — for example one the process may not write to
+    for permission reasons — is not a disk-space problem, and including its
+    free-space reading could skip the gates although no tool writes there.
     """
     for path in _STANDARD_TEMP_DIRS:
         if not path.is_dir():
             continue
-        if selected is None or path == selected:
+        if selected is not None and path == selected:
             return path
-        if _probe_fails_for_lack_of_space(path):
+        outcome = _probe_temp_dir(path)
+        if outcome == "full":
+            return path
+        if selected is None and outcome == "usable":
             return path
         return None
     return None
 
 
-def _probe_fails_for_lack_of_space(path: Path) -> bool:
-    """Return whether writing a probe file in ``path`` fails with ENOSPC.
+#: Outcome of the executable probe used for a conventional temporary
+#: directory: writable, full, or unusable for another reason.
+ProbeOutcome = typ.Literal["usable", "full", "unusable"]
+
+
+def _probe_temp_dir(path: Path) -> ProbeOutcome:
+    """Return whether a probe file can be written in ``path``.
 
     Creating the file is not enough: a filesystem can allow an empty file and
     fail when data is written. A byte is written before the file is removed,
-    mirroring the proof ``tempfile`` itself uses.
+    mirroring the proof ``tempfile`` itself uses. A failure other than
+    ``ENOSPC`` (for example a permission error) is not a disk-space signal.
     """
     try:
         descriptor, name = tempfile.mkstemp(dir=path)
     except OSError as exc:
-        return exc.errno == errno.ENOSPC
+        return "full" if exc.errno == errno.ENOSPC else "unusable"
     try:
         os.write(descriptor, b"x")
     except OSError as exc:
-        return exc.errno == errno.ENOSPC
+        return "full" if exc.errno == errno.ENOSPC else "unusable"
     finally:
         os.close(descriptor)
         Path(name).unlink()
-    return False
+    return "usable"
 
 
 def min_free_bytes(megabytes: int) -> int:

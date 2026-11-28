@@ -214,6 +214,12 @@ correctness is not verified here.
       still classifies. The within-invocation exception was accepted by the
       assessment as a practical trade-off; the guides no longer imply that a
       later turn is guaranteed.
+- [x] 2026-11-28 Sixth assessment: a path such as `/repo/inotify/limit/cache`
+      no longer matches the watch-limit rule (it needs watch-limit wording
+      without path separators), and a failed selection with an inaccessible
+      conventional directory is excluded. End-to-end classifier tests connect
+      captured output to the pipeline decision for exhaustion, watch limits,
+      and the acknowledged prerequisite exception.
 - [ ] Re-run gates; re-request the assessment; then readiness, formal review,
       merge.
 

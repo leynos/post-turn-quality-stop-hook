@@ -12,6 +12,12 @@ import pytest
 from post_turn_quality_stop_hook import disk_space as disk_mod
 
 
+def unavailable_temp_dir() -> str:
+    """Fail platform temporary-directory selection the way CPython does."""
+    message = "No usable temporary directory found"
+    raise FileNotFoundError(message)
+
+
 def _usage(free: int) -> types.SimpleNamespace:
     """Build the part of ``shutil.disk_usage``'s result the policy reads."""
     return types.SimpleNamespace(total=free, used=0, free=free)
@@ -109,9 +115,7 @@ class TestResolveTempDirs:
         # tempfile chose the writable fallback because the conventional
         # directory is full; both must still be measured.
         monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(fallback))
-        monkeypatch.setattr(
-            disk_mod, "_probe_fails_for_lack_of_space", lambda _path: True
-        )
+        monkeypatch.setattr(disk_mod, "_probe_temp_dir", lambda _path: "full")
         monkeypatch.delenv("TMPDIR", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
 
@@ -127,9 +131,7 @@ class TestResolveTempDirs:
         fallback.mkdir()
         monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional, fallback))
         monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(fallback))
-        monkeypatch.setattr(
-            disk_mod, "_probe_fails_for_lack_of_space", lambda _path: False
-        )
+        monkeypatch.setattr(disk_mod, "_probe_temp_dir", lambda _path: "unusable")
         monkeypatch.delenv("TMPDIR", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
 
@@ -171,9 +173,37 @@ class TestResolveTempDirs:
         monkeypatch.setattr(disk_mod.tempfile, "mkstemp", mkstemp)
         monkeypatch.setattr(disk_mod.os, "write", failing_write)
 
-        assert disk_mod._probe_fails_for_lack_of_space(tmp_path) is True
+        assert disk_mod._probe_temp_dir(tmp_path) == "full"
         assert created, "expected the probe to create a file"
         assert not created[0].exists(), "expected the probe file to be removed"
+
+    def test_an_unusable_conventional_directory_without_a_selection_is_excluded(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A permission failure is not evidence that /tmp is relevant."""
+        conventional = tmp_path / "tmp"
+        conventional.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional,))
+        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", unavailable_temp_dir)
+        monkeypatch.setattr(disk_mod, "_probe_temp_dir", lambda _path: "unusable")
+        monkeypatch.delenv("TMPDIR", raising=False)
+        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+
+        assert disk_mod.resolve_temp_dirs() == ()
+
+    def test_a_usable_conventional_directory_without_a_selection_is_included(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A usable conventional directory is a sensible fallback."""
+        conventional = tmp_path / "tmp"
+        conventional.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional,))
+        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", unavailable_temp_dir)
+        monkeypatch.setattr(disk_mod, "_probe_temp_dir", lambda _path: "usable")
+        monkeypatch.delenv("TMPDIR", raising=False)
+        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+
+        assert disk_mod.resolve_temp_dirs() == (conventional,)
 
     def test_relative_tmpdir_does_not_add_a_process_relative_candidate(
         self, monkeypatch: pytest.MonkeyPatch
@@ -330,6 +360,7 @@ class TestCheckFreeSpace:
         "write /repo/expected/output: No space left on device",
         '{"error": "No space left on device"}',
         "OSError: [Errno 28] No space left on device: '/repo/inotify/cache'",
+        "OSError: [Errno 28] No space left on device: '/repo/inotify/limit/cache'",
         "rustc: os error 28",
         "OS error 28",
         "ENOSPC",
@@ -371,6 +402,7 @@ def test_shows_disk_exhaustion_recognizes_known_messages(text: str) -> None:
         "    raise RuntimeError(ENOSPC)",
         "    ENOSPC",
         "Error: ENOSPC: System limit for number of file watchers reached",
+        "inotify_add_watch: No space left on device",
         (
             "Traceback (most recent call last):\n"
             '  File "x.py", line 3, in <module>\n'

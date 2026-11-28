@@ -250,11 +250,12 @@ byte to that directory fails for lack of space. That covers the case where
 `/tmp` is full, so `gettempdir()` selected a writable fallback such as
 `/var/tmp`, while a tool still writes to `/tmp`. A conventional directory that
 is merely inaccessible, or one that is neither selected nor full, is not
-measured, so an unused volume cannot skip the gates. A relative value is
-resolved against the repository root, which is the working directory of the
-build commands. When no temporary directory can be determined — for example
-because a full disk leaves no usable candidate — the hook measures the
-repository volume alone rather than raising.
+measured, so an unused volume cannot skip the gates. When no directory can be
+selected at all, a usable conventional directory is measured and one that is
+inaccessible is not. A relative value is resolved against the repository root,
+which is the working directory of the build commands. When no temporary
+directory can be determined — for example because a full disk leaves no usable
+candidate — the hook measures the repository volume alone rather than raising.
 
 `POST_TURN_MIN_FREE_MB` defaults to `100`. A value of `0` disables the
 pre-check. Negative or malformed values fall back to the default. A volume with
@@ -279,8 +280,9 @@ line, which may quote the phrase. The traceback's unindented exception line is
 still judged. A line that states an expected value —
 `assert message == "No space left on device"`, `Expected: …`, or an
 `assertion failed` header — is also skipped. An inotify watch-limit `ENOSPC`
-(`System limit for number of file watchers reached`) is a different resource
-and does not count.
+(`System limit for number of file watchers reached`, or an `inotify_add_watch`
+failure) is a different resource and does not count; the word `inotify` in a
+path does not suppress a genuine report.
 
 One case is an acknowledged exception to "never mask real failures": when a
 single target invocation fails and its output contains a marker — including
