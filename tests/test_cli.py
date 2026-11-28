@@ -278,8 +278,9 @@ class TestParseEnvInjection:
             f"expected min_free_mb {DEFAULT_MIN_FREE_MB} but got "
             f"{options.min_free_mb!r}"
         )
-        assert options.temp_dir == disk_mod.resolve_temp_dir({}), (
-            f"expected the platform temporary directory but got {options.temp_dir!r}"
+        assert options.temp_dirs == (), (
+            f"expected no temporary candidates for an isolated mapping but got "
+            f"{options.temp_dirs!r}"
         )
 
     @pytest.mark.parametrize(
@@ -353,8 +354,9 @@ class TestParseEnvInjection:
             f"expected min_free_mb {OVERRIDDEN_MIN_FREE_MB} "
             f"but got {options.min_free_mb!r}"
         )
-        assert options.temp_dir == Path("/claude/tmp"), (
-            f"expected temp_dir '/claude/tmp' but got {options.temp_dir!r}"
+        assert options.temp_dirs == (Path("/claude/tmp"),), (
+            f"expected the Claude Code temporary directory but got "
+            f"{options.temp_dirs!r}"
         )
 
     def test_missing_and_empty_values_remain_distinct(self) -> None:
@@ -730,7 +732,11 @@ class TestMain:
         repo.mkdir()
         full_temp = tmp_path / "full-temp"
         full_temp.mkdir()
+        # Set every knob the case depends on: an ambient POST_TURN_MIN_FREE_MB
+        # of 0, or an ambient TMPDIR on another volume, would change the path.
         monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(full_temp))
+        monkeypatch.delenv("TMPDIR", raising=False)
+        monkeypatch.setenv("POST_TURN_MIN_FREE_MB", "100")
 
         def disk_usage(path: Path) -> object:
             """Report an empty volume for the temporary directory only."""

@@ -136,11 +136,22 @@ def run_build_targets(
         exit_code=exit_code,
         stdout=truncate(strip_ansi(p.stdout), max_out),
         stderr=truncate(strip_ansi(p.stderr), max_out),
-        # Inspect the raw streams: the capture limit can drop the middle of a
-        # long failure, and escape stripping can split the evidence text.
         disk_exhausted=exit_code != 0
-        and (shows_disk_exhaustion(p.stdout) or shows_disk_exhaustion(p.stderr)),
+        and any(_reports_exhaustion(stream) for stream in (p.stdout, p.stderr)),
     )
+
+
+def _reports_exhaustion(stream: str) -> bool:
+    """Return whether a captured stream reports disk exhaustion.
+
+    Both the raw and the stripped text are matched, for opposite reasons. The
+    raw match catches evidence that stripping would remove, such as text
+    inside an OSC payload. The stripped match catches an escape sequence
+    written *inside* the phrase, which splits it so the raw text no longer
+    matches. Neither transformation is applied before matching, so the
+    capture limit cannot hide the evidence either.
+    """
+    return shows_disk_exhaustion(stream) or shows_disk_exhaustion(strip_ansi(stream))
 
 
 def build_command(driver: BuildDriver, targets: list[str]) -> list[str]:

@@ -231,11 +231,13 @@ notice names each low volume and its measured free space, for example:
 quality gates skipped: /data has 0 B free; free disk space and re-run
 ```
 
-The temporary directory is resolved in this order:
-
-1. `CLAUDE_CODE_TMPDIR`, when set and non-blank.
-2. `TMPDIR`, when set and non-blank.
-3. The platform default from `tempfile.gettempdir()`.
+Temporary-directory candidates are read from `CLAUDE_CODE_TMPDIR` and `TMPDIR`.
+Both are measured when a launch sets them, so two variables pointing at
+different volumes cannot hide a full one. The platform default from
+`tempfile.gettempdir()` is also measured, because children may still write
+there when only `CLAUDE_CODE_TMPDIR` is set. When no temporary directory can be
+determined — for example because a full disk leaves no usable candidate — the
+hook measures the repository volume alone rather than raising.
 
 `POST_TURN_MIN_FREE_MB` defaults to `100`. A value of `0` disables the
 pre-check. Negative or malformed values fall back to the default. A volume with
@@ -249,8 +251,10 @@ case-insensitively), the run is indeterminate rather than failed. The hook
 writes a notice naming the affected target groups and the repository, and
 allows the stop. Standard output stays empty.
 
-Classification reads the untruncated output before ANSI escapes are stripped,
-so neither truncation nor colour output can hide the evidence.
+Classification reads the untruncated output both before and after ANSI escapes
+are stripped: the raw text keeps evidence that stripping would remove, and the
+stripped text rejoins a phrase split by an escape sequence. Truncation happens
+after both matches, so it cannot hide the evidence either.
 
 Indeterminacy requires every failure to show disk exhaustion. If any failure
 has another cause, the hook reports the usual blocking JSON payload. Branch

@@ -28,9 +28,9 @@ if typ.TYPE_CHECKING:
     UpstreamSourceFactory = typ.Callable[[Path, "GitFacts | None"], UpstreamHeadSource]
 
 from post_turn_quality_stop_hook.disk_space import (
+    FreeSpacePolicy,
     check_free_space,
     min_free_bytes,
-    resolve_temp_dir,
 )
 from post_turn_quality_stop_hook.driver import (
     BuildDriver,
@@ -173,8 +173,7 @@ def prepare_run_stop_checks(  # noqa: PLR0911, PLR0913 - one return per outcome
     *,
     always_fetch: bool,
     config: Config,
-    min_free_mb: int | None = None,
-    temp_dir: Path | None = None,
+    free_space: FreeSpacePolicy | None = None,
 ) -> PreparationReady | PreparationStop | PreparationBlock:
     """Prepare repository state for ``run_stop_checks``.
 
@@ -188,12 +187,9 @@ def prepare_run_stop_checks(  # noqa: PLR0911, PLR0913 - one return per outcome
         Whether to always fetch the base ref.
     config
         Merged hook configuration used for primary remote resolution.
-    min_free_mb
-        Free-space floor in mebibytes for the repository and temporary
-        volumes. ``None`` or zero skips the probe.
-    temp_dir
-        Temporary directory whose volume is probed. ``None`` resolves the
-        platform default when the probe runs.
+    free_space
+        Free-space policy for the repository and temporary volumes, or
+        ``None`` to skip the probe.
 
     Returns
     -------
@@ -217,7 +213,7 @@ def prepare_run_stop_checks(  # noqa: PLR0911, PLR0913 - one return per outcome
         case repo:
             pass
 
-    low_space = _free_space_stop(repo, state, min_free_mb, temp_dir)
+    low_space = _free_space_stop(repo, state, free_space)
     if low_space is not None:
         return low_space
 
@@ -261,8 +257,7 @@ def prepare_run_stop_checks(  # noqa: PLR0911, PLR0913 - one return per outcome
 def _free_space_stop(
     repo: Path,
     state: HookState,
-    min_free_mb: int | None,
-    temp_dir: Path | None,
+    free_space: FreeSpacePolicy | None,
 ) -> PreparationStop | None:
     """Stop before the gates when a volume they need is nearly full.
 
@@ -271,11 +266,11 @@ def _free_space_stop(
     deliberately placed before Git facts and target selection, so a full disk
     costs one probe rather than a fetch and a failed build.
     """
-    if min_free_mb is None or min_free_mb <= 0:
+    if free_space is None or not free_space.is_enabled:
         return None
     space = check_free_space(
-        (repo, temp_dir if temp_dir is not None else resolve_temp_dir()),
-        minimum_bytes=min_free_bytes(min_free_mb),
+        (repo, *free_space.temp_dirs),
+        minimum_bytes=min_free_bytes(free_space.min_free_mb),
     )
     for probe_error in space.errors:
         logger.warning(
@@ -913,8 +908,7 @@ def run_stop_checks(
         base_ref,
         always_fetch=options.always_fetch,
         config=options.config,
-        min_free_mb=options.min_free_mb,
-        temp_dir=options.temp_dir,
+        free_space=FreeSpacePolicy(options.min_free_mb, options.temp_dirs),
     ):
         case PreparationStop(notice=notice):
             return _allow_stop(notice)

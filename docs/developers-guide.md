@@ -129,34 +129,43 @@ space, so the hook must allow the stop rather than re-prompt the agent. Three
 modules split that work.
 
 `disk_space.py` owns the policy: `DEFAULT_MIN_FREE_MB`, mebibyte-to-byte
-conversion, the temporary-directory rule (`CLAUDE_CODE_TMPDIR`, then `TMPDIR`,
-then `tempfile.gettempdir()`), the volume probe, the exhaustion pattern, and
-byte formatting. `check_free_space` probes each distinct path through
-`shutil.disk_usage`, called through the module attribute so a test can replace
-it, and returns low volumes and probe failures separately. A probe failure is a
-value rather than an exception: the caller logs it and treats the volume as
-unknown, never as low. The exhaustion pattern matches
-`No space left on device`, word-bounded `ENOSPC`, and `os error 28`,
+conversion, the temporary-directory rule, the volume probe, the exhaustion
+pattern, and byte formatting. `resolve_temp_dirs` returns every directory the
+launch names through `CLAUDE_CODE_TMPDIR` and `TMPDIR`, deduplicated, so a
+build cannot write to a volume the probe skipped. A process read also adds the
+platform default from `tempfile.gettempdir()`, because children may still write
+there when only `CLAUDE_CODE_TMPDIR` is set. A resolution failure yields no
+candidate instead of raising: that function proves a directory by writing to
+it, so it fails exactly when the disk is full. An injected environment mapping
+returns only the directories it names, so a test never depends on process state.
+`FreeSpacePolicy` groups the floor with the directories, so "no probe" is a
+missing policy rather than a sentinel threshold. `check_free_space` probes each
+distinct path through `shutil.disk_usage`, called through the module attribute
+so a test can replace it, and returns low volumes and probe failures
+separately. A probe failure is a value rather than an exception: the caller
+logs it and treats the volume as unknown, never as low. The exhaustion pattern
+matches `No space left on device`, word-bounded `ENOSPC`, and `os error 28`,
 case-insensitively.
 
 `pipeline.prepare_run_stop_checks` runs the probe immediately after resolving
 the repository root and before collecting Git facts, so a full disk costs one
 probe rather than a fetch and a failed build. A low volume returns
 `PreparationStop` carrying a notice; `run_stop_checks` writes the notice to
-standard error and returns `0`. The `min_free_mb` parameter defaults to `None`,
+standard error and returns `0`. The `free_space` parameter defaults to `None`,
 which skips the probe, so direct callers are unchanged; the production path
-always passes `StopCheckOptions.min_free_mb`. A zero threshold disables the
-probe. `StopCheckOptions.temp_dir` carries the directory `parse_env` resolved
-from the injected environment mapping.
+always passes a `FreeSpacePolicy` built from the options. A zero threshold
+disables the probe. `StopCheckOptions.temp_dirs` carries the directories
+`parse_env` resolved from the injected environment mapping.
 
-`execution.run_build_targets` classifies a non-zero exit whose raw stdout or
-stderr matches the exhaustion pattern. It inspects the streams before ANSI
-stripping and truncation, so neither can hide the evidence, and records the
-result in `CommandResult.disk_exhausted`. A zero exit, the empty-target
-sentinel, and a missing executable are never marked. `QualityEvaluation` treats
-the classification, or an enumeration-error message that matches the pattern,
-as a failure for blocking purposes; `indeterminate` is true only when failures
-exist and all of them report exhaustion. `blocked` is then false, so
+`execution.run_build_targets` classifies a non-zero exit whose stdout or stderr
+matches the exhaustion pattern. It matches both the raw and ANSI- stripped
+text, and only afterwards truncates for capture, so neither stripping nor
+truncation can hide the evidence. The result is recorded in
+`CommandResult.disk_exhausted`. A zero exit, the empty-target sentinel, and a
+missing executable are never marked. `QualityEvaluation` treats the
+classification, or an enumeration-error message that matches the pattern, as a
+failure for blocking purposes; `indeterminate` is true only when failures exist
+and all of them report exhaustion. `blocked` is then false, so
 `run_quality_checks_if_needed` returns `QualityStop`. `run_stop_checks` writes
 its notice, returns `0`, and skips the branch gates, which could otherwise
 block on the same full disk. A mixed failure — one group exhausted and another

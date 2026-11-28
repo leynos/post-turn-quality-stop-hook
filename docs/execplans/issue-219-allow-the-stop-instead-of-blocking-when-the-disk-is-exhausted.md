@@ -57,7 +57,7 @@ Each milestone leaves the repository in a coherent, validated state.
 
 1. **M1 — policy module and settings.** Add `disk_space.py` with the threshold,
    the temporary-directory rule, the probe, the exhaustion pattern, and byte
-   formatting. Default `min_free_mb` and `temp_dir` on `StopCheckOptions`;
+   formatting. Default `min_free_mb` and `temp_dirs` on `StopCheckOptions`;
    parse both in `parse_env`. No pipeline behaviour changes yet.
 2. **M2 — early free-space stop.** Probe the repository and temporary volumes
    immediately after repository-root resolution. Return `PreparationStop` with
@@ -110,9 +110,11 @@ Each milestone leaves the repository in a coherent, validated state.
 
 Obligations, and the evidence that discharges each:
 
-- The temporary directory resolves `CLAUDE_CODE_TMPDIR`, then `TMPDIR`, then
-  the platform default, ignoring blank values.
-  `tests/test_disk_space.py::TestResolveTempDir`.
+- The temporary directories are read from `CLAUDE_CODE_TMPDIR` and `TMPDIR`,
+  deduplicated; a process read also adds the platform default. An injected
+  mapping never reads process state, and a failed platform lookup yields no
+  candidate rather than raising.
+  `tests/test_disk_space.py::TestResolveTempDirs`.
 - The floor is strict: exactly the threshold is not low; one byte below is.
   `TestCheckFreeSpace::test_free_space_equal_to_the_threshold_is_not_low` and
   `test_free_space_below_the_threshold_is_low`.
@@ -160,7 +162,7 @@ correctness is not verified here.
 ## Progress
 
 - [x] 2026-11-28 M1: `disk_space.py` written; `StopCheckOptions` and `parse_env`
-      carry `min_free_mb` and `temp_dir`.
+      carry `min_free_mb` and `temp_dirs`.
 - [x] 2026-11-28 M2: preparation probe with a `PreparationStop` notice;
       `run_stop_checks` writes notices to stderr and returns `0`.
 - [x] 2026-11-28 M3: `CommandResult.disk_exhausted`,
@@ -168,7 +170,12 @@ correctness is not verified here.
       and `.indeterminate`, `QualityStop`, and the terminal allow.
 - [x] 2026-11-28 M4: tests across five files and a shared autouse fixture;
       README, users' guide, and developers' guide updated.
-- [ ] Full gate set and CodeRabbit review.
+- [x] 2026-11-28 Full gate set green (`make all`, `make markdownlint`,
+      `make nixie`) after one Markdown reflow.
+- [x] 2026-11-28 First `coderabbit review --agent` round: six findings, all
+      verified and repaired; `FreeSpacePolicy` and multi-directory probing
+      came out of it.
+- [ ] Re-run gates and the review loop; then readiness, formal review, merge.
 
 ## Surprises & discoveries
 
@@ -184,6 +191,14 @@ correctness is not verified here.
   than gaining a parallel "allow" flag, so `run_quality_checks_if_needed` could
   keep returning `None` for "nothing to report" while a new `QualityStop`
   carries the notice.
+- `tempfile.gettempdir()` proves a candidate by writing to it, so it raises
+  `FileNotFoundError` exactly when the disk is full. Reading it during
+  `parse_env` would have crashed the hook in the scenario this change exists
+  for. Resolution now yields no candidate instead, and only for a launch that
+  named neither variable.
+- An escape sequence written *inside* the exhaustion phrase splits it, so a
+  raw-only match misses it: `No space left on \x1b[31mdevice` does not match,
+  but its stripped form does. Classification now checks both forms.
 
 ## Decision log
 
@@ -206,6 +221,19 @@ correctness is not verified here.
   keeps the orchestrator's match exhaustive.
 - **Skip branch gates on an indeterminate quality result.** They could block on
   the same full disk, which is exactly the loop this change removes.
+- **Probe every named temporary volume, not one.** The issue names
+  `CLAUDE_CODE_TMPDIR` as an override, but build children inherit `TMPDIR`
+  unchanged. Measuring both volumes is conservative in the safe direction: it
+  can skip gates that might have failed, never block on a volume no process
+  writes to.
+- **`FreeSpacePolicy` instead of two keyword arguments.** Two optional settings
+  plus the four existing parameters exceeded the configured argument limit, and
+  grouping them states the policy as one value. `None` means "no probe"; the
+  `PLR0911` suppression on preparation remains because each outcome deserves
+  its own return.
+- **`QualityStop` as a distinct outcome.** Returning a sentinel `HookState`
+  would have made "blocked" ambiguous with "nothing to report"; a separate type
+  keeps the orchestrator's match exhaustive.
 
 ## Outcomes & retrospective
 

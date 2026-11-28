@@ -325,9 +325,10 @@ class StopCheckOptions:
     min_free_mb
         Free-space floor, in mebibytes, for the repository and temporary
         volumes. Zero disables the free-space probe.
-    temp_dir
-        Temporary directory whose volume is probed, or ``None`` to resolve the
-        platform default when the probe runs.
+    temp_dirs
+        Temporary directories whose volumes are probed, in probe order. Empty
+        means no temporary directory could be determined, so only the
+        repository volume is measured.
 
     """
 
@@ -339,4 +340,4 @@ class StopCheckOptions:
     netsuke_bin: str = "netsuke"
     make_bin: str = "make"
     min_free_mb: int = DEFAULT_MIN_FREE_MB
-    temp_dir: Path | None = None
+    temp_dirs: tuple[Path, ...] = ()

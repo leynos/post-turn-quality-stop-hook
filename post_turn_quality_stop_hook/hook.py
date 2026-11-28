@@ -41,7 +41,7 @@ from cyclopts.exceptions import CycloptsError
 from post_turn_quality_stop_hook.config import Config, ConfigError, load_config
 from post_turn_quality_stop_hook.disk_space import (
     DEFAULT_MIN_FREE_MB,
-    resolve_temp_dir,
+    resolve_temp_dirs,
 )
 from post_turn_quality_stop_hook.git import repo_root
 from post_turn_quality_stop_hook.pipeline import run_stop_checks
@@ -154,8 +154,9 @@ def parse_env(
     environ
         Environment mapping to read. Defaults to ``os.environ`` when ``None``,
         which keeps the process environment untouched but still overridable
-        for isolated tests. The temporary directory is resolved from this
-        mapping too, so an injected environment never observes the process.
+        for isolated tests. Temporary-directory candidates are read from this
+        mapping too: an injected mapping never falls back to process state, so
+        it returns no candidate when it names none.
 
     Returns
     -------
@@ -176,7 +177,7 @@ def parse_env(
         min_free_mb=parse_min_free_mb(
             env.get("POST_TURN_MIN_FREE_MB", str(DEFAULT_MIN_FREE_MB))
         ),
-        temp_dir=resolve_temp_dir(env),
+        temp_dirs=resolve_temp_dirs(environ),
     )
 
 

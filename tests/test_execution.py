@@ -276,6 +276,15 @@ class TestDiskExhaustionClassification:
             f"expected the coloured evidence to match but got {result!r}"
         )
 
+    def test_an_escape_inside_the_phrase_is_still_matched(self) -> None:
+        """An escape splitting the message is removed before the second match."""
+        split = "No space left on \x1b[31mdevice\x1b[0m\n"
+        result = self._run(1, stdout=split, stderr="")
+
+        assert result.disk_exhausted is True, (
+            f"expected the split evidence to match after stripping but got {result!r}"
+        )
+
     def test_empty_targets_are_never_marked(self) -> None:
         """The empty-target sentinel is a success with no stream to inspect."""
         request = exec_mod.BuildTargetRequest(self.driver, "code", [])

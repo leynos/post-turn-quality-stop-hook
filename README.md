@@ -80,9 +80,9 @@ the stop cannot help the agent free space. Before running targets, the hook
 measures the repository's volume and the temporary directory's volume. If
 either has fewer than `POST_TURN_MIN_FREE_MB` mebibytes free, it skips the
 gates, writes a notice to standard error, and allows the stop. The default is
-`100`; set the variable to `0` to disable the pre-check. The temporary
-directory is `CLAUDE_CODE_TMPDIR` when set, then `TMPDIR`, then the platform
-default.
+`100`; set the variable to `0` to disable the pre-check. Both
+`CLAUDE_CODE_TMPDIR` and `TMPDIR` are measured when a launch sets them, and the
+platform default applies when it sets neither.
 
 A gate that fails while its captured output reports `No space left on device`,
 `ENOSPC`, or `os error 28` is treated as indeterminate rather than failed, so

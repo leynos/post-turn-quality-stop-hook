@@ -42,6 +42,10 @@ _DISK_EXHAUSTION = re.compile(
 
 _BINARY_UNITS = ("KiB", "MiB", "GiB", "TiB")
 
+#: Environment variables that can name the temporary directory, in probe order.
+#: Both are probed because a launch may set them to different volumes.
+_TEMP_DIR_VARIABLES = ("CLAUDE_CODE_TMPDIR", "TMPDIR")
+
 
 @dataclasses.dataclass(slots=True, frozen=True)
 class LowSpace:
@@ -78,6 +82,31 @@ class ProbeError:
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
+class FreeSpacePolicy:
+    """The volumes and floor the free-space probe applies.
+
+    Grouping them keeps the preparation boundary to one keyword argument, and
+    keeps "no policy" expressible as ``None`` rather than a magic threshold.
+
+    Attributes
+    ----------
+    min_free_mb
+        Free-space floor in mebibytes. Zero disables the probe.
+    temp_dirs
+        Temporary directories whose volumes must be measured, in probe order.
+
+    """
+
+    min_free_mb: int
+    temp_dirs: tuple[Path, ...] = ()
+
+    @property
+    def is_enabled(self) -> bool:
+        """Whether the floor requires a probe."""
+        return self.min_free_mb > 0
+
+
+@dataclasses.dataclass(slots=True, frozen=True)
 class SpaceCheck:
     """Result of probing every path that must have free space.
 
@@ -95,15 +124,25 @@ class SpaceCheck:
     errors: tuple[ProbeError, ...] = ()
 
 
-def resolve_temp_dir(
+def resolve_temp_dirs(
     environ: cabc.Mapping[str, str] | None = None,
-) -> Path:
-    """Return the temporary directory the build targets will write to.
+) -> tuple[Path, ...]:
+    """Return every temporary volume the build targets may write to.
 
-    ``CLAUDE_CODE_TMPDIR`` wins over ``TMPDIR`` because Claude Code rewrites
-    ``TMPDIR`` for its own scratch work while the hook's child processes see
-    the Claude Code value. Blank values are ignored rather than becoming a
-    relative path.
+    Two variables can name the temporary directory, and a launch may set both
+    to different volumes: ``CLAUDE_CODE_TMPDIR`` is Claude Code's own scratch
+    directory, while the build subprocesses inherit ``TMPDIR`` unchanged and
+    the tools they run read ``TMPDIR``. Measuring only one of them would let a
+    full volume go unnoticed, so both are returned, deduplicated, in probe
+    order. Blank values are ignored rather than becoming a relative path.
+
+    A process read also includes the platform default, because a launch that
+    sets only ``CLAUDE_CODE_TMPDIR`` still leaves its children writing to the
+    platform directory. ``tempfile.gettempdir`` proves a candidate by writing
+    to it, which raises once no directory is usable — a full disk is exactly
+    when that happens — so a failed resolution yields no candidate rather than
+    an exception that would cost the whole guard. An injected mapping never
+    reads process state, so its result depends only on the values supplied.
 
     Parameters
     ----------
@@ -112,16 +151,29 @@ def resolve_temp_dir(
 
     Returns
     -------
-    Path
-        Configured temporary directory, or the platform default.
+    tuple[Path, ...]
+        Distinct temporary directories to measure, in probe order. Empty when
+        every candidate is unknown.
 
     """
     env = os.environ if environ is None else environ
-    for name in ("CLAUDE_CODE_TMPDIR", "TMPDIR"):
-        value = env.get(name, "").strip()
-        if value:
-            return Path(value)
-    return Path(tempfile.gettempdir())
+    named = (
+        Path(value)
+        for value in (env.get(name, "").strip() for name in _TEMP_DIR_VARIABLES)
+        if value
+    )
+    dirs = tuple(dict.fromkeys(named))
+    if environ is not None:
+        return dirs
+    return tuple(dict.fromkeys((*dirs, *_platform_temp_dir())))
+
+
+def _platform_temp_dir() -> tuple[Path, ...]:
+    """Return the platform default temporary directory, or no candidates."""
+    try:
+        return (Path(tempfile.gettempdir()),)
+    except OSError:
+        return ()
 
 
 def min_free_bytes(megabytes: int) -> int:

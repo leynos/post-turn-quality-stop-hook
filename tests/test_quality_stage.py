@@ -503,8 +503,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                min_free_mb=100,
-                temp_dir=temp_dir,
+                free_space=disk_mod.FreeSpacePolicy(100, (temp_dir,)),
             )
 
         match preparation:
@@ -545,8 +544,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                min_free_mb=100,
-                temp_dir=Path("/scratch/tmp"),
+                free_space=disk_mod.FreeSpacePolicy(100, (Path("/scratch/tmp"),)),
             )
 
         match preparation:
@@ -583,8 +581,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                min_free_mb=100,
-                temp_dir=Path("/scratch/tmp"),
+                free_space=disk_mod.FreeSpacePolicy(100, (Path("/scratch/tmp"),)),
             )
 
         match preparation:
@@ -595,17 +592,17 @@ class TestPrepareRunStopChecks:
         collect.assert_called_once()
 
     @pytest.mark.parametrize(
-        ("min_free_mb", "temp_dir"),
+        "free_space",
         [
-            (None, None),
-            (0, Path("/scratch/tmp")),
+            None,
+            disk_mod.FreeSpacePolicy(0, (Path("/scratch/tmp"),)),
         ],
-        ids=["no-settings", "zero-threshold"],
+        ids=["no-policy", "zero-threshold"],
     )
     def test_probe_is_skipped_without_a_threshold(
-        self, min_free_mb: int | None, temp_dir: Path | None
+        self, free_space: disk_mod.FreeSpacePolicy | None
     ) -> None:
-        """Omitting the settings, or setting a zero floor, never probes."""
+        """Omitting the policy, or setting a zero floor, never probes."""
         probe = mock.Mock()
         patches = (
             mock.patch.object(
@@ -630,8 +627,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                min_free_mb=min_free_mb,
-                temp_dir=temp_dir,
+                free_space=free_space,
             )
 
         match preparation:
@@ -670,8 +666,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                min_free_mb=100,
-                temp_dir=Path("/scratch/tmp"),
+                free_space=disk_mod.FreeSpacePolicy(100, (Path("/scratch/tmp"),)),
             )
 
         match preparation:
@@ -694,7 +689,7 @@ class TestPrepareRunStopChecks:
             always_fetch=False,
             max_out=12000,
             min_free_mb=100,
-            temp_dir=Path("/small/tmp"),
+            temp_dirs=(Path("/small/tmp"),),
         )
         with (
             mock.patch.object(

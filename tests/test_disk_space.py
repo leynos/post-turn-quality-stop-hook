@@ -21,47 +21,85 @@ def _usage(free: int) -> types.SimpleNamespace:
 # ---------------------------------------------------------------------------
 
 
-class TestResolveTempDir:
-    """Tests for resolve_temp_dir()."""
+class TestResolveTempDirs:
+    """Tests for resolve_temp_dirs()."""
 
-    def test_claude_code_tmpdir_wins_over_tmpdir(self) -> None:
-        """Claude Code's temporary directory takes precedence."""
-        environ = {"CLAUDE_CODE_TMPDIR": "/claude/tmp", "TMPDIR": "/configured/scratch"}
+    def test_both_named_directories_are_returned_in_probe_order(self) -> None:
+        """Both variables are measured, Claude Code's first."""
+        environ = {
+            "CLAUDE_CODE_TMPDIR": "/claude/tmp",
+            "TMPDIR": "/configured/scratch",
+        }
 
-        assert disk_mod.resolve_temp_dir(environ) == Path("/claude/tmp")
+        assert disk_mod.resolve_temp_dirs(environ) == (
+            Path("/claude/tmp"),
+            Path("/configured/scratch"),
+        )
 
-    def test_tmpdir_used_when_claude_code_value_is_blank(self) -> None:
+    def test_equal_directories_are_reported_once(self) -> None:
+        """A launch that points both variables at one directory probes once."""
+        environ = {
+            "CLAUDE_CODE_TMPDIR": "/same/tmp",
+            "TMPDIR": "/same/tmp",
+        }
+
+        assert disk_mod.resolve_temp_dirs(environ) == (Path("/same/tmp"),)
+
+    def test_tmpdir_is_used_when_claude_code_value_is_blank(self) -> None:
         """A whitespace-only Claude Code value falls through to TMPDIR."""
         environ = {"CLAUDE_CODE_TMPDIR": "   ", "TMPDIR": "/configured/runtime"}
 
-        assert disk_mod.resolve_temp_dir(environ) == Path("/configured/runtime")
+        assert disk_mod.resolve_temp_dirs(environ) == (Path("/configured/runtime"),)
 
-    @pytest.mark.parametrize("value", ["", "  "], ids=["empty", "blank"])
-    def test_blank_overrides_fall_through_to_the_platform_default(
-        self, monkeypatch: pytest.MonkeyPatch, value: str
-    ) -> None:
-        """Blank values never become a relative temporary directory."""
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: "/platform")
-
-        environ = {"CLAUDE_CODE_TMPDIR": value, "TMPDIR": value}
-
-        assert disk_mod.resolve_temp_dir(environ) == Path("/platform")
-
-    def test_empty_mapping_uses_the_platform_default(
+    def test_empty_mapping_never_observes_the_process_environment(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """An isolated empty mapping never observes the process environment."""
+        """An injected mapping is the only source for an isolated call."""
         monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: "/platform")
+        monkeypatch.setenv("TMPDIR", "/from/process")
+        monkeypatch.setenv("CLAUDE_CODE_TMPDIR", "/from/process")
 
-        assert disk_mod.resolve_temp_dir({}) == Path("/platform")
+        assert disk_mod.resolve_temp_dirs({}) == ()
+
+    @pytest.mark.parametrize("value", ["", "  "], ids=["empty", "blank"])
+    def test_blank_overrides_use_the_platform_default_for_the_process(
+        self, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        """A process read with blank overrides falls back to the platform."""
+        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: "/platform")
+        monkeypatch.setenv("CLAUDE_CODE_TMPDIR", value)
+        monkeypatch.setenv("TMPDIR", value)
+
+        assert disk_mod.resolve_temp_dirs() == (Path("/platform"),)
+
+    def test_unusable_platform_default_yields_no_candidates(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A full disk can make gettempdir raise; the guard must survive."""
+
+        def unavailable() -> str:
+            """Fail the way CPython does when no candidate is writable."""
+            message = "No usable temporary directory found"
+            raise FileNotFoundError(message)
+
+        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", unavailable)
+        monkeypatch.delenv("TMPDIR", raising=False)
+        monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+
+        assert disk_mod.resolve_temp_dirs() == ()
 
     def test_absent_mapping_reads_the_process_environment(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Omitting the mapping reads ``os.environ``."""
+        """A process read includes the platform default and named variables."""
+        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: "/platform")
         monkeypatch.setenv("CLAUDE_CODE_TMPDIR", "/from/process")
+        monkeypatch.delenv("TMPDIR", raising=False)
 
-        assert disk_mod.resolve_temp_dir() == Path("/from/process")
+        assert disk_mod.resolve_temp_dirs() == (
+            Path("/from/process"),
+            Path("/platform"),
+        )
 
 
 # ---------------------------------------------------------------------------
