@@ -258,8 +258,11 @@ correctness is not verified here.
       preserves the original value, so a trailing space does not make the
       resolver judge a different directory. Process-environment regression
       test added.
-- [ ] Re-run gates; re-request the assessment; then readiness, formal review,
-      merge.
+- [x] 2026-11-29 Sixteenth assessment: **no additional confirmed in-scope
+      defect**; the main issue paths are implemented. The within-invocation
+      exception remains the documented departure from strict no-masking, as
+      previously accepted.
+- [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
 
