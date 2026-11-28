@@ -427,6 +427,16 @@ class TestParseEnvInjection:
             f"expected max_out {expected} for {value!r} but got {options.max_out!r}"
         )
 
+    def test_zero_threshold_does_not_resolve_temporary_directories(self) -> None:
+        """A disabled pre-check performs no temporary-directory probing."""
+        with mock.patch.object(hook, "resolve_temp_dirs") as resolve:
+            _base, options = hook.parse_env(environ={"POST_TURN_MIN_FREE_MB": "0"})
+
+        resolve.assert_not_called()
+        assert options.temp_dirs == (), (
+            f"expected no temporary candidates but got {options.temp_dirs!r}"
+        )
+
     def test_config_can_be_passed_positionally_or_by_keyword(self) -> None:
         """Both supported config call forms retain the supplied Config."""
         config = Config(gate_pr_rebase=False)

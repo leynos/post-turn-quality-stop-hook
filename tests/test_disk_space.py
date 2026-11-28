@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import types
 from pathlib import Path
 from unittest import mock
@@ -148,6 +149,31 @@ class TestResolveTempDirs:
         monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
 
         assert disk_mod.resolve_temp_dirs() == (conventional,)
+
+    def test_a_probe_that_cannot_write_data_counts_as_full(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Creating an empty file is not proof; the probe must write data."""
+        created: list[Path] = []
+        real_mkstemp = disk_mod.tempfile.mkstemp
+
+        def mkstemp(**_kwargs: object) -> tuple[int, str]:
+            """Create a real probe file so cleanup can be observed."""
+            descriptor, name = real_mkstemp(dir=tmp_path)
+            created.append(Path(name))
+            return descriptor, name
+
+        def failing_write(_descriptor: int, _data: bytes) -> int:
+            """Fail the data write the way a full filesystem does."""
+            message = "No space left on device"
+            raise OSError(errno.ENOSPC, message)
+
+        monkeypatch.setattr(disk_mod.tempfile, "mkstemp", mkstemp)
+        monkeypatch.setattr(disk_mod.os, "write", failing_write)
+
+        assert disk_mod._probe_fails_for_lack_of_space(tmp_path) is True
+        assert created, "expected the probe to create a file"
+        assert not created[0].exists(), "expected the probe file to be removed"
 
     def test_relative_tmpdir_does_not_add_a_process_relative_candidate(
         self, monkeypatch: pytest.MonkeyPatch
@@ -296,6 +322,7 @@ class TestCheckFreeSpace:
         "OSError: [Errno 28] No space left on device",
         "error: ENOSPC",
         "ERROR ENOSPC",
+        "error code ENOSPC",
         "failed with enospc while writing",
         "OSError: [Errno 28] ENOSPC",
         "write error (ENOSPC)",

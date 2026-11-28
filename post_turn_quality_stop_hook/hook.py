@@ -165,6 +165,9 @@ def parse_env(
 
     """
     env = os.environ if environ is None else environ
+    min_free_mb = parse_min_free_mb(
+        env.get("POST_TURN_MIN_FREE_MB", str(DEFAULT_MIN_FREE_MB))
+    )
     return env.get("POST_TURN_BASE_REF", "origin/main"), StopCheckOptions(
         always_fetch=parse_bool_env(env.get("POST_TURN_ALWAYS_FETCH", "")),
         max_out=parse_max_output(
@@ -174,10 +177,11 @@ def parse_env(
         build_driver=env.get("POST_TURN_BUILD_DRIVER", "auto"),
         netsuke_bin=env.get("POST_TURN_NETSUKE_BIN", "netsuke"),
         make_bin=env.get("POST_TURN_MAKE_BIN", "make"),
-        min_free_mb=parse_min_free_mb(
-            env.get("POST_TURN_MIN_FREE_MB", str(DEFAULT_MIN_FREE_MB))
-        ),
-        temp_dirs=resolve_temp_dirs(environ),
+        min_free_mb=min_free_mb,
+        # A zero floor disables the probe, so resolving temporary directories
+        # (and probing one for writability) would be wasted work on the entry
+        # path.
+        temp_dirs=resolve_temp_dirs(environ) if min_free_mb > 0 else (),
     )
 
 

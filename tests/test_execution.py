@@ -322,6 +322,14 @@ class TestDiskExhaustionClassification:
             f"expected the traceback not to be classified but got {result!r}"
         )
 
+    def test_an_error_code_enospc_report_is_exhaustion(self) -> None:
+        """The "error code ENOSPC" report form is recognized."""
+        result = self._run(1, stderr="error code ENOSPC\n")
+
+        assert result.disk_exhausted is True, (
+            f"expected the error-code report to classify but got {result!r}"
+        )
+
     def test_a_genuine_errno_report_is_exhaustion(self) -> None:
         """The error-value forms remain eligible."""
         result = self._run(1, stderr="OSError: [Errno 28] No space left on device\n")

@@ -50,7 +50,7 @@ _ENOSPC_REPORT = re.compile(
     r"(?::|=|\(|\berrno\b[^\n]{0,8}?)\s*enospc\b"
     r"|\benospc\b\s*(?:\)|\]|:)"
     r"|\b(?:write|writes|writing|written|failed|failure)\b[^\n]{0,16}?\benospc\b"
-    r"|\b(?:error|errors|errno)\b\s+enospc\b",
+    r"|\b(?:error|errors|errno)\b(?:\s+code)?\s+enospc\b",
     re.IGNORECASE,
 )
 
@@ -284,13 +284,23 @@ def _conventional_temp_dir(selected: Path | None) -> Path | None:
 
 
 def _probe_fails_for_lack_of_space(path: Path) -> bool:
-    """Return whether writing a probe file in ``path`` fails with ENOSPC."""
+    """Return whether writing a probe file in ``path`` fails with ENOSPC.
+
+    Creating the file is not enough: a filesystem can allow an empty file and
+    fail when data is written. A byte is written before the file is removed,
+    mirroring the proof ``tempfile`` itself uses.
+    """
     try:
         descriptor, name = tempfile.mkstemp(dir=path)
     except OSError as exc:
         return exc.errno == errno.ENOSPC
-    os.close(descriptor)
-    Path(name).unlink()
+    try:
+        os.write(descriptor, b"x")
+    except OSError as exc:
+        return exc.errno == errno.ENOSPC
+    finally:
+        os.close(descriptor)
+        Path(name).unlink()
     return False
 
 

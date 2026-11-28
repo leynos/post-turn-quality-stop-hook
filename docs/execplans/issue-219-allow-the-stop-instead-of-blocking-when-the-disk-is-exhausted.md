@@ -204,6 +204,11 @@ correctness is not verified here.
       (documented as indeterminate) and an inaccessible conventional temporary
       directory (now probed only when a write fails with `ENOSPC`). Both
       addressed with regression tests.
+- [x] 2026-11-28 Fourth assessment: the conventional-directory probe now
+      writes a byte (file creation alone is not proof), `error code ENOSPC` is
+      a report shape, and a zero threshold skips temporary resolution. The
+      within-invocation ambiguity is recorded as an acknowledged exception to
+      the no-masking requirement.
 - [ ] Re-run gates; re-request the assessment; then readiness, formal review,
       merge.
 
