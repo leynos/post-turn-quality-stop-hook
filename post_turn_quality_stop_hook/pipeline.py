@@ -31,6 +31,8 @@ from post_turn_quality_stop_hook.disk_space import (
     FreeSpacePolicy,
     check_free_space,
     min_free_bytes,
+    needs_platform_fallback,
+    platform_temp_dirs,
 )
 from post_turn_quality_stop_hook.driver import (
     BuildDriver,
@@ -279,8 +281,15 @@ def _free_space_stop(
     """
     if free_space is None or not free_space.is_enabled:
         return None
+    temp_dirs = _anchored_temp_dirs(repo, free_space.temp_dirs)
+    paths = [repo, *temp_dirs]
+    # A relative TMPDIR was anchored here rather than at parse time. If the
+    # anchored directory is missing or unwritable, tempfile falls back to a
+    # platform candidate, so those volumes are measured too.
+    if temp_dirs and needs_platform_fallback(temp_dirs):
+        paths.extend(platform_temp_dirs())
     space = check_free_space(
-        (repo, *_anchored_temp_dirs(repo, free_space.temp_dirs)),
+        tuple(dict.fromkeys(paths)),
         minimum_bytes=min_free_bytes(free_space.min_free_mb),
     )
     for probe_error in space.errors:

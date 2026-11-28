@@ -254,7 +254,11 @@ measured, so an unused volume cannot skip the gates. When no directory can be
 selected at all, inaccessible candidates are skipped and the next conventional
 candidate is checked; a usable one is measured and a full one stops the gates.
 When `TMPDIR` names a missing, inaccessible, or full directory, the platform
-candidates `tempfile` falls back to are measured as well. A relative value is
+candidates `tempfile` falls back to are measured as well. When `TMPDIR` is
+unset, the platform directory is measured even if `CLAUDE_CODE_TMPDIR` is
+usable, because build tools still use the platform default. A relative `TMPDIR`
+is anchored to the repository before its usability is judged, and the platform
+fallback is measured if the anchored directory is unusable. A relative value is
 resolved against the repository root, which is the working directory of the
 build commands. When no temporary directory can be determined — for example
 because a full disk leaves no usable candidate — the hook measures the
@@ -289,11 +293,12 @@ still judged. A line that states an expected value —
 failure) is a different resource and does not count. That exclusion also covers
 an npm `code ENOSPC` line before the watch-limit detail, a report split across
 standard output and standard error, and colour escapes inside the reason. A
-watch-limit diagnostic in a command's output attributes the whole failure to
-the watch limit, even if an operating-system `No space left on device` line
-follows it. A path that merely contains words such as `inotify`, `watch`, or
-`limit` does not suppress a genuine report, and `inotify_add_watch` counts only
-as a failed operation.
+watch-limit diagnostic attributes an errno-only line to the watch limit, even
+if an operating-system `No space left on device` line follows it. A phrase line
+with its own error or write context still counts, so a recovered watch warning
+does not hide a genuine write failure. A path that merely contains words such as
+`inotify`, `watch`, or `limit` does not suppress a genuine report, and
+`inotify_add_watch` counts only as a failed operation.
 
 One case is an acknowledged exception to "never mask real failures": when a
 single target invocation fails and its output contains a marker — including

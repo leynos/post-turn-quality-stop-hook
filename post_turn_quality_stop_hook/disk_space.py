@@ -68,6 +68,15 @@ _ENOSPC_CONTEXT = re.compile(
 #: ``npm ERR!`` carries no word from the context list.
 _ENOSPC_CODE = re.compile(r"\bnpm ERR!\s*code\s+enospc\b", re.IGNORECASE)
 
+#: Words that give a phrase line its own failure context. Unlike
+#: ``_ENOSPC_CONTEXT``, this excludes ``space`` and ``disk``: the phrase
+#: itself contains them, so including them would make every phrase line look
+#: contextual and defeat the watch-limit attribution.
+_WRITE_CONTEXT = re.compile(
+    r"\b(?:errno|error|errors|write|writes|writing|written|failed|failure)\b",
+    re.IGNORECASE,
+)
+
 #: A report shape can still be an identifier diagnostic, as in ``error:
 #: ENOSPC is not defined``. The phrase immediately after the token says so.
 _ENOSPC_MENTION = re.compile(
@@ -239,21 +248,35 @@ def resolve_temp_dirs(
     dirs = tuple(dict.fromkeys(named))
     if environ is not None:
         return dirs
-    # ``tempfile.gettempdir`` honours TMPDIR. When that variable names a usable
-    # directory, the named value covers the volume the children use; asking for
-    # the platform default as well would resolve a relative TMPDIR against the
-    # launcher's directory and probe a volume the build never writes to. When
-    # TMPDIR is unset, missing, inaccessible, or full, ``tempfile`` falls back
-    # to a platform candidate, so those are measured too.
-    # A relative value is anchored to the repository later, so it cannot be
-    # judged from here; treat it as usable and let the probe decide.
-    named_are_usable = bool(dirs) and all(
-        not path.is_absolute() or (path.is_dir() and _probe_temp_dir(path) == "usable")
-        for path in dirs
-    )
-    if named_are_usable:
-        return dirs
+    # ``tempfile.gettempdir`` honours TMPDIR. When TMPDIR is unset, the build
+    # children use the platform default (or their own fallback), which must be
+    # measured even when CLAUDE_CODE_TMPDIR names a usable directory. When
+    # TMPDIR is absolute and usable, only the named directories are relevant.
+    # A relative TMPDIR cannot be judged before the repository is known; it is
+    # anchored and probed later, and the caller adds the platform fallback if
+    # the anchored directory turns out to be unusable.
+    tmpdir_value = env.get("TMPDIR", "").strip()
+    if tmpdir_value:
+        tmpdir = Path(tmpdir_value)
+        if not tmpdir.is_absolute():
+            return dirs
+        if tmpdir.is_dir() and _probe_temp_dir(tmpdir) == "usable":
+            return dirs
     return tuple(dict.fromkeys((*dirs, *_platform_temp_dirs())))
+
+
+def platform_temp_dirs() -> tuple[Path, ...]:
+    """Return the platform candidates ``tempfile`` may fall back to."""
+    return _platform_temp_dirs()
+
+
+def needs_platform_fallback(paths: cabc.Iterable[Path]) -> bool:
+    """Return whether a named temporary path is unusable.
+
+    A path that is missing or not writable makes ``tempfile`` fall back to a
+    platform candidate, so the caller measures that candidate as well.
+    """
+    return any(not path.is_dir() or _probe_temp_dir(path) != "usable" for path in paths)
 
 
 def _platform_temp_dirs() -> tuple[Path, ...]:
@@ -402,20 +425,15 @@ def shows_disk_exhaustion(text: str, *, has_watch_limit: bool | None = None) -> 
     ``OSError: [Errno 28] ...`` report.
 
     A watch-limit report can be split over two lines, with the errno on the
-    first and the reason on the second. When any watch-limit line is present,
-    a bare npm code line is treated as that report's errno rather than as disk
-    exhaustion.
+    first and the reason on the second. When a watch limit is present, an
+    errno-only line is attributed to it. An unambiguous phrase still counts if
+    the line carries its own error or write context, which distinguishes a
+    genuine write failure from the bare ``No space left on device`` line that
+    is a watch operation's errno.
     """
     lines = text.splitlines()
     if has_watch_limit is None:
         has_watch_limit = shows_watch_limit(text)
-    # A watch-limit diagnostic explains the errno anywhere in the output,
-    # including a later ``No space left on device`` line that is the operating
-    # system's error for the failed watch. Classifying any of it as disk
-    # exhaustion could allow an ordinary failure, so the whole output is
-    # attributed to the watch limit.
-    if has_watch_limit:
-        return False
     in_traceback = False
     for line in lines:
         if "traceback (most recent call last)" in line.casefold():
@@ -425,26 +443,30 @@ def shows_disk_exhaustion(text: str, *, has_watch_limit: bool | None = None) -> 
             if line[:1].isspace():
                 continue
             in_traceback = False
-        if _line_reports_exhaustion(line):
+        if _line_reports_exhaustion(line, has_watch_limit=has_watch_limit):
             return True
     return False
 
 
 def _is_non_evidence(line: str) -> bool:
-    """Return whether a line is a source excerpt or an expectation."""
-    return (
-        _SOURCE_EXCERPT.match(line) is not None or _EXPECTATION.search(line) is not None
-    )
+    """Return whether a line is a source excerpt, expectation, or watch limit."""
+    if _SOURCE_EXCERPT.match(line):
+        return True
+    if _EXPECTATION.search(line):
+        return True
+    return _WATCH_LIMIT.search(line) is not None
 
 
-def _line_reports_exhaustion(line: str) -> bool:
+def _line_reports_exhaustion(line: str, *, has_watch_limit: bool) -> bool:
     """Return whether one output line reports disk exhaustion."""
     if _STANDALONE_ENOSPC.match(line):
-        return True
+        return not has_watch_limit
     if _is_non_evidence(line):
         return False
     if _DISK_EXHAUSTION.search(line):
-        return True
+        return not has_watch_limit or _WRITE_CONTEXT.search(line) is not None
+    if has_watch_limit:
+        return False
     if _ENOSPC_CODE.search(line) and _ENOSPC_MENTION.search(line) is None:
         return True
     return (

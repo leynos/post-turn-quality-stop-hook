@@ -709,7 +709,7 @@ class TestPrepareRunStopChecks:
         collect.assert_not_called()
 
     def test_probe_failure_is_logged_and_preparation_continues(
-        self, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture, tmp_path: Path
     ) -> None:
         """An unreadable volume cannot be judged full, so the hook continues."""
         error = OSError("No such file or directory")
@@ -737,7 +737,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                free_space=disk_mod.FreeSpacePolicy(100, (Path("/scratch/tmp"),)),
+                free_space=disk_mod.FreeSpacePolicy(100, (tmp_path,)),
             )
 
         match preparation:
@@ -749,8 +749,50 @@ class TestPrepareRunStopChecks:
         messages = [r.getMessage() for r in records]
         assert messages == [
             f"Could not read free space for {REPO}: {error}",
-            f"Could not read free space for {Path('/scratch/tmp')}: {error}",
+            f"Could not read free space for {tmp_path}: {error}",
         ], f"expected one warning per unreadable volume but got {messages!r}"
+
+    def test_a_missing_anchored_temporary_directory_measures_the_fallback(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A relative TMPDIR that is missing at the repository falls back."""
+        fallback = tmp_path / "fallback"
+        fallback.mkdir()
+
+        def disk_usage(path: Path) -> types.SimpleNamespace:
+            """Report only the platform fallback as full."""
+            return _usage(0 if path == fallback else TESTING_FREE_BYTES)
+
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (fallback,))
+        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(fallback))
+        collect = mock.Mock()
+        patches = (
+            mock.patch.object(
+                pipeline_mod, "_is_executable_available", return_value=True
+            ),
+            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
+            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(pipeline_mod, "collect_git_facts", collect),
+        )
+        with _enter_patchers(patches):
+            preparation = pipeline_mod.prepare_run_stop_checks(
+                REPO,
+                "origin/main",
+                always_fetch=False,
+                config=Config(),
+                free_space=disk_mod.FreeSpacePolicy(100, (Path("scratch"),)),
+            )
+
+        match preparation:
+            case state_mod.PreparationStop(notice=notice):
+                pass
+            case _:
+                pytest.fail(f"expected a quiet stop but got {preparation!r}")
+        assert notice is not None, "expected a skip notice for the operator"
+        assert str(fallback) in notice, (
+            f"expected the fallback volume in the notice but got {notice!r}"
+        )
+        collect.assert_not_called()
 
     def test_run_stop_checks_prints_the_notice_and_allows_the_stop(
         self, capsys: pytest.CaptureFixture[str]
@@ -1463,6 +1505,25 @@ class TestClassifierThroughPipeline:
         rc = self._run(
             stderr=(
                 "npm ERR! code ENOSPC\nnpm ERR! path /repo/inotify_add_watch/cache\n"
+            )
+        )
+
+        captured = capsys.readouterr()
+        assert rc == 0, f"expected return 0 but got {rc!r}"
+        assert captured.out == "", "expected no blocking payload on stdout"
+        assert "quality gates skipped" in captured.err, (
+            f"expected the skip notice on stderr but got {captured.err!r}"
+        )
+
+    def test_captured_recovered_watch_warning_allows_a_disk_error(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A recovered watch warning beside a write failure allows the stop."""
+        rc = self._run(
+            stderr=(
+                "warning: System limit for number of file watchers reached; "
+                "using polling\n"
+                "compiler: error writing /repo/target: No space left on device\n"
             )
         )
 

@@ -241,6 +241,10 @@ correctness is not verified here.
       device` line cannot allow the stop); `inotify_add_watch` needs failure
       wording; and an unusable `TMPDIR` also measures the platform fallback.
       Regression tests added for all three.
+- [x] 2026-11-29 Twelfth assessment: an unset `TMPDIR` always measures the
+      platform directory, a relative `TMPDIR` is anchored before fallback is
+      decided, and a recovered watch warning no longer hides a phrase line
+      that carries its own error or write context. Regression tests added.
 - [ ] Re-run gates; re-request the assessment; then readiness, formal review,
       merge.
 

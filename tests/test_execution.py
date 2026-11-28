@@ -479,6 +479,21 @@ class TestInotifyClassification:
             f"expected the genuine report to classify but got {result!r}"
         )
 
+    def test_a_recovered_watch_warning_does_not_hide_a_disk_error(self) -> None:
+        """A warning about the watch limit does not suppress a write failure."""
+        result = self._run(
+            1,
+            stderr=(
+                "warning: System limit for number of file watchers reached; "
+                "using polling\n"
+                "compiler: error writing /repo/target: No space left on device\n"
+            ),
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the write failure to classify but got {result!r}"
+        )
+
     def test_a_split_inotify_error_is_not_exhaustion(self) -> None:
         """The OS error line belongs to the failed watch operation."""
         result = self._run(

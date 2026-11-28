@@ -140,19 +140,22 @@ proves a candidate by writing to it, so a full `/tmp` makes it return a
 fallback such as `/var/tmp` while a tool may still write to `/tmp`. A
 conventional directory that is merely inaccessible, or one that is neither
 selected nor full, is not measured, because an unused fallback volume must not
-skip the gates. A named `TMPDIR` or `CLAUDE_CODE_TMPDIR` that is missing or not
+skip the gates. When `TMPDIR` is unset, the platform directory is measured even
+if `CLAUDE_CODE_TMPDIR` is usable. A named `TMPDIR` that is missing or not
 writable lets `tempfile` fall back, so the platform candidates are measured as
-well; a usable named directory is the only candidate. A resolution failure
-yields no candidate instead of raising. An injected environment mapping returns
-only the directories it names, so a test never depends on process state.
-`FreeSpacePolicy` groups the floor with the directories, so "no probe" is a
-missing policy rather than a sentinel threshold. `check_free_space` probes each
-distinct path through `shutil.disk_usage`, called through the module attribute
-so a test can replace it, and returns low volumes and probe failures
-separately. A probe failure is a value rather than an exception: the caller
-logs it and treats the volume as unknown, never as low. The exhaustion pattern
-matches `No space left on device`, word-bounded `ENOSPC`, and `os error 28`,
-case-insensitively.
+well; an absolute usable `TMPDIR` is the only candidate. A relative `TMPDIR` is
+anchored to the repository before its usability is judged, and the pipeline
+adds the platform fallback when the anchored directory is unusable. A
+resolution failure yields no candidate instead of raising. An injected
+environment mapping returns only the directories it names, so a test never
+depends on process state. `FreeSpacePolicy` groups the floor with the
+directories, so "no probe" is a missing policy rather than a sentinel threshold.
+`check_free_space` probes each distinct path through `shutil.disk_usage`,
+called through the module attribute so a test can replace it, and returns low
+volumes and probe failures separately. A probe failure is a value rather than
+an exception: the caller logs it and treats the volume as unknown, never as
+low. The exhaustion pattern matches `No space left on device`, word-bounded
+`ENOSPC`, and `os error 28`, case-insensitively.
 
 `pipeline.prepare_run_stop_checks` runs the probe immediately after resolving
 the repository root and before collecting Git facts, so a full disk costs one
@@ -182,11 +185,13 @@ not enough. Expectation lines (`assert`, `assertion failed`, `Expected:`,
 spaced comparisons) are rejected first. Watch-limit evidence is gathered across
 both command streams and both the raw and ANSI-stripped forms before
 classification, so an errno-only line is attributed to a watch limit split
-across streams or coloured inside its reason. Source excerpts are skipped:
-indented lines inside a Python traceback and pytest's `>`-marked failing source
-line; the unindented exception line is still judged. These rules keep a quoted
-phrase, a lint message naming the identifier, a source excerpt, and a watch
-limit from suppressing a real failure.
+across streams or coloured inside its reason. A phrase line carrying its own
+error or write word still counts, so a recovered watch warning does not hide a
+genuine write failure. Source excerpts are skipped: indented lines inside a
+Python traceback and pytest's `>`-marked failing source line; the unindented
+exception line is still judged. These rules keep a quoted phrase, a lint
+message naming the identifier, a source excerpt, and a watch limit from
+suppressing a real failure.
 
 One case is an acknowledged exception to the no-masking rule: a single target
 invocation includes its prerequisites' output, and text cannot prove which line

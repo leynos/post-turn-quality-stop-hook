@@ -397,6 +397,10 @@ class TestCheckFreeSpace:
         "OSError: [Errno 28] No space left on device: '/repo/inotify/cache'",
         "OSError: [Errno 28] No space left on device: '/repo/inotify/limit/cache'",
         "OSError: [Errno 28] No space left on device: '/repo/watch-limit/cache'",
+        (
+            "warning: System limit for number of file watchers reached; using polling\n"
+            "compiler: error writing /repo/target: No space left on device"
+        ),
         ("npm ERR! code ENOSPC\nnpm ERR! path /repo/inotify_add_watch/cache"),
         "rustc: os error 28",
         "OS error 28",
