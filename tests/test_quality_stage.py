@@ -796,6 +796,55 @@ class TestPrepareRunStopChecks:
         )
         collect.assert_not_called()
 
+    def test_a_trailing_space_build_temp_dir_avoids_an_unrelated_fallback(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A usable 'scratch ' does not fall back because 'scratch' is missing."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "scratch ").mkdir()
+        conventional = tmp_path / "conventional"
+        conventional.mkdir()
+
+        def disk_usage(path: Path) -> types.SimpleNamespace:
+            """Report the unrelated conventional directory as full."""
+            return _usage(0 if path == conventional else TESTING_FREE_BYTES)
+
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional,))
+        collect = mock.Mock(return_value=GIT_FACTS)
+        patches = (
+            mock.patch.object(
+                pipeline_mod, "_is_executable_available", return_value=True
+            ),
+            mock.patch.object(pipeline_mod, "repo_root", return_value=(repo, None)),
+            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(pipeline_mod, "collect_git_facts", collect),
+            mock.patch.object(
+                pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
+            ),
+            mock.patch.object(
+                pipeline_mod, "merge_base", return_value=("abc123", None)
+            ),
+            mock.patch.object(pipeline_mod, "changed_files", return_value=((), None)),
+        )
+        with _enter_patchers(patches):
+            preparation = pipeline_mod.prepare_run_stop_checks(
+                repo,
+                "origin/main",
+                always_fetch=False,
+                config=Config(),
+                free_space=disk_mod.FreeSpacePolicy(
+                    100, (Path("scratch "),), Path("scratch ")
+                ),
+            )
+
+        match preparation:
+            case state_mod.PreparationReady():
+                pass
+            case _:
+                pytest.fail(f"expected preparation to proceed but got {preparation!r}")
+        collect.assert_called_once()
+
     def test_a_missing_claude_scratch_dir_does_not_probe_a_fallback(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:

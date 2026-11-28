@@ -427,6 +427,18 @@ class TestParseEnvInjection:
             f"expected max_out {expected} for {value!r} but got {options.max_out!r}"
         )
 
+    def test_build_temp_dir_preserves_significant_spaces(self) -> None:
+        """The build's TMPDIR value is kept byte for byte."""
+        _base, options = hook.parse_env(environ={"TMPDIR": "scratch "})
+
+        assert options.build_temp_dir == Path("scratch "), (
+            f"expected the trailing space to survive but got {options.build_temp_dir!r}"
+        )
+        assert Path("scratch ") in options.temp_dirs, (
+            f"expected the directory list to keep the value but got "
+            f"{options.temp_dirs!r}"
+        )
+
     def test_zero_threshold_does_not_resolve_temporary_directories(self) -> None:
         """A disabled pre-check performs no temporary-directory probing."""
         with mock.patch.object(hook, "resolve_temp_dirs") as resolve:

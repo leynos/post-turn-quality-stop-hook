@@ -145,19 +145,21 @@ if `CLAUDE_CODE_TMPDIR` is usable. A named `TMPDIR` that is missing or not
 writable lets `tempfile` fall back, so the platform candidates are measured as
 well; an absolute usable `TMPDIR` is the only candidate. A relative `TMPDIR` is
 anchored to the repository before its usability is judged, and the pipeline
-adds the first existing conventional directory when the anchored build
-directory is unusable. `FreeSpacePolicy.build_temp_dir` carries that `TMPDIR`
-value, so a missing `CLAUDE_CODE_TMPDIR` does not trigger an unrelated
-fallback. A resolution failure yields no candidate instead of raising. An
-injected environment mapping returns only the directories it names, so a test
-never depends on process state. `FreeSpacePolicy` groups the floor with the
-directories, so "no probe" is a missing policy rather than a sentinel threshold.
-`check_free_space` probes each distinct path through `shutil.disk_usage`,
-called through the module attribute so a test can replace it, and returns low
-volumes and probe failures separately. A probe failure is a value rather than
-an exception: the caller logs it and treats the volume as unknown, never as
-low. The exhaustion pattern matches `No space left on device`, word-bounded
-`ENOSPC`, and `os error 28`, case-insensitively.
+adds the conventional candidate the build would select when the anchored build
+directory is unusable. `conventional_temp_dirs` skips an inaccessible directory
+and returns a usable or full one. `FreeSpacePolicy.build_temp_dir` carries that
+`TMPDIR` value byte for byte, so a missing `CLAUDE_CODE_TMPDIR` or a trailing
+space does not trigger an unrelated fallback. A resolution failure yields no
+candidate instead of raising. An injected environment mapping returns only the
+directories it names, so a test never depends on process state.
+`FreeSpacePolicy` groups the floor with the directories, so "no probe" is a
+missing policy rather than a sentinel threshold. `check_free_space` probes each
+distinct path through `shutil.disk_usage`, called through the module attribute
+so a test can replace it, and returns low volumes and probe failures
+separately. A probe failure is a value rather than an exception: the caller
+logs it and treats the volume as unknown, never as low. The exhaustion pattern
+matches `No space left on device`, word-bounded `ENOSPC`, and `os error 28`,
+case-insensitively.
 
 `pipeline.prepare_run_stop_checks` runs the probe immediately after resolving
 the repository root and before collecting Git facts, so a full disk costs one

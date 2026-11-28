@@ -250,6 +250,10 @@ correctness is not verified here.
       (`FreeSpacePolicy.build_temp_dir`) decides the fallback; and a relative
       build temp dir falls back to the conventional platform directory rather
       than a launcher-resolved one. Regression tests added.
+- [x] 2026-11-29 Fourteenth assessment: the conventional fallback skips an
+      inaccessible directory and selects a usable or full one, and
+      `build_temp_dir` preserves the original `TMPDIR` value including a
+      trailing space. Regression tests added at unit and pipeline levels.
 - [ ] Re-run gates; re-request the assessment; then readiness, formal review,
       merge.
 

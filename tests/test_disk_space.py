@@ -152,6 +152,34 @@ class TestResolveTempDirs:
 
         assert disk_mod.resolve_temp_dirs() == (conventional,)
 
+    def test_an_unusable_conventional_directory_is_skipped_for_a_usable_one(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The build skips an inaccessible /tmp and uses the next candidate."""
+        inaccessible = tmp_path / "tmp"
+        usable = tmp_path / "var-tmp"
+        inaccessible.mkdir()
+        usable.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (inaccessible, usable))
+        monkeypatch.setattr(
+            disk_mod,
+            "_probe_temp_dir",
+            lambda path: "unusable" if path == inaccessible else "usable",
+        )
+
+        assert disk_mod.conventional_temp_dirs() == (usable,)
+
+    def test_a_full_conventional_directory_is_still_selected(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A full conventional directory is relevant even if the build skips it."""
+        full = tmp_path / "tmp"
+        full.mkdir()
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (full,))
+        monkeypatch.setattr(disk_mod, "_probe_temp_dir", lambda _path: "full")
+
+        assert disk_mod.conventional_temp_dirs() == (full,)
+
     def test_a_probe_that_cannot_write_data_counts_as_full(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:

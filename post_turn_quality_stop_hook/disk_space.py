@@ -273,16 +273,25 @@ def resolve_temp_dirs(
 
 
 def conventional_temp_dirs() -> tuple[Path, ...]:
-    """Return the first existing conventional temporary directory, if any.
+    """Return the conventional fallback the build process would select.
 
-    This is the fallback a build process reaches after its relative ``TMPDIR``
-    is unusable in the repository. ``tempfile.gettempdir`` cannot answer for
-    that process: it would resolve the relative value against the hook's
-    working directory, which may be a different, usable directory.
+    This is the fallback a build reaches after its relative ``TMPDIR`` is
+    unusable in the repository. ``tempfile.gettempdir`` cannot answer for that
+    process: it would resolve the relative value against the hook's working
+    directory, which may be a different, usable directory.
+
+    Directories are considered in order. An inaccessible directory is skipped,
+    because the build would skip it too. A usable directory is the fallback.
+    A full directory is returned as well: a tool writing to it directly still
+    fails, and the full volume must not go unnoticed.
     """
     for path in _STANDARD_TEMP_DIRS:
-        if path.is_dir():
-            return (path,)
+        if not path.is_dir():
+            continue
+        outcome = _probe_temp_dir(path)
+        if outcome == "unusable":
+            continue
+        return (path,)
     return ()
 
 

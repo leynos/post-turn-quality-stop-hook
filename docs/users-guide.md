@@ -259,12 +259,14 @@ unset, the platform directory is measured even if `CLAUDE_CODE_TMPDIR` is
 usable, because build tools still use the platform default. A relative `TMPDIR`
 is anchored to the repository before its usability is judged, and the
 conventional platform directory is measured if the anchored directory is
-unusable. Only `TMPDIR` decides that fallback; a missing Claude Code scratch
-directory does not cause an unrelated volume to be probed. A relative value is
-resolved against the repository root, which is the working directory of the
-build commands. When no temporary directory can be determined — for example
-because a full disk leaves no usable candidate — the hook measures the
-repository volume alone rather than raising.
+unusable. An inaccessible conventional directory is skipped as the build would
+skip it; a usable or full one is measured. Only `TMPDIR` decides that fallback;
+a missing Claude Code scratch directory does not cause an unrelated volume to
+be probed, and its value is used byte for byte, including any trailing space. A
+relative value is resolved against the repository root, which is the working
+directory of the build commands. When no temporary directory can be determined
+— for example because a full disk leaves no usable candidate — the hook
+measures the repository volume alone rather than raising.
 
 `POST_TURN_MIN_FREE_MB` defaults to `100`. A value of `0` disables the
 pre-check. Negative or malformed values fall back to the default. A volume with
