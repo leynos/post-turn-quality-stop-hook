@@ -168,12 +168,14 @@ missing executable are never marked. The pattern accepts `ENOSPC` as a whole
 line or beside error context, so an unrelated diagnostic that merely names the
 identifier keeps its ordinary failure authority.
 
-A grouped invocation is one result, but it cannot attribute a mixed failure to
-its targets. `quality._run_group` therefore re-runs an exhausted group one
-target at a time and uses the individual results whenever any of them failed.
-If every target passes, the group failure is kept with `disk_exhausted`
-cleared, because an unexplained failure must still block. The re-run costs
-extra work only when exhaustion was already reported.
+A grouped invocation is one result and one failure unit. Its single exit status
+cannot attribute a mixed output to individual targets, and splitting every
+group into one invocation per target would duplicate prerequisites and change
+gate cost for every repository. The hook therefore classifies the group's
+combined output: a group reporting exhaustion is indeterminate, and the next
+turn re-runs all of its targets after space is freed. This is the documented
+group-as-unit rule; per-target attribution would be a separate
+execution-granularity change.
 
 `QualityEvaluation` treats the classification, or an enumeration-error message
 that matches the pattern, as a failure for blocking purposes; `indeterminate`

@@ -30,28 +30,35 @@ DEFAULT_MIN_FREE_MB = 100
 _BYTES_PER_KIB = 1024
 _BYTES_PER_MIB = _BYTES_PER_KIB * _BYTES_PER_KIB
 
-#: Words that turn a mention of ``ENOSPC`` into a report about it. A bare
-#: identifier can appear in a diagnostic for an unrelated reason — a lint
-#: failure such as "Undefined name ENOSPC" — and treating that as disk
-#: exhaustion would mask a real failure. ``error: ENOSPC``, ``[Errno 28]
-#: ENOSPC``, and "failed to write: ENOSPC" all carry one of these words.
-_ENOSPC_CONTEXT = (
-    r"errno|error|errors|write|writes|writing|written|failed|failure|disk|space"
+#: Unambiguous failure text, plus a line that is only the errno name. These
+#: need no further evidence.
+_DISK_EXHAUSTION = re.compile(
+    r"no space left on device|\bos error 28\b|^\s*enospc\s*$",
+    re.IGNORECASE | re.MULTILINE,
 )
 
-#: Placeholders written by the operating system when a write fails for lack of
-#: space. GNU libc and Rust use the "no space left" and "os error 28"
-#: spellings; ``ENOSPC`` is the errno name that tools print directly, but it
-#: is matched only as a whole line or beside context that makes it a failure
-#: report. The word boundary keeps a longer identifier such as ``NOENOSPC``
-#: from matching.
-_DISK_EXHAUSTION = re.compile(
-    r"no space left on device"
-    r"|\bos error 28\b"
-    r"|^\s*enospc\s*$"
-    rf"|\benospc\b.*\b(?:{_ENOSPC_CONTEXT})\b"
-    rf"|\b(?:{_ENOSPC_CONTEXT})\b.*\benospc\b",
-    re.IGNORECASE | re.MULTILINE,
+#: The errno name on its own. It is common in real write failures, but it can
+#: also appear in an unrelated diagnostic, so a line that mentions it is
+#: accepted only with error context and without a mention phrase.
+_ENOSPC = re.compile(r"\benospc\b", re.IGNORECASE)
+
+#: Words that turn a mention of ``ENOSPC`` into a report about it. ``error:
+#: ENOSPC``, ``[Errno 28] ENOSPC``, and "failed to write: ENOSPC" all carry
+#: one of these words.
+_ENOSPC_CONTEXT = re.compile(
+    r"\b(?:errno|error|errors|write|writes|writing|written|failed|failure"
+    r"|disk|space)\b",
+    re.IGNORECASE,
+)
+
+#: Phrases that introduce an identifier rather than report its failure, such
+#: as a lint diagnostic reading "Undefined name ENOSPC". A line carrying one
+#: of these keeps its ordinary failure authority even when it also mentions
+#: ``ENOSPC``.
+_ENOSPC_MENTION = re.compile(
+    r"\b(?:undefined|undeclared|unknown|unresolved|unused|unrecognized"
+    r"|not defined|not declared|no such)\b",
+    re.IGNORECASE,
 )
 
 _BINARY_UNITS = ("KiB", "MiB", "GiB", "TiB")
@@ -234,8 +241,20 @@ def check_free_space(paths: cabc.Iterable[Path], *, minimum_bytes: int) -> Space
 
 
 def shows_disk_exhaustion(text: str) -> bool:
-    """Return whether captured output reports a full disk."""
-    return _DISK_EXHAUSTION.search(text) is not None
+    """Return whether captured output reports a full disk.
+
+    The unambiguous phrases are searched once. ``ENOSPC`` is judged line by
+    line, with one search for the token, one for the context, and one for a
+    mention phrase, so a long output line cannot make the scan quadratic.
+    """
+    if _DISK_EXHAUSTION.search(text):
+        return True
+    return any(
+        _ENOSPC.search(line)
+        and _ENOSPC_CONTEXT.search(line)
+        and not _ENOSPC_MENTION.search(line)
+        for line in text.splitlines()
+    )
 
 
 def format_bytes(size: int) -> str:

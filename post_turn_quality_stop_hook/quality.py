@@ -138,10 +138,12 @@ def execute_quality_targets(
 ) -> tuple[CommandResult, ...]:
     """Run non-empty code and Markdown target groups in order.
 
-    A grouped invocation is normally one result. When it reports disk
-    exhaustion, the group is re-run target by target so a genuine failure that
-    shared the invocation cannot be mistaken for a full disk. That extra work
-    happens only on the exhaustion path.
+    Each group is one invocation and therefore one failure unit: a make or
+    Netsuke run reports a single exit status, so the hook classifies the
+    group's combined output. A group whose output reports disk exhaustion is
+    indeterminate as a whole; the next turn re-runs every target after space
+    is freed. Per-target attribution would require one invocation per target,
+    which changes gate cost and is outside this guard's scope.
 
     Parameters
     ----------
@@ -153,49 +155,22 @@ def execute_quality_targets(
     Returns
     -------
     tuple[CommandResult, ...]
-        Results for every non-empty group, in code-then-Markdown order. An
-        exhausted group contributes one result per target instead.
+        Results for every non-empty group, in code-then-Markdown order.
 
     """
     groups = (
         ("code", selection.code_targets),
         ("markdown", selection.markdown_targets),
     )
-    results: list[CommandResult] = []
-    for kind, targets in groups:
-        if targets:
-            results.extend(_run_group(stage, kind, list(targets)))
-    return tuple(results)
-
-
-def _run_group(
-    stage: QualityStage, kind: str, targets: list[str]
-) -> tuple[CommandResult, ...]:
-    """Run one group, attributing an exhausted invocation to its targets.
-
-    A make or Netsuke invocation can fail once while its output contains both
-    a genuine diagnostic and a disk-exhaustion message. The grouped result
-    cannot say which target caused which, so an exhausted group is re-run one
-    target at a time. The individual results are the only evidence used when
-    at least one of them failed; if every target passes, the unexplained
-    group failure is kept, with exhaustion cleared, so it still blocks.
-    """
-    request = BuildTargetRequest(stage.driver, kind, targets)
-    result = stage.run_commands(stage.repo, request, stage.max_out)
-    if not result.disk_exhausted or len(targets) == 1:
-        return (result,)
-
-    individual = tuple(
+    return tuple(
         stage.run_commands(
             stage.repo,
-            BuildTargetRequest(stage.driver, kind, [target]),
+            BuildTargetRequest(stage.driver, kind, list(targets)),
             stage.max_out,
         )
-        for target in targets
+        for kind, targets in groups
+        if targets
     )
-    if any(attempt.exit_code != 0 for attempt in individual):
-        return individual
-    return (dataclasses.replace(result, disk_exhausted=False),)
 
 
 def evaluate_changes(

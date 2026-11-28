@@ -263,10 +263,12 @@ are stripped: the raw text keeps evidence that stripping would remove, and the
 stripped text rejoins a phrase split by an escape sequence. Truncation happens
 after both matches, so it cannot hide the evidence either.
 
-A code or Markdown group normally runs as one build invocation. When that
-invocation reports exhaustion, the hook re-runs each target in the group
-separately so a genuine failure that shared the invocation is attributed to its
-own target and still blocks. The re-run happens only on the exhaustion path.
+Each code or Markdown group is one build invocation and therefore one failure
+unit: a make or Netsuke run reports a single exit status, so the hook
+classifies the group's combined output. A group that reports exhaustion is
+indeterminate as a whole even if the same invocation also printed other output,
+because a full disk prevents the gates from completing. The next turn re-runs
+every target after space is freed and reports any genuine failure then.
 
 Indeterminacy requires every failure to show disk exhaustion. If any failure
 has another cause, the hook reports the usual blocking JSON payload. Branch

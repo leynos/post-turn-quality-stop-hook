@@ -125,9 +125,9 @@ Obligations, and the evidence that discharges each:
   such as `MYENOSPC`. A bare `ENOSPC` line reports a failure, while a
   diagnostic that merely names the identifier, such as `Undefined name ENOSPC`,
   does not. `tests/test_disk_space.py` matcher cases.
-- An exhausted grouped invocation is attributed per target, and a genuine
-  failure inside it still blocks. `TestQualityUnits` attribution cases and
-  `TestRunStopChecksDiskExhaustion::test_a_genuine_failure_inside_an_exhausted_invocation_blocks`.
+- A grouped invocation is one failure unit: exhaustion in its combined
+  output makes it indeterminate, and a genuine failure in another group still
+  blocks. `TestRunStopChecksDiskExhaustion`.
 - A relative temporary path is measured against the repository root.
   `TestPrepareRunStopChecks::test_relative_temporary_paths_are_anchored_to_the_repository`.
 - Classification reads pre-truncation, pre-strip output: a marker in the middle
@@ -183,8 +183,9 @@ correctness is not verified here.
       verified and repaired; `FreeSpacePolicy` and multi-directory probing
       came out of it.
 - [x] 2026-11-28 Second `coderabbit review --agent` round: three findings
-      (relative temp paths, per-invocation attribution, bare `ENOSPC`), all
-      verified and repaired.
+      (relative temp paths, per-invocation attribution, bare `ENOSPC`); two
+      were repaired and the attribution finding was resolved by restoring the
+      plan's documented group-as-unit rule.
 - [ ] Re-run gates and the review loop; then readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -210,8 +211,9 @@ correctness is not verified here.
   raw-only match misses it: `No space left on \x1b[31mdevice` does not match,
   but its stripped form does. Classification now checks both forms.
 - A single grouped invocation can hide a genuine failure beside a real write
-  failure. Per-group boolean attribution is not enough evidence, so an
-  exhausted group is re-run per target.
+  failure. Per-target attribution needs one invocation per target, which would
+  duplicate prerequisites for every repository; the plan's group-as-unit rule
+  is kept and documented instead.
 
 ## Decision log
 
@@ -222,59 +224,47 @@ correctness is not verified here.
   output. A notice there could be parsed as a malformed decision, so notices
   use standard error, which also matches the existing `logger.warning`
   diagnostics.
-- **`min_free_mb: int | None = None` on the preparation function.** Direct
-  callers (and the existing tests) keep their signature; only `run_stop_checks`
-  passes the configured value. `None` and `0` both skip the probe.
-- **Classify from raw output.** Truncation keeps the head and tail and ANSI
-  stripping can split the evidence, so classification runs on the raw streams
-  before either transformation. The flag is `False` for a zero exit so a
-  successful command that mentions ENOSPC in a log line cannot allow a stop.
+- **A policy value on the preparation boundary.** `FreeSpacePolicy` groups the
+  floor with the directories, so "no probe" is a missing policy rather than a
+  sentinel threshold, and two optional settings do not exceed the configured
+  argument limit. `None` skips the probe.
 - **`QualityStop` as a distinct outcome.** Returning a sentinel `HookState`
   would have made "blocked" ambiguous with "nothing to report"; a separate type
   keeps the orchestrator's match exhaustive.
-- **Attribute exhaustion per target by re-running the group.** A grouped make
-  invocation can contain both a genuine diagnostic and a write failure, and its
-  single exit status cannot separate them. Re-running only an exhausted group
-  one target at a time keeps a real failure blocking at the cost of extra work
-  on the rare path. If every target passes, the unexplained group failure is
-  kept with the flag cleared, so it still blocks.
-- **Require context for `ENOSPC`.** A bare identifier can appear in an
-  unrelated diagnostic, and matching it would mask a real failure. A whole-line
-  `ENOSPC` or one beside error/write/disk words still counts, and the other two
-  spellings stay unconditional.
-- **Anchor relative temporary paths to the repository.** `parse_env` runs
-  before the repository is known, so resolving there would use the launcher's
+- **Classify from raw and stripped output.** The raw text keeps evidence that
+  stripping would remove; the stripped text rejoins a phrase split by an escape
+  sequence. Only afterwards is the capture truncated. The flag is `False` for a
+  zero exit, so a successful command that mentions ENOSPC cannot allow a stop.
+- **Require context for `ENOSPC`.** A bare identifier can appear in an unrelated
+  diagnostic, and matching it would mask a real failure. The scan is line by
+  line: a whole-line `ENOSPC` or one beside error, errno, write, or failure
+  words counts, unless the line reads like an identifier mention (`undefined`,
+  `undeclared`, `unused`, and similar). The other two spellings stay
+  unconditional. Scanning per line also keeps the cost linear in the output.
+- **Keep each group as one failure unit (reversal).** A third review round
+  showed that re-running an exhausted group per target can itself lose a
+  genuine diagnostic: the re-run may hit the full disk before rediscovering it.
+  The approved plan defines each group as one unit, and the ticket classifies a
+  gate whose captured output shows exhaustion. Splitting every group into one
+  invocation per target would duplicate prerequisites and change gate cost for
+  every repository, which is outside this guard's scope. The documented rule is
+  therefore group-as-unit; a mixed-output group is indeterminate and is
+  re-evaluated next turn.
+- **Anchor relative temporary paths to the repository.** `parse_env` runs before
+  the repository is known, so resolving there would use the launcher's
   directory while builds run in the repository. Resolution happens at probe
   time instead.
-- **Skip branch gates on an indeterminate quality result.** They could block on
-  the same full disk, which is exactly the loop this change removes.
 - **Probe every named temporary volume, not one.** The issue names
   `CLAUDE_CODE_TMPDIR` as an override, but build children inherit `TMPDIR`
   unchanged. Measuring both volumes is conservative in the safe direction: it
   can skip gates that might have failed, never block on a volume no process
-  writes to.
-- **`FreeSpacePolicy` instead of two keyword arguments.** Two optional settings
-  plus the four existing parameters exceeded the configured argument limit, and
-  grouping them states the policy as one value. `None` means "no probe"; the
-  `PLR0911` suppression on preparation remains because each outcome deserves
-  its own return.
-- **`QualityStop` as a distinct outcome.** Returning a sentinel `HookState`
-  would have made "blocked" ambiguous with "nothing to report"; a separate type
-  keeps the orchestrator's match exhaustive.
-- **Attribute exhaustion per target by re-running the group.** A grouped make
-  invocation can contain both a genuine diagnostic and a write failure, and its
-  single exit status cannot separate them. Re-running only an exhausted group
-  one target at a time keeps a real failure blocking at the cost of extra work
-  on the rare path. If every target passes, the unexplained group failure is
-  kept with the flag cleared, so it still blocks.
-- **Require context for `ENOSPC`.** A bare identifier can appear in an
-  unrelated diagnostic, and matching it would mask a real failure. A whole-line
-  `ENOSPC` or one beside error/write/disk words still counts, and the other two
-  spellings stay unconditional.
-- **Anchor relative temporary paths to the repository.** `parse_env` runs
-  before the repository is known, so resolving there would use the launcher's
-  directory while builds run in the repository. Resolution happens at probe
-  time instead.
+  writes to. A process read also includes the platform default.
+- **An unavailable temporary directory is unknown, not a crash.**
+  `tempfile.gettempdir` proves a candidate by writing to it and raises when
+  none is usable, which is exactly the full-disk case. The resolver returns no
+  candidate instead, and the repository volume is still probed.
+- **Skip branch gates on an indeterminate quality result.** They could block on
+  the same full disk, which is exactly the loop this change removes.
 
 ## Outcomes & retrospective
 

@@ -250,116 +250,6 @@ class TestQualityUnits:
         assert commands == (), f"expected no command results but got {commands!r}"
         run_targets.assert_not_called()
 
-    def test_exhausted_group_is_rerun_target_by_target(self) -> None:
-        """An exhausted group is attributed to its targets one at a time."""
-        selection = state_mod.TargetSelection(
-            code_targets=("check-fmt", "lint", "typecheck")
-        )
-        invocations: list[list[str]] = []
-
-        def run_group(
-            _repo: Path, request: exec_mod.BuildTargetRequest, _max_out: int
-        ) -> exec_mod.CommandResult:
-            """Record each invocation and report disk exhaustion."""
-            invocations.append(list(request.targets))
-            return _command(
-                kind=request.kind,
-                exit_code=1,
-                cmd=" ".join(request.targets),
-                disk_exhausted=True,
-            )
-
-        stage = _stage(run_commands=run_group)
-        commands = quality_mod.execute_quality_targets(stage, selection)
-
-        assert invocations == [
-            ["check-fmt", "lint", "typecheck"],
-            ["check-fmt"],
-            ["lint"],
-            ["typecheck"],
-        ], f"expected a grouped run then per-target runs but got {invocations!r}"
-        assert [command.cmd for command in commands] == [
-            "check-fmt",
-            "lint",
-            "typecheck",
-        ], f"expected one result per target but got {commands!r}"
-        assert all(command.disk_exhausted for command in commands), (
-            f"expected every attributed target to stay exhausted but got {commands!r}"
-        )
-
-    def test_attribution_keeps_a_genuine_failure(self) -> None:
-        """A target that fails for another reason is returned as it ran."""
-        selection = state_mod.TargetSelection(code_targets=("lint", "typecheck"))
-
-        def run_group(
-            _repo: Path, request: exec_mod.BuildTargetRequest, _max_out: int
-        ) -> exec_mod.CommandResult:
-            """Exhaust the grouped run; fail lint for a real reason."""
-            if len(request.targets) > 1:
-                return _command(
-                    kind=request.kind,
-                    exit_code=1,
-                    cmd=" ".join(request.targets),
-                    disk_exhausted=True,
-                )
-            if request.targets == ["lint"]:
-                return _command(kind=request.kind, exit_code=1, cmd="lint")
-            return _command(kind=request.kind, cmd="typecheck")
-
-        stage = _stage(run_commands=run_group)
-        commands = quality_mod.execute_quality_targets(stage, selection)
-
-        assert [
-            (command.cmd, command.exit_code, command.disk_exhausted)
-            for command in commands
-        ] == [
-            ("lint", 1, False),
-            ("typecheck", 0, False),
-        ], f"expected the attributed results but got {commands!r}"
-
-    def test_attribution_keeps_an_unexplained_group_failure(self) -> None:
-        """If every target passes, the group failure still blocks, unmarked."""
-        selection = state_mod.TargetSelection(code_targets=("lint", "typecheck"))
-
-        def run_group(
-            _repo: Path, request: exec_mod.BuildTargetRequest, _max_out: int
-        ) -> exec_mod.CommandResult:
-            """Exhaust the grouped run while every single target passes."""
-            exhausted = len(request.targets) > 1
-            return _command(
-                kind=request.kind,
-                exit_code=1 if exhausted else 0,
-                cmd=" ".join(request.targets),
-                disk_exhausted=exhausted,
-            )
-
-        stage = _stage(run_commands=run_group)
-        commands = quality_mod.execute_quality_targets(stage, selection)
-
-        assert len(commands) == 1, (
-            f"expected the unexplained group result to be kept but got {commands!r}"
-        )
-        assert commands[0].exit_code == 1, (
-            f"expected the group failure to remain but got {commands!r}"
-        )
-        assert commands[0].disk_exhausted is False, (
-            f"expected the group failure to block as ordinary but got {commands!r}"
-        )
-
-    def test_single_target_group_is_not_rerun(self) -> None:
-        """A one-target group has nothing to attribute."""
-        selection = state_mod.TargetSelection(code_targets=("lint",))
-        run_group = mock.Mock(
-            return_value=_command(kind="code", exit_code=1, disk_exhausted=True)
-        )
-        stage = _stage(run_commands=run_group)
-        commands = quality_mod.execute_quality_targets(stage, selection)
-
-        run_group.assert_called_once()
-        assert commands == (run_group.return_value,), (
-            f"expected the grouped result unchanged but got {commands!r}"
-        )
-
 
 class TestPrepareRunStopChecks:
     """Tests for immutable preparation outcomes."""
@@ -946,8 +836,7 @@ class QualityRun:
 
 def _run_stop_checks_with_quality(
     targets: set[str] | HookError,
-    run_results: list[exec_mod.CommandResult]
-    | cabc.Callable[..., exec_mod.CommandResult],
+    run_results: list[exec_mod.CommandResult],
     *,
     changed_files: list[str] | None = None,
 ) -> QualityRun:
@@ -1238,20 +1127,6 @@ class TestRunStopChecksQualityIntegration:
         result.rebase.assert_not_called()
 
 
-def _exhausted_runner(
-    _repo: Path, request: exec_mod.BuildTargetRequest, _max_out: int
-) -> exec_mod.CommandResult:
-    """Return a disk-exhausted result for every invocation."""
-    return exec_mod.CommandResult(
-        kind=request.kind,
-        cmd=" ".join(request.targets),
-        exit_code=1,
-        stdout="",
-        stderr="No space left on device",
-        disk_exhausted=True,
-    )
-
-
 class TestRunStopChecksDiskExhaustion:
     """Disk exhaustion during quality checks allows the stop with a notice."""
 
@@ -1260,7 +1135,15 @@ class TestRunStopChecksDiskExhaustion:
     ) -> None:
         """A gate that failed only for lack of space does not block."""
         result = _run_stop_checks_with_quality(
-            {"check-fmt", "lint", "typecheck"}, _exhausted_runner
+            {"check-fmt", "lint", "typecheck"},
+            [
+                _command(
+                    kind="code",
+                    exit_code=1,
+                    cmd="make --no-print-directory check-fmt lint typecheck",
+                    disk_exhausted=True,
+                )
+            ],
         )
 
         captured = capsys.readouterr()
@@ -1275,11 +1158,6 @@ class TestRunStopChecksDiskExhaustion:
         assert str(REPO) in captured.err, (
             f"expected the repository in the notice but got {captured.err!r}"
         )
-        kinds = [call.args[1].kind for call in result.run_targets.call_args_list]
-        assert kinds == ["code"] * 4, (
-            "expected the grouped run plus one attribution run per target but "
-            f"got {kinds!r}"
-        )
         result.uncommitted.assert_not_called()
         result.unpushed.assert_not_called()
         result.rebase.assert_not_called()
@@ -1290,7 +1168,14 @@ class TestRunStopChecksDiskExhaustion:
         """An indeterminate Markdown group is terminal like a code group."""
         result = _run_stop_checks_with_quality(
             {"markdownlint", "nixie"},
-            _exhausted_runner,
+            [
+                _command(
+                    kind="markdown",
+                    exit_code=1,
+                    cmd="make --no-print-directory markdownlint nixie",
+                    disk_exhausted=True,
+                )
+            ],
             changed_files=["docs/users-guide.md"],
         )
 
@@ -1306,24 +1191,6 @@ class TestRunStopChecksDiskExhaustion:
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """One real failure among exhausted groups keeps the block contract."""
-
-        def runner(
-            _repo: Path, request: exec_mod.BuildTargetRequest, _max_out: int
-        ) -> exec_mod.CommandResult:
-            """Exhaust the code group and fail the Markdown group for real."""
-            if request.kind == "code":
-                return _command(
-                    kind="code",
-                    exit_code=1,
-                    cmd=" ".join(request.targets),
-                    disk_exhausted=True,
-                )
-            return _command(
-                kind="markdown",
-                exit_code=2,
-                cmd=" ".join(request.targets),
-            )
-
         result = _run_stop_checks_with_quality(
             {
                 "check-fmt",
@@ -1332,7 +1199,19 @@ class TestRunStopChecksDiskExhaustion:
                 "markdownlint",
                 "nixie",
             },
-            runner,
+            [
+                _command(
+                    kind="code",
+                    exit_code=1,
+                    cmd="make --no-print-directory check-fmt lint typecheck",
+                    disk_exhausted=True,
+                ),
+                _command(
+                    kind="markdown",
+                    exit_code=2,
+                    cmd="make --no-print-directory markdownlint nixie",
+                ),
+            ],
         )
 
         captured = capsys.readouterr()
@@ -1345,38 +1224,6 @@ class TestRunStopChecksDiskExhaustion:
             f"expected the genuine failure in the reason but got {payload['reason']!r}"
         )
         result.uncommitted.assert_not_called()
-
-    def test_a_genuine_failure_inside_an_exhausted_invocation_blocks(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """Per-target attribution keeps a real failure in an exhausted group."""
-
-        def runner(
-            _repo: Path, request: exec_mod.BuildTargetRequest, _max_out: int
-        ) -> exec_mod.CommandResult:
-            """Exhaust the grouped run, then attribute one target for real."""
-            exhausted = len(request.targets) > 1 or request.targets == ["check-fmt"]
-            return _command(
-                kind="code",
-                exit_code=1,
-                cmd=" ".join(request.targets),
-                disk_exhausted=exhausted,
-            )
-
-        result = _run_stop_checks_with_quality(
-            {"check-fmt", "lint", "typecheck"}, runner
-        )
-
-        captured = capsys.readouterr()
-        assert result.rc == 0, f"expected return 0 but got {result.rc!r}"
-        payload = json.loads(captured.out)
-        assert payload["decision"] == "block", (
-            f"expected the genuine failure to block but got {payload['decision']!r}"
-        )
-        assert "Command failed (exit 1): lint" in payload["reason"], (
-            f"expected the attributed failure in the reason but got "
-            f"{payload['reason']!r}"
-        )
 
 
 # ---------------------------------------------------------------------------

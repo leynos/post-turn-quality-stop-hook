@@ -225,6 +225,7 @@ class TestCheckFreeSpace:
         "OSError: [Errno 28] No space left on device",
         "error: ENOSPC",
         "failed with enospc while writing",
+        "OSError: [Errno 28] ENOSPC",
         "rustc: os error 28",
         "OS error 28",
         "ENOSPC",
@@ -232,7 +233,7 @@ class TestCheckFreeSpace:
         "thread 'main' panicked: ENOSPC (os error 28)",
     ],
 )
-def test_shows_disk_exhaustion_recognises_known_messages(text: str) -> None:
+def test_shows_disk_exhaustion_recognizes_known_messages(text: str) -> None:
     """Each documented disk-exhaustion spelling is recognized."""
     assert disk_mod.shows_disk_exhaustion(text), (
         f"expected {text!r} to report disk exhaustion"
@@ -249,12 +250,15 @@ def test_shows_disk_exhaustion_recognises_known_messages(text: str) -> None:
         "ENOSPCX",
         "os error 280",
         "F821 Undefined name `ENOSPC`",
+        "error: Undefined name ENOSPC",
+        "use of undeclared identifier ENOSPC",
+        "ENOSPC is not defined",
         "The ENOSPC constant is never used",
         "test_enospc_matches_errors failed",
     ],
 )
 def test_shows_disk_exhaustion_ignores_other_failures(text: str) -> None:
-    """Ordinary failures and bare identifier mentions never short-circuit."""
+    """Ordinary failures and identifier mentions never short-circuit."""
     assert not disk_mod.shows_disk_exhaustion(text), (
         f"expected {text!r} not to report disk exhaustion"
     )
@@ -263,6 +267,20 @@ def test_shows_disk_exhaustion_ignores_other_failures(text: str) -> None:
 def test_a_bare_enospc_line_is_a_failure_report() -> None:
     """A line that is only the errno name reports a write failure."""
     assert disk_mod.shows_disk_exhaustion("lint failed\nENOSPC\n")
+
+
+def test_a_long_line_is_scanned_linearly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A single long line is inspected once, not rescanned per context word."""
+    line = '{"error":null},' * 2000
+    counter = mock.Mock(wraps=disk_mod._ENOSPC_CONTEXT)
+    monkeypatch.setattr(disk_mod, "_ENOSPC_CONTEXT", counter)
+
+    assert not disk_mod.shows_disk_exhaustion(line)
+    assert counter.search.call_count <= 1, (
+        f"expected at most one context scan but got {counter.search.call_count}"
+    )
 
 
 # ---------------------------------------------------------------------------
