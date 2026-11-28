@@ -259,10 +259,11 @@ colon, equals sign, `errno`, or an opening bracket, wrapped in brackets,
 followed by a colon, or following a write or failure verb. A diagnostic that
 merely names the identifier — for example a lint error reading
 `Undefined name ENOSPC`, a type error reading `has no attribute "ENOSPC"`, or
-an indented traceback source excerpt — still blocks. A line that asserts or
-compares against one of these phrases, such as
-`assert message == "No space left on device"`, describes an expected value and
-also still blocks.
+an indented traceback source excerpt — still blocks. A line with assertion or
+comparison syntax, such as `assert message == "No space left on device"` or
+`Expected: No space left on device`, describes an expected value and also still
+blocks. A path that merely contains a word such as `expected` does not suppress
+a real report.
 
 Classification reads the untruncated output both before and after ANSI escapes
 are stripped: the raw text keeps evidence that stripping would remove, and the

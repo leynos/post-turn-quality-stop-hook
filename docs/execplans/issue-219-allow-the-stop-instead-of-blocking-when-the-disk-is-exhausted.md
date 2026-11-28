@@ -239,14 +239,17 @@ correctness is not verified here.
   bare identifier, a quoted expectation, or a traceback source excerpt can all
   contain the phrase without reporting a write failure, and treating any of
   them as exhaustion would mask a real failure. The matcher judges the output
-  line by line. A line carrying an assertion or comparison (`assert`,
-  `expected`, `==`) is an expectation and is skipped. `ENOSPC` counts as an
-  unindented line of its own or in a report shape (after a colon, equals sign,
-  `errno`, or opening bracket; wrapped or followed by a colon; or after a
-  write/failure verb), and an immediate `is not defined`/`undeclared` phrase
-  withdraws it; an indented traceback excerpt does not count. The other two
-  spellings count on any non-expectation line. A fixed number of searches per
-  line keeps the cost linear.
+  line by line. A line with assertion or comparison syntax (`assert`,
+  `assertion failed`, `Expected:`, `==`, `!=`) is an expectation and is
+  skipped; a path merely containing `expected` or `actual` is not. `ENOSPC`
+  counts as an unindented line of its own or in a report shape (after a colon,
+  equals sign, `errno`, or opening bracket; wrapped or followed by a colon; or
+  after a write/failure verb) beside an error, write, or disk word. The context
+  requirement excludes `raise RuntimeError(ENOSPC)`, an immediate
+  `is not defined`/`undeclared` phrase withdraws a shape, and an indented
+  standalone `ENOSPC` does not count. The other two spellings count on any
+  non-expectation line. A fixed number of searches per line keeps the cost
+  linear.
 - **Keep each group as one failure unit (reversal).** A third review round
   showed that re-running an exhausted group per target can itself lose a
   genuine diagnostic: the re-run may hit the full disk before rediscovering it.

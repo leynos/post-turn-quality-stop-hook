@@ -43,11 +43,21 @@ _STANDALONE_ENOSPC = re.compile(r"^enospc$", re.IGNORECASE)
 
 #: A line that asserts or compares against the phrase is describing an
 #: expected value, not reporting a write failure: ``assert message == "No
-#: space left on device"``. The word boundaries keep ``unexpected`` from
-#: suppressing a genuine report.
+#: space left on device"``. The pattern requires assertion or label syntax, so
+#: a path such as ``/repo/expected/output`` does not suppress a real report.
 _EXPECTATION = re.compile(
-    r"\b(?:assert|assert_eq|assert_ne|expected|expects?|want|wanted|actual)\b"
+    r"(?:^|\s)assert(?:ion)?(?:\s|\()"
+    r"|\b(?:expected|actual|wanted?)\s*[:=]"
     r"|==|!=",
+    re.IGNORECASE,
+)
+
+#: Words that mark a line as an error report rather than source code. A
+#: traceback source excerpt such as ``raise RuntimeError(ENOSPC)`` has a
+#: report shape but none of these.
+_ENOSPC_CONTEXT = re.compile(
+    r"\b(?:errno|error|errors|write|writes|writing|written|failed|failure"
+    r"|disk|space)\b",
     re.IGNORECASE,
 )
 
@@ -191,8 +201,11 @@ def resolve_temp_dirs(
     env = os.environ if environ is None else environ
     named = (
         Path(value)
-        for value in (env.get(name, "").strip() for name in _TEMP_DIR_VARIABLES)
-        if value
+        for value in (env.get(name, "") for name in _TEMP_DIR_VARIABLES)
+        # Blank values fall through; any other value is kept byte for byte,
+        # because a trailing space is a legal directory character and the
+        # build children receive the original value unchanged.
+        if value.strip()
     )
     dirs = tuple(dict.fromkeys(named))
     if environ is not None:
@@ -259,16 +272,28 @@ def shows_disk_exhaustion(text: str) -> bool:
     that asserts or compares against the phrase is an expectation, not
     evidence, and keeps its ordinary failure authority.
     """
-    for line in text.splitlines():
-        if _STANDALONE_ENOSPC.match(line):
-            return True
-        if _EXPECTATION.search(line):
-            continue
-        if _DISK_EXHAUSTION.search(line):
-            return True
-        if _ENOSPC_REPORT.search(line) and not _ENOSPC_MENTION.search(line):
-            return True
-    return False
+    return any(_line_reports_exhaustion(line) for line in text.splitlines())
+
+
+def _line_reports_exhaustion(line: str) -> bool:
+    """Return whether one output line reports disk exhaustion.
+
+    Expectations are rejected first: a line that states what a failure should
+    look like is evidence about the test, not about the disk. ``ENOSPC`` then
+    needs both a report shape and an error, write, or disk word, which keeps
+    source code such as ``raise RuntimeError(ENOSPC)`` out.
+    """
+    if _STANDALONE_ENOSPC.match(line):
+        return True
+    if _EXPECTATION.search(line):
+        return False
+    if _DISK_EXHAUSTION.search(line):
+        return True
+    if not _ENOSPC_REPORT.search(line):
+        return False
+    if not _ENOSPC_CONTEXT.search(line):
+        return False
+    return not _ENOSPC_MENTION.search(line)
 
 
 def format_bytes(size: int) -> str:

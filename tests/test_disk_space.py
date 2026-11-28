@@ -36,6 +36,12 @@ class TestResolveTempDirs:
             Path("/configured/scratch"),
         )
 
+    def test_significant_spaces_in_a_directory_are_preserved(self) -> None:
+        """A trailing space is legal in a path and must not be stripped."""
+        environ = {"TMPDIR": "/mnt/build-tmp "}
+
+        assert disk_mod.resolve_temp_dirs(environ) == (Path("/mnt/build-tmp "),)
+
     def test_equal_directories_are_reported_once(self) -> None:
         """A launch that points both variables at one directory probes once."""
         environ = {
@@ -228,6 +234,8 @@ class TestCheckFreeSpace:
         "OSError: [Errno 28] ENOSPC",
         "write error (ENOSPC)",
         "write failed: ENOSPC: /workspace/unused/cache",
+        "write /repo/expected/output: No space left on device",
+        "write /repo/actual/output: No space left on device",
         "rustc: os error 28",
         "OS error 28",
         "ENOSPC",

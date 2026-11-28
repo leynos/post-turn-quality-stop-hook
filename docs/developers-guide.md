@@ -167,13 +167,16 @@ can hide the evidence. The result is recorded in
 missing executable are never marked. `ENOSPC` is accepted as an unindented line
 of its own or where it is the reported error value (after a colon, equals sign,
 `errno`, or opening bracket; wrapped or followed by a colon; or after a
-write/failure verb), and a phrase such as `ENOSPC is not defined` withdraws it.
-A line carrying an assertion or comparison (`assert`, `expected`, `==`) is an
-expectation and is skipped, as is an indented traceback source excerpt. An
-unrelated diagnostic that merely names the identifier therefore keeps its
-ordinary failure authority. Matching is line by line with a fixed number of
-searches per line, so neither a long line nor a run of blank lines can make the
-scan quadratic.
+write/failure verb) beside an error, write, or disk word, and a phrase such as
+`ENOSPC is not defined` withdraws it. The context requirement keeps a traceback
+source excerpt such as `raise RuntimeError(ENOSPC)` out, because it carries no
+such word. A line with assertion or comparison syntax (`assert`,
+`assertion failed`, `Expected:`, `==`, `!=`) is an expectation and is skipped;
+a path that merely contains `expected` or `actual` is not. An indented
+standalone `ENOSPC` does not count either. An unrelated diagnostic that merely
+names the identifier therefore keeps its ordinary failure authority. Matching
+is line by line with a fixed number of searches per line, so neither a long
+line nor a run of blank lines can make the scan quadratic.
 
 A grouped invocation is one result and one failure unit. Its single exit status
 cannot attribute a mixed output to individual targets, and splitting every
