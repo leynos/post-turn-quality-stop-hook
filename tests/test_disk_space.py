@@ -373,6 +373,7 @@ class TestCheckFreeSpace:
         "error: ENOSPC",
         "ERROR ENOSPC",
         "error code ENOSPC",
+        "npm ERR! code ENOSPC",
         "failed with enospc while writing",
         "OSError: [Errno 28] ENOSPC",
         "write error (ENOSPC)",

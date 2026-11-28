@@ -62,6 +62,11 @@ _ENOSPC_CONTEXT = re.compile(
     re.IGNORECASE,
 )
 
+#: Package managers report the errno as a code: ``npm ERR! code ENOSPC``.
+#: This shape is self-sufficient, because ``npm ERR!`` carries no word from
+#: the context list.
+_ENOSPC_CODE = re.compile(r"\bcode\s+enospc\b", re.IGNORECASE)
+
 #: A report shape can still be an identifier diagnostic, as in ``error:
 #: ENOSPC is not defined``. The phrase immediately after the token says so.
 _ENOSPC_MENTION = re.compile(
@@ -401,6 +406,8 @@ def _line_reports_exhaustion(line: str) -> bool:
     if _EXPECTATION.search(line) or _WATCH_LIMIT.search(line):
         return False
     if _DISK_EXHAUSTION.search(line):
+        return True
+    if _ENOSPC_CODE.search(line) and _ENOSPC_MENTION.search(line) is None:
         return True
     return (
         _ENOSPC_REPORT.search(line) is not None

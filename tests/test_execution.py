@@ -335,6 +335,14 @@ class TestDiskExhaustionClassification:
             f"expected the traceback not to be classified but got {result!r}"
         )
 
+    def test_an_npm_error_code_report_is_exhaustion(self) -> None:
+        """The npm "code ENOSPC" form is recognized."""
+        result = self._run(1, stderr="npm ERR! code ENOSPC\n")
+
+        assert result.disk_exhausted is True, (
+            f"expected the npm report to classify but got {result!r}"
+        )
+
     def test_an_error_code_enospc_report_is_exhaustion(self) -> None:
         """The "error code ENOSPC" report form is recognized."""
         result = self._run(1, stderr="error code ENOSPC\n")

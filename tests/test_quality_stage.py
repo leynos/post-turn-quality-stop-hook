@@ -1425,6 +1425,19 @@ class TestClassifierThroughPipeline:
             f"expected the skip notice on stderr but got {captured.err!r}"
         )
 
+    def test_captured_npm_error_code_output_allows_the_stop(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The npm "code ENOSPC" form reaches the indeterminate decision."""
+        rc = self._run(stderr="npm ERR! code ENOSPC\n")
+
+        captured = capsys.readouterr()
+        assert rc == 0, f"expected return 0 but got {rc!r}"
+        assert captured.out == "", "expected no blocking payload on stdout"
+        assert "quality gates skipped" in captured.err, (
+            f"expected the skip notice on stderr but got {captured.err!r}"
+        )
+
     def test_captured_watch_limit_output_still_blocks(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:

@@ -224,6 +224,9 @@ correctness is not verified here.
       finite set of known messages (so `/repo/watch-limit/cache` classifies),
       and a failed selection skips inaccessible candidates to find a later
       full one. Regression tests added for both.
+- [x] 2026-11-28 Eighth assessment: the npm `code ENOSPC` form is recognized
+      as a self-sufficient report shape, with classifier, execution, and
+      pipeline regression tests.
 - [ ] Re-run gates; re-request the assessment; then readiness, formal review,
       merge.
 
