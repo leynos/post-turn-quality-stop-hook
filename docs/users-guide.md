@@ -253,17 +253,13 @@ notice naming the affected target groups and the repository, and allows the
 stop. Standard output stays empty.
 
 The recognized reports are `No space left on device`, `os error 28`, and
-`ENOSPC`, matched case-insensitively. `ENOSPC` is accepted as an unindented
-line of its own, or where it is the reported error value: introduced by a
-colon, equals sign, `errno`, or an opening bracket, wrapped in brackets,
-followed by a colon, or following a write or failure verb. A diagnostic that
-merely names the identifier — for example a lint error reading
-`Undefined name ENOSPC`, a type error reading `has no attribute "ENOSPC"`, or
-an indented traceback source excerpt — still blocks. A line with assertion or
-comparison syntax, such as `assert message == "No space left on device"` or
-`Expected: No space left on device`, describes an expected value and also still
-blocks. A path that merely contains a word such as `expected` does not suppress
-a real report.
+`ENOSPC`, matched case-insensitively anywhere in the captured output. This is a
+textual test, as the issue specifies. Output cannot show whether the phrase is
+a live report or a quoted expectation, so a diagnostic that merely mentions one
+of these strings — a test assertion, a lint message, a traceback excerpt — is
+also treated as exhaustion. The next turn re-runs the gates after space is
+freed, so the cost of such a match is one deferred report, not a lost failure.
+Any other output still blocks.
 
 Classification reads the untruncated output both before and after ANSI escapes
 are stripped: the raw text keeps evidence that stripping would remove, and the

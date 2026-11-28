@@ -186,7 +186,10 @@ correctness is not verified here.
       (relative temp paths, per-invocation attribution, bare `ENOSPC`); two
       were repaired and the attribution finding was resolved by restoring the
       plan's documented group-as-unit rule.
-- [ ] Re-run gates and the review loop; then readiness, formal review, merge.
+- [x] 2026-11-28 Review rounds 3-7: the attribution reversal and the matcher
+      precision work; the matcher was finally simplified back to the issue's
+      textual rule after each heuristic was defeated by a new diagnostic.
+- [ ] Re-run gates; then readiness, formal review, merge.
 
 ## Surprises & discoveries
 
@@ -214,6 +217,11 @@ correctness is not verified here.
   failure. Per-target attribution needs one invocation per target, which would
   duplicate prerequisites for every repository; the plan's group-as-unit rule
   is kept and documented instead.
+- Text classification has no natural stopping point. Seven review rounds each
+  produced a plausible ordinary diagnostic containing the phrase, and the
+  heuristics that handled one shape created a suppression bug for another. The
+  issue's textual rule is the only stable contract; the limitation is now
+  explicit in both guides.
 
 ## Decision log
 
@@ -235,21 +243,18 @@ correctness is not verified here.
   stripping would remove; the stripped text rejoins a phrase split by an escape
   sequence. Only afterwards is the capture truncated. The flag is `False` for a
   zero exit, so a successful command that mentions ENOSPC cannot allow a stop.
-- **Require evidence that names a failure, not text that mentions one.** A
-  bare identifier, a quoted expectation, or a traceback source excerpt can all
-  contain the phrase without reporting a write failure, and treating any of
-  them as exhaustion would mask a real failure. The matcher judges the output
-  line by line. A line with assertion or comparison syntax (`assert`,
-  `assertion failed`, `Expected:`, `==`, `!=`) is an expectation and is
-  skipped; a path merely containing `expected` or `actual` is not. `ENOSPC`
-  counts as an unindented line of its own or in a report shape (after a colon,
-  equals sign, `errno`, or opening bracket; wrapped or followed by a colon; or
-  after a write/failure verb) beside an error, write, or disk word. The context
-  requirement excludes `raise RuntimeError(ENOSPC)`, an immediate
-  `is not defined`/`undeclared` phrase withdraws a shape, and an indented
-  standalone `ENOSPC` does not count. The other two spellings count on any
-  non-expectation line. A fixed number of searches per line keeps the cost
-  linear.
+- **Keep the issue's textual evidence rule (final simplification).** Review
+  rounds 2-7 each defeated a word-guessing heuristic with a new ordinary
+  diagnostic: an identifier mention (`Undefined name ENOSPC`), an assertion
+  (`assert message == "No space left on device"`), a traceback source excerpt
+  (`raise RuntimeError(ENOSPC)`), an expectation word inside a path, and an
+  inotify watch-limit `ENOSPC`. Each fix left another input misclassified,
+  because output text cannot prove whether a phrase is a live report or a
+  quotation. The matcher therefore returns to the issue's literal set —
+  `No space left on device`, word-bounded `ENOSPC`, and `os error 28`, matched
+  case-insensitively — and the limitation is documented. A quoted phrase costs
+  one deferred report: the next turn re-runs every gate after space is freed.
+  Any failure without one of the three strings still blocks.
 - **Keep each group as one failure unit (reversal).** A third review round
   showed that re-running an exhausted group per target can itself lose a
   genuine diagnostic: the re-run may hit the full disk before rediscovering it.

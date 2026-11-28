@@ -30,55 +30,19 @@ DEFAULT_MIN_FREE_MB = 100
 _BYTES_PER_KIB = 1024
 _BYTES_PER_MIB = _BYTES_PER_KIB * _BYTES_PER_KIB
 
-#: Unambiguous failure text, matched line by line.
+#: Text that tools emit when a write fails for lack of space. GNU libc and
+#: Rust use the "no space left" and "os error 28" spellings; ``ENOSPC`` is the
+#: errno name that compilers and package managers print directly.
+#:
+#: This is deliberately a textual test, exactly as the issue specifies. Output
+#: cannot say whether the phrase is a live report or a quoted expectation, and
+#: every attempt to infer that from wording (identifier mentions, assertions,
+#: tracebacks, inotify limits) left another ordinary diagnostic misclassified.
+#: The next turn re-runs the gates after space is freed, so a quoted phrase
+#: costs one deferred report rather than a lost failure. The word boundary
+#: keeps a longer identifier such as ``NOENOSPC`` from matching.
 _DISK_EXHAUSTION = re.compile(
-    r"no space left on device|\bos error 28\b",
-    re.IGNORECASE,
-)
-
-#: A line that is only the errno name reports a write failure. Requiring
-#: column zero keeps a Python traceback's indented source excerpt, which can
-#: also be a bare ``ENOSPC``, out of the classification.
-_STANDALONE_ENOSPC = re.compile(r"^enospc$", re.IGNORECASE)
-
-#: A line that asserts or compares against the phrase is describing an
-#: expected value, not reporting a write failure: ``assert message == "No
-#: space left on device"``. The pattern requires assertion or label syntax, so
-#: a path such as ``/repo/expected/output`` does not suppress a real report.
-_EXPECTATION = re.compile(
-    r"(?:^|\s)assert(?:ion)?(?:\s|\()"
-    r"|\b(?:expected|actual|wanted?)\s*[:=]"
-    r"|==|!=",
-    re.IGNORECASE,
-)
-
-#: Words that mark a line as an error report rather than source code. A
-#: traceback source excerpt such as ``raise RuntimeError(ENOSPC)`` has a
-#: report shape but none of these.
-_ENOSPC_CONTEXT = re.compile(
-    r"\b(?:errno|error|errors|write|writes|writing|written|failed|failure"
-    r"|disk|space)\b",
-    re.IGNORECASE,
-)
-
-#: Shapes in which ``ENOSPC`` is the reported error value rather than an
-#: identifier that a diagnostic happens to name: introduced by a colon,
-#: equals sign, ``errno``, or an opening bracket; wrapped in brackets or
-#: followed by a colon; or following a write/failure verb. An identifier
-#: diagnostic such as ``Undefined name ENOSPC`` or ``has no attribute
-#: "ENOSPC"`` matches none of these shapes.
-_ENOSPC_REPORT = re.compile(
-    r"(?::|=|\(|\berrno\b[^\n]{0,8}?)\s*enospc\b"
-    r"|\benospc\b\s*(?:\)|\]|:)"
-    r"|\b(?:write|writes|writing|written|failed|failure)\b[^\n]{0,16}?\benospc\b",
-    re.IGNORECASE,
-)
-
-#: A report shape can still be an identifier diagnostic, as in ``error:
-#: ENOSPC is not defined``. The phrase immediately after the token says so.
-_ENOSPC_MENTION = re.compile(
-    r"\benospc\b\s*(?:is\s+)?(?:not\s+(?:defined|declared|used)"
-    r"|undefined|undeclared)\b",
+    r"no space left on device|\benospc\b|\bos error 28\b",
     re.IGNORECASE,
 )
 
@@ -267,33 +231,11 @@ def check_free_space(paths: cabc.Iterable[Path], *, minimum_bytes: int) -> Space
 def shows_disk_exhaustion(text: str) -> bool:
     """Return whether captured output reports a full disk.
 
-    The output is judged line by line, with at most four searches per line,
-    so a long or blank-heavy stream cannot make the scan quadratic. A line
-    that asserts or compares against the phrase is an expectation, not
-    evidence, and keeps its ordinary failure authority.
+    The check is textual and case-insensitive, as the issue specifies. See
+    the pattern's comment for why output cannot be asked to prove that the
+    phrase is a live report rather than a quotation.
     """
-    return any(_line_reports_exhaustion(line) for line in text.splitlines())
-
-
-def _line_reports_exhaustion(line: str) -> bool:
-    """Return whether one output line reports disk exhaustion.
-
-    Expectations are rejected first: a line that states what a failure should
-    look like is evidence about the test, not about the disk. ``ENOSPC`` then
-    needs both a report shape and an error, write, or disk word, which keeps
-    source code such as ``raise RuntimeError(ENOSPC)`` out.
-    """
-    if _STANDALONE_ENOSPC.match(line):
-        return True
-    if _EXPECTATION.search(line):
-        return False
-    if _DISK_EXHAUSTION.search(line):
-        return True
-    if not _ENOSPC_REPORT.search(line):
-        return False
-    if not _ENOSPC_CONTEXT.search(line):
-        return False
-    return not _ENOSPC_MENTION.search(line)
+    return _DISK_EXHAUSTION.search(text) is not None
 
 
 def format_bytes(size: int) -> str:

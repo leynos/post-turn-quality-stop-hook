@@ -164,19 +164,17 @@ matches the exhaustion pattern. It matches both the raw and ANSI-stripped text,
 and only afterwards truncates for capture, so neither stripping nor truncation
 can hide the evidence. The result is recorded in
 `CommandResult.disk_exhausted`. A zero exit, the empty-target sentinel, and a
-missing executable are never marked. `ENOSPC` is accepted as an unindented line
-of its own or where it is the reported error value (after a colon, equals sign,
-`errno`, or opening bracket; wrapped or followed by a colon; or after a
-write/failure verb) beside an error, write, or disk word, and a phrase such as
-`ENOSPC is not defined` withdraws it. The context requirement keeps a traceback
-source excerpt such as `raise RuntimeError(ENOSPC)` out, because it carries no
-such word. A line with assertion or comparison syntax (`assert`,
-`assertion failed`, `Expected:`, `==`, `!=`) is an expectation and is skipped;
-a path that merely contains `expected` or `actual` is not. An indented
-standalone `ENOSPC` does not count either. An unrelated diagnostic that merely
-names the identifier therefore keeps its ordinary failure authority. Matching
-is line by line with a fixed number of searches per line, so neither a long
-line nor a run of blank lines can make the scan quadratic.
+missing executable are never marked. The pattern is the issue's textual set —
+`No space left on device`, word-bounded `ENOSPC`, and `os error 28`, matched
+case-insensitively — applied to the untruncated raw and stripped streams.
+
+The textual rule is deliberate. Review rounds proposed excluding identifier
+mentions, assertions, traceback excerpts, and inotify watch-limit reports; each
+rule left another ordinary diagnostic misclassified, because output text cannot
+prove whether a phrase is a live report or a quotation. The hook therefore
+accepts the issue's specified evidence and relies on the next turn's re-run
+after space is freed. Any failure whose output does not contain one of the
+three strings still blocks.
 
 A grouped invocation is one result and one failure unit. Its single exit status
 cannot attribute a mixed output to individual targets, and splitting every
