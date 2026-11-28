@@ -297,6 +297,19 @@ class TestDiskExhaustionClassification:
             f"expected the assertion not to be classified but got {result!r}"
         )
 
+    def test_an_exhaustion_report_with_an_inotify_path_is_classified(self) -> None:
+        """A path containing the word inotify does not suppress evidence."""
+        result = self._run(
+            1,
+            stderr=(
+                "OSError: [Errno 28] No space left on device: '/repo/inotify/cache'\n"
+            ),
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the report to classify but got {result!r}"
+        )
+
     def test_an_inotify_watch_limit_is_not_disk_exhaustion(self) -> None:
         """ENOSPC from the inotify watch limit is a different resource."""
         result = self._run(

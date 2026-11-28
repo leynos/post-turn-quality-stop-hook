@@ -329,6 +329,7 @@ class TestCheckFreeSpace:
         "write failed: ENOSPC: /workspace/unused/cache",
         "write /repo/expected/output: No space left on device",
         '{"error": "No space left on device"}',
+        "OSError: [Errno 28] No space left on device: '/repo/inotify/cache'",
         "rustc: os error 28",
         "OS error 28",
         "ENOSPC",

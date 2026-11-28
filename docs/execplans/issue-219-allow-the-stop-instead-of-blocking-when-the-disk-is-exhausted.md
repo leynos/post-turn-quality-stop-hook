@@ -209,6 +209,11 @@ correctness is not verified here.
       a report shape, and a zero threshold skips temporary resolution. The
       within-invocation ambiguity is recorded as an acknowledged exception to
       the no-masking requirement.
+- [x] 2026-11-28 Fifth assessment: the `inotify` exclusion was narrowed to
+      watch-limit diagnostics so a genuine report whose path contains the word
+      still classifies. The within-invocation exception was accepted by the
+      assessment as a practical trade-off; the guides no longer imply that a
+      later turn is guaranteed.
 - [ ] Re-run gates; re-request the assessment; then readiness, formal review,
       merge.
 

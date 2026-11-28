@@ -184,9 +184,10 @@ source excerpt, and a watch limit from suppressing a real failure.
 One case is an acknowledged exception to the no-masking rule: a single target
 invocation includes its prerequisites' output, and text cannot prove which line
 caused the non-zero exit. Such an invocation is treated as exhausted, with a
-notice, and the next turn re-runs it. Attributing within an invocation would
-require driver-specific prerequisite tracing, which is out of scope. The
-alternative, refusing textual evidence, reintroduces the full-disk loop.
+notice. A later turn may re-run it, but that is not guaranteed, so the masked
+failure may go unreported. Attributing within an invocation would require
+driver-specific prerequisite tracing, which is out of scope. The alternative,
+refusing textual evidence, reintroduces the full-disk loop.
 
 `quality.execute_quality_targets` runs each selected target as its own
 invocation. A grouped invocation reports one exit status, so a marker printed

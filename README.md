@@ -86,8 +86,10 @@ platform default applies when it sets neither.
 
 A gate that fails while its captured output reports `No space left on device`,
 `ENOSPC`, or `os error 28` is treated as indeterminate rather than failed, so
-the hook writes a notice and allows the stop. Any other failure still produces
-the usual blocking response.
+the hook writes a notice and allows the stop. Any failure whose output contains
+none of those reports still produces the usual blocking response. A marker
+printed by a prerequisite can still make its target's invocation indeterminate;
+the users' guide records that acknowledged exception.
 
 ______________________________________________________________________
 

@@ -86,9 +86,12 @@ _SOURCE_EXCERPT = re.compile(r"^\s*>")
 
 #: Linux returns ENOSPC when the inotify watch limit is reached, even with
 #: disk space free. That is a different resource and must not allow a stop
-#: with advice to free disk space.
+#: with advice to free disk space. The limit must be named: a path such as
+#: ``/repo/inotify/cache`` in a genuine exhaustion report is not an exclusion.
 _WATCH_LIMIT = re.compile(
-    r"\b(?:inotify|file watchers?|watch(?:er)? limit|max_user_watches)\b",
+    r"\b(?:inotify|file watchers?|watches|max_user_watches)\b[^\n]{0,40}?\blimit\b"
+    r"|\blimit\b[^\n]{0,40}?\b(?:inotify|file watchers?|watches)\b"
+    r"|\bmax_user_watches\b",
     re.IGNORECASE,
 )
 

@@ -285,8 +285,9 @@ and does not count.
 One case is an acknowledged exception to "never mask real failures": when a
 single target invocation fails and its output contains a marker — including
 output from a prerequisite — the hook cannot tell from text which line caused
-the exit status. It allows the stop with a notice, and the next turn re-runs
-that target. Attributing within one invocation would need driver-specific
+the exit status. It allows the stop with a notice. A later turn may re-run that
+target, but a later turn is not guaranteed, so the masked failure may go
+unreported. Attributing within one invocation would need driver-specific
 prerequisite tracing; the alternative, refusing textual evidence, reintroduces
 the full-disk loop this change exists to remove. Any output without qualifying
 evidence still blocks.

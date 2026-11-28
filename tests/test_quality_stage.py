@@ -1258,6 +1258,50 @@ class TestRunStopChecksDiskExhaustion:
         )
         result.uncommitted.assert_not_called()
 
+    def test_an_exhaustion_report_with_an_inotify_path_allows_the_stop(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The classifier's inotify-path result flows through to the allow."""
+        result = _run_stop_checks_with_quality(
+            {"lint"},
+            [
+                _command(
+                    kind="code",
+                    exit_code=1,
+                    cmd="lint",
+                    disk_exhausted=True,
+                )
+            ],
+            changed_files=["src/app.py"],
+        )
+
+        captured = capsys.readouterr()
+        assert result.rc == 0, f"expected return 0 but got {result.rc!r}"
+        assert captured.out == "", "expected no blocking payload on stdout"
+        assert "quality gates skipped" in captured.err, (
+            f"expected the skip notice on stderr but got {captured.err!r}"
+        )
+
+    def test_a_watch_limit_failure_still_blocks(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """An inotify watch-limit failure has no exhaustion evidence."""
+        result = _run_stop_checks_with_quality(
+            {"lint"},
+            [_command(kind="code", exit_code=1, cmd="lint")],
+            changed_files=["src/app.py"],
+        )
+
+        captured = capsys.readouterr()
+        assert result.rc == 0, f"expected return 0 but got {result.rc!r}"
+        payload = json.loads(captured.out)
+        assert payload["decision"] == "block", (
+            f"expected a blocking decision but got {payload['decision']!r}"
+        )
+        assert "Command failed (exit 1): lint" in payload["reason"], (
+            f"expected the lint failure in the reason but got {payload['reason']!r}"
+        )
+
     def test_a_marker_beside_an_ordinary_failure_in_one_invocation_is_indeterminate(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
