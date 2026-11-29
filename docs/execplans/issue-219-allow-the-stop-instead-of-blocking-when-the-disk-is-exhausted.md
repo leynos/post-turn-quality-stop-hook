@@ -335,6 +335,12 @@ correctness is not verified here.
       Disk classification now judges each clause, removing only the recovered
       condition, so a write failure before or after it counts. Matcher,
       execution, and pipeline regressions cover the earlier-disk case.
+- [x] 2026-11-29 Twenty-fifth assessment: `incomplete` because splitting every
+      clause disconnected `error writing ...; code: ENOSPC`. Clauses outside a
+      recovered condition are now joined into segments before judging, so a
+      write error and its reported code stay connected, while an identifier
+      mention remains excluded. Matcher, execution, and pipeline regressions
+      cover both cases.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -468,9 +474,10 @@ correctness is not verified here.
   A write word in one clause and an `ENOSPC` identifier mention in another must
   not combine into a write failure. Conversely, a genuine disk failure before
   unrelated recovery wording must not be discarded with the whole line.
-  Classification splits the line on sentence or semicolon breaks and removes
-  only the text of a recovered condition; the remaining clauses are judged
-  individually.
+  Classification splits the line on sentence or semicolon breaks, removes only
+  the text of a recovered condition, and joins the remaining clauses before
+  judging them. That keeps a write error and its reported code connected while
+  still excluding an identifier mention.
 - **Measure the build's effective fallback, not the first full candidate.**
   `tempfile` skips a candidate whose write probe fails, so returning that
   candidate measured a volume the build would not use and could miss a low

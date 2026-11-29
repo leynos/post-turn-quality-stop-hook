@@ -424,8 +424,8 @@ class TestRunBuildTargetsGuards:
         )
 
 
-class TestInotifyClassification:
-    """Inotify paths and failures must not be confused with disk exhaustion."""
+class _ClassificationBase:
+    """Shared runner for captured-stream classification cases."""
 
     driver = driver_mod.BuildDriver("make", "make", "Makefile")
 
@@ -442,86 +442,9 @@ class TestInotifyClassification:
             mock_run.return_value = _completed(returncode, stdout=stdout, stderr=stderr)
             return exec_mod.run_build_targets(REPO, request, 12000)
 
-    def test_an_exhaustion_report_with_an_inotify_path_is_classified(self) -> None:
-        """A path containing the word inotify does not suppress evidence."""
-        result = self._run(
-            1,
-            stderr=(
-                "OSError: [Errno 28] No space left on device: '/repo/inotify/cache'\n"
-            ),
-        )
 
-        assert result.disk_exhausted is True, (
-            f"expected the report to classify but got {result!r}"
-        )
-
-    def test_an_inotify_watch_limit_is_not_disk_exhaustion(self) -> None:
-        """ENOSPC from the inotify watch limit is a different resource."""
-        result = self._run(
-            1,
-            stderr="Error: ENOSPC: System limit for number of file watchers reached\n",
-        )
-
-        assert result.disk_exhausted is False, (
-            f"expected the watch limit not to be classified but got {result!r}"
-        )
-
-    def test_an_inotify_path_does_not_suppress_a_genuine_report(self) -> None:
-        """A path component naming inotify_add_watch is not a watch limit."""
-        result = self._run(
-            1,
-            stderr=(
-                "npm ERR! code ENOSPC\nnpm ERR! path /repo/inotify_add_watch/cache\n"
-            ),
-        )
-
-        assert result.disk_exhausted is True, (
-            f"expected the genuine report to classify but got {result!r}"
-        )
-
-    def test_a_bare_errno_line_after_a_watch_error_is_not_exhaustion(self) -> None:
-        """Error context alone does not make the watch operation's errno a disk."""
-        result = self._run(
-            1,
-            stderr=(
-                "inotify_add_watch failed\n"
-                "OSError: [Errno 28] No space left on device\n"
-            ),
-        )
-
-        assert result.disk_exhausted is False, (
-            f"expected the watch errno not to classify but got {result!r}"
-        )
-
-    def test_an_explicit_enospc_write_beside_a_watch_warning_is_exhaustion(
-        self,
-    ) -> None:
-        """A write report with the errno survives a watch-limit warning."""
-        result = self._run(
-            1,
-            stderr=(
-                "warning: watch limit reached\nerror writing /repo/cache: ENOSPC\n"
-            ),
-        )
-
-        assert result.disk_exhausted is True, (
-            f"expected the write report to classify but got {result!r}"
-        )
-
-    def test_a_pytest_source_context_line_is_not_exhaustion(self) -> None:
-        """Unmarked pytest source context is code, not a failure report."""
-        result = self._run(
-            1,
-            stdout=(
-                '    message = "No space left on device"\n'
-                ">       assert message\n"
-                "E       AssertionError\n"
-            ),
-        )
-
-        assert result.disk_exhausted is False, (
-            f"expected the source context not to classify but got {result!r}"
-        )
+class TestRecoveryClassification(_ClassificationBase):
+    """Recovery wording must not hide disk or watch evidence around it."""
 
     def test_a_recovered_watch_warning_does_not_hide_a_disk_error(self) -> None:
         """A warning about the watch limit does not suppress a write failure."""
@@ -602,6 +525,28 @@ class TestInotifyClassification:
             f"expected the disk report to classify but got {result!r}"
         )
 
+    def test_a_write_error_and_its_code_in_separate_clauses_classify(self) -> None:
+        """A reported code stays connected to the write error before it."""
+        result = self._run(
+            1,
+            stderr="compiler: error writing /repo/output; code: ENOSPC\n",
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the reported code to classify but got {result!r}"
+        )
+
+    def test_a_write_error_and_an_identifier_mention_do_not_classify(self) -> None:
+        """A write clause cannot borrow the name of an undefined identifier."""
+        result = self._run(
+            1,
+            stderr="compiler: write failed; ENOSPC is not defined\n",
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the identifier mention not to classify but got {result!r}"
+        )
+
     def test_a_disk_failure_before_a_recovery_clause_still_classifies(self) -> None:
         """A later recovery concerns its own condition, not the write failure."""
         result = self._run(
@@ -657,6 +602,91 @@ class TestInotifyClassification:
 
         assert result.disk_exhausted is False, (
             f"expected the split clauses not to classify but got {result!r}"
+        )
+
+
+class TestInotifyClassification(_ClassificationBase):
+    """Inotify paths and failures must not be confused with disk exhaustion."""
+
+    def test_an_exhaustion_report_with_an_inotify_path_is_classified(self) -> None:
+        """A path containing the word inotify does not suppress evidence."""
+        result = self._run(
+            1,
+            stderr=(
+                "OSError: [Errno 28] No space left on device: '/repo/inotify/cache'\n"
+            ),
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the report to classify but got {result!r}"
+        )
+
+    def test_an_inotify_watch_limit_is_not_disk_exhaustion(self) -> None:
+        """ENOSPC from the inotify watch limit is a different resource."""
+        result = self._run(
+            1,
+            stderr="Error: ENOSPC: System limit for number of file watchers reached\n",
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the watch limit not to be classified but got {result!r}"
+        )
+
+    def test_an_inotify_path_does_not_suppress_a_genuine_report(self) -> None:
+        """A path component naming inotify_add_watch is not a watch limit."""
+        result = self._run(
+            1,
+            stderr=(
+                "npm ERR! code ENOSPC\nnpm ERR! path /repo/inotify_add_watch/cache\n"
+            ),
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the genuine report to classify but got {result!r}"
+        )
+
+    def test_a_bare_errno_line_after_a_watch_error_is_not_exhaustion(self) -> None:
+        """Error context alone does not make the watch operation's errno a disk."""
+        result = self._run(
+            1,
+            stderr=(
+                "inotify_add_watch failed\n"
+                "OSError: [Errno 28] No space left on device\n"
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the watch errno not to classify but got {result!r}"
+        )
+
+    def test_an_explicit_enospc_write_beside_a_watch_warning_is_exhaustion(
+        self,
+    ) -> None:
+        """A write report with the errno survives a watch-limit warning."""
+        result = self._run(
+            1,
+            stderr=(
+                "warning: watch limit reached\nerror writing /repo/cache: ENOSPC\n"
+            ),
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the write report to classify but got {result!r}"
+        )
+
+    def test_a_pytest_source_context_line_is_not_exhaustion(self) -> None:
+        """Unmarked pytest source context is code, not a failure report."""
+        result = self._run(
+            1,
+            stdout=(
+                '    message = "No space left on device"\n'
+                ">       assert message\n"
+                "E       AssertionError\n"
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the source context not to classify but got {result!r}"
         )
 
     def test_traceback_state_does_not_cross_streams(self) -> None:

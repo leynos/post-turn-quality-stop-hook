@@ -100,6 +100,11 @@ class TestClassifierThroughPipeline:
                 "worker recovered from an earlier startup error\n",
                 id="disk-failure-before-recovery",
             ),
+            pytest.param(
+                "",
+                "compiler: error writing /repo/output; code: ENOSPC\n",
+                id="write-error-code-in-later-clause",
+            ),
         ],
     )
     def test_captured_exhaustion_output_allows_the_stop(
@@ -150,6 +155,11 @@ class TestClassifierThroughPipeline:
                 "",
                 "lint: unknown rule code ENOSPC\n",
                 id="unknown-rule-code",
+            ),
+            pytest.param(
+                "",
+                "compiler: write failed; ENOSPC is not defined\n",
+                id="write-error-identifier-mention",
             ),
             pytest.param(
                 "",

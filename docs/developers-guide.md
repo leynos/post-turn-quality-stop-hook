@@ -202,12 +202,14 @@ scanned with the recovered condition itself excluded, so a watch failure before
 or after that condition is still seen. A clause stating that the process
 recovered from or after the phrase is handled evidence for that condition only;
 the rest of the line is still judged. A write failure before or after the
-recovery counts, a phrase inside the recovered condition does not, and each
-clause is judged on its own. Source excerpts are skipped: indented lines inside
-a Python traceback and pytest's source context, including the unmarked lines
-before a `>` marker; the unindented exception line is still judged. These rules
-keep a quoted phrase, a lint message naming the identifier, a source excerpt,
-and a watch limit from suppressing a real failure.
+recovery counts, and a phrase inside the recovered condition does not. The
+remaining clauses are joined before judging, so a write error and its reported
+code stay connected across a clause break; identifier mentions remain excluded.
+Source excerpts are skipped: indented lines inside a Python traceback and
+pytest's source context, including the unmarked lines before a `>` marker; the
+unindented exception line is still judged. These rules keep a quoted phrase, a
+lint message naming the identifier, a source excerpt, and a watch limit from
+suppressing a real failure.
 
 One case is an acknowledged exception to the no-masking rule: a single target
 invocation includes its prerequisites' output, and text cannot prove which line

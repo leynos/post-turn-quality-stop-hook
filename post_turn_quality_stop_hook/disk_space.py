@@ -566,11 +566,22 @@ def _is_excluded(line: str) -> bool:
     )
 
 
-def _evidence_clauses(line: str) -> typ.Iterator[str]:
-    """Yield each clause's text outside a recovered condition."""
+def _evidence_segments(line: str) -> typ.Iterator[str]:
+    """Yield the text outside recovered conditions, joined across clauses."""
+    current = ""
     for clause in _CLAUSE_BREAK.split(line):
         match = _RECOVERY.search(clause)
-        yield clause if match is None else clause[: match.start()]
+        if match is None:
+            current = f"{current} {clause}" if current else clause
+            continue
+        before = clause[: match.start()]
+        if before.strip():
+            current = f"{current} {before}" if current else before
+        if current.strip():
+            yield current
+        current = ""
+    if current.strip():
+        yield current
 
 
 def _is_scannable(line: str, *, include_recovery: bool) -> bool:
@@ -632,7 +643,7 @@ def _is_write_failure_report(clause: str) -> bool:
 
 
 def _clause_reports_exhaustion(clause: str, *, has_watch_limit: bool) -> bool:
-    """Return whether one clause reports disk exhaustion."""
+    """Return whether one segment reports disk exhaustion."""
     if not clause.strip() or _WATCH_LIMIT.search(clause):
         return False
     if _STANDALONE_ENOSPC.match(clause):
@@ -640,7 +651,7 @@ def _clause_reports_exhaustion(clause: str, *, has_watch_limit: bool) -> bool:
     if _DISK_EXHAUSTION.search(clause):
         return not has_watch_limit or _WRITE_CONTEXT.search(clause) is not None
     if has_watch_limit:
-        # An errno-only clause is attributed to the watch limit, but an
+        # An errno-only segment is attributed to the watch limit, but an
         # explicit write or create report is still a disk failure.
         return _is_write_failure_report(clause)
     if _ENOSPC_CODE.search(clause) and _ENOSPC_MENTION.search(clause) is None:
@@ -653,8 +664,8 @@ def _line_reports_exhaustion(line: str, *, has_watch_limit: bool) -> bool:
     if _SOURCE_EXCERPT.match(line) or _EXPECTATION.search(line):
         return False
     return any(
-        _clause_reports_exhaustion(clause, has_watch_limit=has_watch_limit)
-        for clause in _evidence_clauses(line)
+        _clause_reports_exhaustion(segment, has_watch_limit=has_watch_limit)
+        for segment in _evidence_segments(line)
     )
 
 

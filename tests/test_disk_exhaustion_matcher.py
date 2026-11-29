@@ -34,6 +34,7 @@ from post_turn_quality_stop_hook import disk_space as disk_mod
             "compiler: error writing /repo/output: No space left on device; "
             "worker recovered from an earlier startup error"
         ),
+        "compiler: error writing /repo/output; code: ENOSPC",
         (
             "warning: System limit for number of file watchers reached; using polling\n"
             "compiler: error writing /repo/target: No space left on device"
@@ -90,6 +91,7 @@ def test_shows_disk_exhaustion_recognizes_known_messages(text: str) -> None:
             "lint: error ENOSPC is not defined"
         ),
         'assert message == "System limit for number of file watchers reached"',
+        "compiler: write failed; ENOSPC is not defined",
         ("inotify_add_watch failed\nNo space left on device"),
         (
             "npm ERR! code ENOSPC\n"
