@@ -381,14 +381,21 @@ class TestPrepareRunStopChecks:
         )
         collect.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "cleanup",
+        [
+            pytest.param(PermissionError("unlink denied"), id="permission-error"),
+            pytest.param(FileNotFoundError("probe removed"), id="missing-probe"),
+        ],
+    )
     def test_a_cleanup_failure_measures_the_fallback(
         self,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
         tmp_path: Path,
+        cleanup: OSError,
     ) -> None:
         """Tempfile rejects TMPDIR after failed cleanup, so fallback is low."""
-        cleanup = PermissionError("unlink denied")
         fallback = tmp_path / "fallback"
         fallback.mkdir()
 

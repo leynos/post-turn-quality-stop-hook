@@ -352,11 +352,9 @@ def _close_and_remove(descriptor: int, name: str) -> OSError | None:
         cleanup_error = exc
     try:
         Path(name).unlink()
-    except FileNotFoundError:
-        # Another cleaner removed the probe file first. The write itself
-        # succeeded, so the directory is not unknown because of this.
-        pass
     except OSError as exc:
+        # ``tempfile`` rejects a candidate whenever its unlink raises, and a
+        # missing probe file is still an unlink failure for that decision.
         if cleanup_error is None:
             cleanup_error = exc
     return cleanup_error

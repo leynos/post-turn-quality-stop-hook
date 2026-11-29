@@ -180,16 +180,16 @@ class TestProbeCleanup:
         assert returned is error, f"expected the close error but got {returned!r}"
         assert not probe_path.exists(), "expected the probe file to be removed"
 
-    def test_a_missing_probe_file_is_not_a_cleanup_failure(
-        self, tmp_path: Path
-    ) -> None:
-        """A probe file removed by another cleaner is already cleaned up."""
+    def test_a_missing_probe_file_is_a_cleanup_failure(self, tmp_path: Path) -> None:
+        """Tempfile rejects a candidate whose probe file disappeared."""
         probe_path = tmp_path / "probe"
         descriptor = os.open(probe_path, os.O_CREAT | os.O_WRONLY)
 
         returned = disk_mod._close_and_remove(descriptor, str(probe_path) + ".gone")
 
-        assert returned is None, f"expected no cleanup error but got {returned!r}"
+        assert isinstance(returned, FileNotFoundError), (
+            f"expected the missing file to be a cleanup failure but got {returned!r}"
+        )
 
     def test_another_unlink_failure_is_reported(self, tmp_path: Path) -> None:
         """A removal the filesystem refuses is a cleanup failure."""

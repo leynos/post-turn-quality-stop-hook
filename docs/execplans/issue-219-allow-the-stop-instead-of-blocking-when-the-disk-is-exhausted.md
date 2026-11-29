@@ -375,6 +375,11 @@ correctness is not verified here.
       branch combines with an independent `ENOSPC` write report. The
       within-invocation finding is re-answered with the r31/r32 assessment
       evidence.
+- [x] 2026-11-29 Thirty-third assessment: `incomplete` because a missing probe
+      file was treated as a successful cleanup. `tempfile` rejects any unlink
+      failure, so a missing probe file is now a cleanup rejection; the named
+      TMPDIR and conventional-candidate paths both continue to the low
+      fallback, and tests cover both error types.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -526,8 +531,9 @@ correctness is not verified here.
   the first selectable one, plus that fallback, so both kinds of volume are
   measured; the full and cleanup-rejected candidates are returned alone when
   none is selectable. `tempfile` rejects a candidate whose close or unlink
-  raises, so a cleanup failure does not end the search; the candidate's volume
-  is still measured and the cleanup error is logged.
+  raises, including a probe file another cleaner removed, so a cleanup failure
+  does not end the search; the candidate's volume is still measured and the
+  cleanup error is logged.
 - **Report cleanup failures beside a confirmed full outcome.**
   `TempDirProbe.cleanup_error` keeps the probe-file cleanup failure visible
   without replacing the `ENOSPC` write error or downgrading `full` to

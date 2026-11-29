@@ -145,11 +145,12 @@ cleanup-rejected candidates alone when none is selectable. A candidate whose
 write succeeded but whose probe file could not be cleaned up is rejected by
 `tempfile`, so it does not end the search; its volume is still returned for
 measurement, its outcome stays `unusable`, and its cleanup error is logged. A
-probe file another cleaner already removed is not a failure. Probe outcomes
-carry the write error and `cleanup_error`; the pipeline logs them for the
-build's temporary directory, and fallback selection logs them for every
-candidate it probes. The default threshold lives in `config.py` as
-`DEFAULT_MIN_FREE_MB`, so `state.py` does not import disk policy.
+probe file another cleaner already removed is also a cleanup rejection, because
+`tempfile` rejects any unlink failure. Probe outcomes carry the write error and
+`cleanup_error`; the pipeline logs them for the build's temporary directory,
+and fallback selection logs them for every candidate it probes. The default
+threshold lives in `config.py` as `DEFAULT_MIN_FREE_MB`, so `state.py` does not
+import disk policy.
 
 `FreeSpacePolicy` groups the floor with the directories and the build's
 `TMPDIR` value, so "no probe" is a missing policy rather than a sentinel
