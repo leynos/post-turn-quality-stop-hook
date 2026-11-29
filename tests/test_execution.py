@@ -541,6 +541,21 @@ class TestRecoveryClassification(_ClassificationBase):
             f"expected the watch failure to block but got {result!r}"
         )
 
+    def test_a_watch_enospc_with_an_unrelated_write_verb_does_not_classify(
+        self,
+    ) -> None:
+        """A report in the watch clause cannot borrow a later write verb."""
+        result = self._run(
+            1,
+            stderr=(
+                "inotify_add_watch failed: ENOSPC; writing diagnostics to stderr\n"
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the watch report to block but got {result!r}"
+        )
+
     def test_a_write_failure_beside_a_watch_warning_on_one_line_classifies(
         self,
     ) -> None:

@@ -662,7 +662,9 @@ def _clause_reports_exhaustion(
             for clause in clauses
         )
     if has_watch_limit:
-        return _is_write_failure_report(segment)
+        # The report and its write failure must share a clause; a write verb
+        # elsewhere in the segment does not explain this errno.
+        return any(_is_write_failure_report(clause) for clause in clauses)
     return _segment_code_report(segment)
 
 

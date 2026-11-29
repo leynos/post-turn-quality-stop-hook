@@ -353,6 +353,11 @@ correctness is not verified here.
       the write failure. The same-line genuine-write case still allows the
       stop. Matcher, execution, and pipeline regressions cover the watch-only
       case.
+- [x] 2026-11-29 Twenty-eighth assessment: `incomplete` because the ENOSPC
+      branch still accepted a write verb elsewhere in the segment. Beside a
+      watch limit, an ENOSPC report now needs the write report in the same
+      clause. Regressions cover the watch-only ENOSPC case; the genuine
+      same-clause write case still allows the stop.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -480,11 +485,11 @@ correctness is not verified here.
   same exclusion now applies before watch evidence is collected, while the
   correlation across streams is kept. The exclusion suppresses errno-only
   evidence, not an explicit write failure that shares the line with a warning;
-  a disk phrase counts only when its own clause reports the write failure, so a
-  write verb in another clause cannot validate a watch failure. A recovery line
-  is the exception: each of its clauses is scanned up to its recovery phrase,
-  so a watch failure before or after the recovered condition counts, while a
-  watch phrase inside that condition stays handled.
+  a disk phrase or `ENOSPC` report counts only when its own clause reports the
+  write failure, so a write verb in another clause cannot validate a watch
+  failure. A recovery line is the exception: each of its clauses is scanned up
+  to its recovery phrase, so a watch failure before or after the recovered
+  condition counts, while a watch phrase inside that condition stays handled.
 - **Judge each clause on its own, excluding only the recovered condition.**
   A write word in one clause and an `ENOSPC` identifier mention in another must
   not combine into a write failure. Conversely, a genuine disk failure before

@@ -302,18 +302,20 @@ counts; only a watch phrase inside the recovered condition itself is handled. A
 watch-limit diagnostic attributes an errno-only line to the watch limit, even
 if an operating-system `No space left on device` line follows it. A phrase
 clause still counts when that same clause names a write or create operation; a
-write verb in an unrelated clause does not. A recovered watch warning therefore
-does not hide a genuine write failure, while a bare `OSError: [Errno 28] ...`
-line stays attributed to the watch. A line that says the process recovered from
-or after the phrase, such as a prerequisite that retried successfully,
-describes handled evidence for that condition only. The rest of the line is
-still judged, so a write failure before or after the recovery counts while a
-phrase inside the recovered condition does not. Clauses outside a recovered
-condition are judged together, so a write error and its reported code stay
-connected across a sentence or semicolon break. An identifier mention such as
-`ENOSPC is not defined` is still excluded. A path that merely contains words
-such as `inotify`, `watch`, or `limit` does not suppress a genuine report, and
-`inotify_add_watch` counts only as a failed operation.
+write verb in an unrelated clause does not. An `ENOSPC` report beside a watch
+limit needs the same-clause write report too. A recovered watch warning
+therefore does not hide a genuine write failure, while a bare
+`OSError: [Errno 28] ...` line stays attributed to the watch. A line that says
+the process recovered from or after the phrase, such as a prerequisite that
+retried successfully, describes handled evidence for that condition only. The
+rest of the line is still judged, so a write failure before or after the
+recovery counts while a phrase inside the recovered condition does not. Clauses
+outside a recovered condition are judged together, so a write error and its
+reported code stay connected across a sentence or semicolon break. An
+identifier mention such as `ENOSPC is not defined` is still excluded. A path
+that merely contains words such as `inotify`, `watch`, or `limit` does not
+suppress a genuine report, and `inotify_add_watch` counts only as a failed
+operation.
 
 One case is an acknowledged exception to "never mask real failures": when a
 single target invocation fails and its output contains a marker — including
