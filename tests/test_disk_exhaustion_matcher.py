@@ -31,6 +31,10 @@ from post_turn_quality_stop_hook import disk_space as disk_mod
         "OSError: [Errno 28] No space left on device: '/repo/watch-limit/cache'",
         "OSError: [Errno 28] No space left on device: '/repo/max_user_watches/cache'",
         (
+            "compiler: error writing /repo/output: No space left on device; "
+            "worker recovered from an earlier startup error"
+        ),
+        (
             "warning: System limit for number of file watchers reached; using polling\n"
             "compiler: error writing /repo/target: No space left on device"
         ),

@@ -559,38 +559,18 @@ def _is_pytest_frame(lines: list[str], index: int) -> bool:
     )
 
 
-def _is_handled_recovery(line: str) -> bool:
-    """Return whether a line reports a recovered condition, not a failure."""
-    match = _RECOVERY.search(line)
-    if match is None:
-        return False
-    break_match = _CLAUSE_BREAK.search(line, match.end())
-    if break_match is None:
-        return True
-    later_clauses = _CLAUSE_BREAK.split(line[break_match.end() :])
-    return not any(
-        _WRITE_CONTEXT.search(clause) is not None
-        and (
-            _DISK_EXHAUSTION.search(clause) is not None
-            or _ENOSPC_REPORT.search(clause) is not None
-        )
-        and _ENOSPC_MENTION.search(clause) is None
-        for clause in later_clauses
+def _is_excluded(line: str) -> bool:
+    """Return whether a line is a source excerpt or expectation."""
+    return (
+        _SOURCE_EXCERPT.match(line) is not None or _EXPECTATION.search(line) is not None
     )
 
 
-def _is_excluded(line: str) -> bool:
-    """Return whether a line is a source excerpt, expectation, or recovery."""
-    if _SOURCE_EXCERPT.match(line):
-        return True
-    if _EXPECTATION.search(line):
-        return True
-    return _is_handled_recovery(line)
-
-
-def _is_non_evidence(line: str) -> bool:
-    """Return whether a line is excluded or reports a watch limit."""
-    return _is_excluded(line) or _WATCH_LIMIT.search(line) is not None
+def _evidence_clauses(line: str) -> typ.Iterator[str]:
+    """Yield each clause's text outside a recovered condition."""
+    for clause in _CLAUSE_BREAK.split(line):
+        match = _RECOVERY.search(clause)
+        yield clause if match is None else clause[: match.start()]
 
 
 def _is_scannable(line: str, *, include_recovery: bool) -> bool:
@@ -636,28 +616,45 @@ def _reports_watch_limit(line: str) -> bool:
     return False
 
 
+def _has_enospc_report(clause: str) -> bool:
+    """Return whether a clause reports ENOSPC without an identifier mention."""
+    return (
+        _ENOSPC_REPORT.search(clause) is not None
+        and _ENOSPC_MENTION.search(clause) is None
+    )
+
+
+def _is_write_failure_report(clause: str) -> bool:
+    """Return whether a clause reports a write failure with ENOSPC."""
+    if _WRITE_CONTEXT.search(clause) is None:
+        return False
+    return _has_enospc_report(clause)
+
+
+def _clause_reports_exhaustion(clause: str, *, has_watch_limit: bool) -> bool:
+    """Return whether one clause reports disk exhaustion."""
+    if not clause.strip() or _WATCH_LIMIT.search(clause):
+        return False
+    if _STANDALONE_ENOSPC.match(clause):
+        return not has_watch_limit
+    if _DISK_EXHAUSTION.search(clause):
+        return not has_watch_limit or _WRITE_CONTEXT.search(clause) is not None
+    if has_watch_limit:
+        # An errno-only clause is attributed to the watch limit, but an
+        # explicit write or create report is still a disk failure.
+        return _is_write_failure_report(clause)
+    if _ENOSPC_CODE.search(clause) and _ENOSPC_MENTION.search(clause) is None:
+        return True
+    return _has_enospc_report(clause) and _ENOSPC_CONTEXT.search(clause) is not None
+
+
 def _line_reports_exhaustion(line: str, *, has_watch_limit: bool) -> bool:
     """Return whether one output line reports disk exhaustion."""
-    if _STANDALONE_ENOSPC.match(line):
-        return not has_watch_limit
-    if _is_non_evidence(line) or _is_handled_recovery(line):
+    if _SOURCE_EXCERPT.match(line) or _EXPECTATION.search(line):
         return False
-    if _DISK_EXHAUSTION.search(line):
-        return not has_watch_limit or _WRITE_CONTEXT.search(line) is not None
-    if has_watch_limit:
-        # An errno-only line is attributed to the watch limit, but an explicit
-        # write or create report on the same line is still a disk failure.
-        return (
-            _WRITE_CONTEXT.search(line) is not None
-            and _ENOSPC_REPORT.search(line) is not None
-            and _ENOSPC_MENTION.search(line) is None
-        )
-    if _ENOSPC_CODE.search(line) and _ENOSPC_MENTION.search(line) is None:
-        return True
-    return (
-        _ENOSPC_REPORT.search(line) is not None
-        and _ENOSPC_CONTEXT.search(line) is not None
-        and _ENOSPC_MENTION.search(line) is None
+    return any(
+        _clause_reports_exhaustion(clause, has_watch_limit=has_watch_limit)
+        for clause in _evidence_clauses(line)
     )
 
 

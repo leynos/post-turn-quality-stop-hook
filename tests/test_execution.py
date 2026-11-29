@@ -602,6 +602,20 @@ class TestInotifyClassification:
             f"expected the disk report to classify but got {result!r}"
         )
 
+    def test_a_disk_failure_before_a_recovery_clause_still_classifies(self) -> None:
+        """A later recovery concerns its own condition, not the write failure."""
+        result = self._run(
+            1,
+            stderr=(
+                "compiler: error writing /repo/output: No space left on device; "
+                "worker recovered from an earlier startup error\n"
+            ),
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the write failure to classify but got {result!r}"
+        )
+
     def test_a_watch_failure_before_a_recovery_clause_still_blocks(self) -> None:
         """An earlier watch failure suppresses a bare errno on another stream."""
         result = self._run(

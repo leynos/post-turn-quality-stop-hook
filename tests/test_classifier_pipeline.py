@@ -94,6 +94,12 @@ class TestClassifierThroughPipeline:
                 "OSError: [Errno 28] No space left on \x1b[31mdevice\x1b[0m\n",
                 id="coloured-exhaustion",
             ),
+            pytest.param(
+                "",
+                "compiler: error writing /repo/output: No space left on device; "
+                "worker recovered from an earlier startup error\n",
+                id="disk-failure-before-recovery",
+            ),
         ],
     )
     def test_captured_exhaustion_output_allows_the_stop(

@@ -330,6 +330,11 @@ correctness is not verified here.
       the line into clauses and scans each clause's text before its recovery
       phrase, so watch failures on either side count while a watch phrase
       inside the recovered condition stays handled.
+- [x] 2026-11-29 Twenty-fourth assessment: `incomplete` because a disk failure
+      before unrelated recovery wording was excluded with the whole line.
+      Disk classification now judges each clause, removing only the recovered
+      condition, so a write failure before or after it counts. Matcher,
+      execution, and pipeline regressions cover the earlier-disk case.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -459,10 +464,13 @@ correctness is not verified here.
   its clauses is scanned up to its recovery phrase, so a watch failure before
   or after the recovered condition counts, while a watch phrase inside that
   condition stays handled.
-- **Judge each later recovery clause on its own.** A write word in one clause
-  and an `ENOSPC` identifier mention in another must not combine into a write
-  failure. The remainder after the recovery phrase is split on sentence or
-  semicolon breaks, and a single clause must carry both signals.
+- **Judge each clause on its own, excluding only the recovered condition.**
+  A write word in one clause and an `ENOSPC` identifier mention in another must
+  not combine into a write failure. Conversely, a genuine disk failure before
+  unrelated recovery wording must not be discarded with the whole line.
+  Classification splits the line on sentence or semicolon breaks and removes
+  only the text of a recovered condition; the remaining clauses are judged
+  individually.
 - **Measure the build's effective fallback, not the first full candidate.**
   `tempfile` skips a candidate whose write probe fails, so returning that
   candidate measured a volume the build would not use and could miss a low
