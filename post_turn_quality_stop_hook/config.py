@@ -5,6 +5,8 @@ from __future__ import annotations
 import dataclasses
 import math
 import os
+import select
+import sys
 import tomllib
 import typing as typ
 from pathlib import Path
@@ -13,6 +15,14 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 CONFIG_FILENAME = ".post-turn-quality.toml"
+# Reading a configuration file in bounded waits keeps the hook responsive to
+# signals. A blocking read defers a Python signal handler whose C handler ran
+# just before the read was entered: the handler then waits for the read to
+# return, which never happens for a FIFO with no data. Polling returns to the
+# interpreter between waits, so a pending handler always runs.
+_CONFIG_POLL_SECONDS = 0.2
+_CONFIG_READ_CHUNK = 64 * 1024
+_HAS_SELECT_ON_FILES = sys.platform != "win32"
 XDG_CONFIG_SUBPATH = Path("post-turn-quality-stop-hook") / "config.toml"
 DEFAULT_PROTECTED_BRANCHES = ("trunk", "main", "release", "master")
 #: Longest accepted fetch timeout in seconds. ``subprocess`` waits with
@@ -118,7 +128,8 @@ def _read_config_file(path: Path) -> dict[str, object]:
     try:
         # Codec-name re-casing is equivalent and encoding=None only differs
         # under a non-UTF-8 locale, so this read is a mutation boundary.
-        data = tomllib.loads(path.read_text(encoding="utf-8"))  # pragma: no mutate
+        text = _read_config_text(path)  # pragma: no mutate
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         message = f"Invalid configuration file {path}: {exc}"
         raise ConfigError(message) from exc
@@ -130,6 +141,32 @@ def _read_config_file(path: Path) -> dict[str, object]:
     _validate_keys(data, path)
     # typ.cast's first argument is inert at runtime (equivalent mutants).
     return typ.cast("dict[str, object]", data)  # pragma: no mutate
+
+
+def _read_config_text(path: Path) -> str:
+    """Read a configuration file without hiding a pending signal handler.
+
+    The file is opened non-blocking and read in bounded waits, so a signal
+    whose C handler ran just before the read is entered still reaches its
+    Python handler. Windows has no ``select`` on file descriptors, so it
+    keeps the ordinary blocking read there.
+    """
+    if not _HAS_SELECT_ON_FILES:
+        return path.read_text(encoding="utf-8")
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    try:
+        chunks: list[bytes] = []
+        while True:
+            ready, _, _ = select.select([descriptor], [], [], _CONFIG_POLL_SECONDS)
+            if not ready:
+                continue
+            chunk = os.read(descriptor, _CONFIG_READ_CHUNK)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks).decode("utf-8")
+    finally:
+        os.close(descriptor)
 
 
 def _validate_keys(data: dict[str, object], path: Path) -> None:

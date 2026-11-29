@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import select
+import sys
+import threading
 import typing as typ
 
 if typ.TYPE_CHECKING:
@@ -9,6 +13,7 @@ if typ.TYPE_CHECKING:
 
 import pytest
 
+from post_turn_quality_stop_hook import config as config_mod
 from post_turn_quality_stop_hook.config import (
     MAX_FETCH_TIMEOUT_SECONDS,
     Config,
@@ -277,3 +282,56 @@ def test_zero_retention_with_logging_disabled_is_accepted(tmp_path: Path) -> Non
 
     assert config.log_retention_days == 0
     assert config.log_enabled is False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="FIFOs are unavailable")
+def test_a_stalled_config_read_polls_instead_of_blocking(tmp_path: Path) -> None:
+    """A stalled FIFO read returns to the interpreter so handlers can run.
+
+    A blocking read would defer a Python signal handler whose C handler ran
+    just before the read was entered. The reader therefore polls with a
+    bounded wait, which the wrapper below counts.
+    """
+    fifo = tmp_path / "config.toml"
+    os.mkfifo(fifo)
+    calls: list[float] = []
+    original = select.select
+
+    def counting(
+        rlist: typ.Iterable[object],
+        wlist: typ.Iterable[object],
+        xlist: typ.Iterable[object],
+        timeout: float,
+    ) -> object:
+        """Record the bounded wait, then perform the real select."""
+        calls.append(timeout)
+        return original(  # type: ignore[arg-type]
+            typ.cast("typ.Iterable[int]", rlist),
+            typ.cast("typ.Iterable[int]", wlist),
+            typ.cast("typ.Iterable[int]", xlist),
+            timeout,
+        )
+
+    def write_later() -> None:
+        """Provide the configuration after the reader has waited."""
+        with fifo.open("w", encoding="utf-8") as handle:
+            handle.write("log_retention_days = 3\n")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(config_mod.select, "select", counting)
+        writer = threading.Thread(target=write_later)
+        writer.start()
+        text = config_mod._read_config_text(fifo)
+        writer.join(timeout=5)
+
+    assert text == "log_retention_days = 3\n"
+    assert calls, "the reader must poll rather than block in one read"
+    assert all(0 < timeout <= 1 for timeout in calls), calls
+
+
+def test_a_regular_config_file_reads_normally(tmp_path: Path) -> None:
+    """The polling reader still returns an ordinary file's contents."""
+    path = tmp_path / "config.toml"
+    path.write_text("log_enabled = false\n", encoding="utf-8")
+
+    assert config_mod._read_config_text(path) == "log_enabled = false\n"
