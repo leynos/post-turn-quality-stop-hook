@@ -82,6 +82,43 @@ class TestRunStopChecksQualityIntegration:
         result.unpushed.assert_not_called()
         result.rebase.assert_not_called()
 
+    def test_a_watch_limit_enumeration_error_blocks(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """An unclassified watch-limit enumeration error keeps blocking."""
+        error = HookError(
+            "get_netsuke_targets",
+            "Error: ENOSPC: System limit for number of file watchers reached",
+            disk_exhausted=False,
+        )
+        result = _run_stop_checks_with_quality(error, [])
+
+        assert result.rc == 0, f"expected return 0 but got {result.rc!r}"
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["decision"] == "block", (
+            f"expected a blocking decision but got {payload['decision']!r}"
+        )
+        result.uncommitted.assert_not_called()
+
+    def test_a_disk_enumeration_error_allows_the_stop(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A disk-classified enumeration error allows the stop with a notice."""
+        error = HookError(
+            "get_netsuke_targets",
+            "write failed: No space left on device",
+            disk_exhausted=True,
+        )
+        result = _run_stop_checks_with_quality(error, [])
+
+        captured = capsys.readouterr()
+        assert result.rc == 0, f"expected return 0 but got {result.rc!r}"
+        assert captured.out == "", "expected no blocking payload on stdout"
+        assert "quality gates skipped" in captured.err, (
+            f"expected the skip notice on stderr but got {captured.err!r}"
+        )
+        result.uncommitted.assert_not_called()
+
     def test_failed_target_reports_only_the_run_targets(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:

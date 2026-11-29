@@ -223,6 +223,39 @@ class TestGetNetsukeTargets:
         )
         mock_run.assert_called_once_with(["netsuke", "generate"], REPO)
 
+    def test_a_coloured_watch_limit_is_not_disk_exhaustion(self) -> None:
+        """An escape inside the watch phrase does not hide the watch limit."""
+        with mock.patch.object(driver_mod, "run") as mock_run:
+            mock_run.return_value = _completed(
+                1,
+                stderr=(
+                    "Error: ENOSPC: System limit for number of file "
+                    "\x1b[31mwatchers\x1b[0m reached"
+                ),
+            )
+            targets = driver_mod.get_netsuke_targets(REPO)
+        assert isinstance(targets, HookError), (
+            f"expected an enumeration error but got {targets!r}"
+        )
+        assert targets.disk_exhausted is False, (
+            f"expected the watch limit not to classify but got {targets!r}"
+        )
+
+    def test_a_coloured_disk_phrase_is_disk_exhaustion(self) -> None:
+        """An escape inside the disk phrase is stripped before matching."""
+        with mock.patch.object(driver_mod, "run") as mock_run:
+            mock_run.return_value = _completed(
+                1,
+                stderr=("write failed: No space left on \x1b[31mdevice\x1b[0m"),
+            )
+            targets = driver_mod.get_netsuke_targets(REPO)
+        assert isinstance(targets, HookError), (
+            f"expected an enumeration error but got {targets!r}"
+        )
+        assert targets.disk_exhausted is True, (
+            f"expected the disk phrase to classify but got {targets!r}"
+        )
+
     def test_returns_error_when_executable_missing(self) -> None:
         """FileNotFoundError -> error message, no targets."""
         with mock.patch.object(

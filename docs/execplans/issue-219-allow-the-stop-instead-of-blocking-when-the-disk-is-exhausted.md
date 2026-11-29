@@ -397,6 +397,12 @@ correctness is not verified here.
       `FakeFilesystem` in tests; `prepare_run_stop_checks` accepts an injected
       port. This completes the dependency-injection item from the Unit
       Architecture check.
+- [x] 2026-11-29 Thirty-seventh assessment: two findings, both repaired. The
+      Netsuke adapter now classifies raw and ANSI-stripped stdout and stderr
+      with shared watch-limit correlation, matching the target runner, and
+      `HookError` from enumeration carries that flag. The migration note now
+      separates disabling the pre-check from disk-exhaustion classification.
+      Driver and pipeline regressions cover both cases.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -551,6 +557,13 @@ correctness is not verified here.
   raises, including a probe file another cleaner removed, so a cleanup failure
   does not end the search; the candidate's volume is still measured and the
   cleanup error is logged.
+- **Share stream classification across every adapter that raises errors.**
+  The target runner already classified raw and ANSI-stripped streams with
+  cross-stream watch correlation. The Netsuke enumeration adapter built one
+  combined message, so an escape inside a watch phrase could hide the watch
+  limit or hide a disk phrase. `streams_report_exhaustion` now lives in
+  `exhaustion.py` and both adapters use it; `classified_error` accepts the
+  captured streams.
 - **Keep domain policy free of infrastructure and text parsing.**
   `disk_space.py` holds only pure values and the threshold; probes live in
   `disk_probe.py`; the classifier lives in `exhaustion.py`. `HookError` carries

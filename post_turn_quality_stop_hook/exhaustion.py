@@ -12,6 +12,21 @@ import typing as typ
 
 from post_turn_quality_stop_hook.errors import HookError
 
+# Matches ANSI CSI sequences, OSC strings (BEL or ST terminated), DCS/SOS/PM/
+# APC strings (ST terminated), and other short ESC sequences such as charset
+# designations. Bodies exclude ESC so a match stops at its first terminator
+# rather than swallowing visible text up to a later one; BEL terminates only
+# OSC, so it may appear inside other control strings.
+ANSI_ESCAPE = re.compile(
+    r"\x1B(?:"
+    r"\[[0-?]*[ -/]*(?:[@-~]|\Z)"  # CSI: colour, cursor, erase
+    r"|\][^\x07\x1B]*(?:\x07|\x1B\\|\Z)"  # OSC: title, hyperlink
+    r"|[PX^_][^\x1B]*(?:\x1B\\|\Z)"  # DCS, SOS, PM, APC
+    r"|[ -/]*[0-~]"  # other ESC sequences, e.g. ESC ( B
+    r")"
+)
+
+
 #: Unambiguous failure text, matched line by line.
 _DISK_EXHAUSTION = re.compile(
     r"no space left on device|\bos error 28\b",
@@ -357,6 +372,69 @@ def _line_reports_exhaustion(line: str, *, has_watch_limit: bool) -> bool:
     )
 
 
-def classified_error(operation: str, message: str) -> HookError:
-    """Build a hook error with its disk-exhaustion flag already set."""
-    return HookError(operation, message, disk_exhausted=shows_disk_exhaustion(message))
+def strip_ansi(text: str) -> str:
+    """Remove ANSI escape sequences from captured command output.
+
+    ``NO_COLOR`` only asks a tool to avoid colour; a recipe can still emit
+    escapes. Stripping at capture keeps the blocking reason readable and stops
+    escape bytes from consuming the output budget.
+
+    Parameters
+    ----------
+    text
+        Captured standard output or standard error.
+
+    Returns
+    -------
+    str
+        Text with CSI, OSC, DCS/SOS/PM/APC, and short ESC sequences removed.
+
+    """
+    return ANSI_ESCAPE.sub("", text)
+
+
+def classified_error(
+    operation: str,
+    message: str,
+    *,
+    stdout: str = "",
+    stderr: str = "",
+) -> HookError:
+    """Build a hook error with its disk-exhaustion flag already set.
+
+    Captured streams are classified with the same raw/stripped and
+    cross-stream rules as a build target. A message-only error, such as a
+    missing executable, is classified on its own text.
+    """
+    exhausted = (
+        streams_report_exhaustion(stdout, stderr)
+        if stdout or stderr
+        else shows_disk_exhaustion(message)
+    )
+    return HookError(operation, message, disk_exhausted=exhausted)
+
+
+def streams_report_exhaustion(stdout: str, stderr: str) -> bool:
+    """Return whether the captured streams report disk exhaustion.
+
+    Both the raw and the stripped text are matched, for opposite reasons. The
+    raw match catches evidence that stripping would remove, such as text
+    inside an OSC payload. The stripped match catches an escape sequence
+    written *inside* the phrase, which splits it so the raw text no longer
+    matches. Neither transformation is applied before matching, so the
+    capture limit cannot hide the evidence either.
+
+    Watch-limit evidence is gathered across both streams and both forms before
+    either is classified. A wrapper can split the errno from its reason across
+    streams or colour the reason, and the errno line must not be accepted
+    before that reason is seen.
+    """
+    normalized_stdout = strip_ansi(stdout)
+    normalized_stderr = strip_ansi(stderr)
+    has_watch_limit = shows_watch_limit(
+        stdout, stderr, normalized_stdout, normalized_stderr
+    )
+    return any(
+        shows_disk_exhaustion(text, has_watch_limit=has_watch_limit)
+        for text in (stdout, stderr, normalized_stdout, normalized_stderr)
+    )

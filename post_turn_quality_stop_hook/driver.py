@@ -234,7 +234,10 @@ def get_netsuke_targets(
     if p.returncode != 0:
         combined = f"{p.stderr.strip()}\n{p.stdout.strip()}".strip()
         return hook_error(
-            "get_netsuke_targets", combined or f"{executable} generate failed"
+            "get_netsuke_targets",
+            combined or f"{executable} generate failed",
+            stdout=p.stdout,
+            stderr=p.stderr,
         )
 
     return parse_netsuke_targets(p.stdout)
