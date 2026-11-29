@@ -325,6 +325,11 @@ correctness is not verified here.
       now scans the clauses after recovery wording, while disk evidence still
       skips the whole recovery line. Matcher, execution, and pipeline
       regressions cover the split-stream case.
+- [x] 2026-11-29 Twenty-third assessment: `incomplete` because a watch failure
+      before recovery wording was ignored. `_reports_watch_limit` now splits
+      the line into clauses and scans each clause's text before its recovery
+      phrase, so watch failures on either side count while a watch phrase
+      inside the recovered condition stays handled.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -450,9 +455,10 @@ correctness is not verified here.
   but the cross-stream watch-limit scan did not. A test quoting the watch-limit
   phrase could therefore mark a genuine disk report as watch-limit noise. The
   same exclusion now applies before watch evidence is collected, while the
-  correlation across streams is kept. A recovery line is the exception: its
-  later clauses are scanned for a watch failure, because excluding the whole
-  line could let a bare errno on another stream pass as disk exhaustion.
+  correlation across streams is kept. A recovery line is the exception: each of
+  its clauses is scanned up to its recovery phrase, so a watch failure before
+  or after the recovered condition counts, while a watch phrase inside that
+  condition stays handled.
 - **Judge each later recovery clause on its own.** A write word in one clause
   and an `ENOSPC` identifier mention in another must not combine into a write
   failure. The remainder after the recovery phrase is split on sentence or

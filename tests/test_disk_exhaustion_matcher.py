@@ -129,6 +129,27 @@ def test_a_watch_failure_after_a_recovery_clause_is_evidence() -> None:
     )
 
 
+def test_a_watch_failure_before_a_recovery_clause_is_evidence() -> None:
+    """An earlier watch-failure clause survives later recovery wording."""
+    text = "worker: inotify_add_watch failed; recovered from an earlier startup error"
+
+    assert disk_mod.shows_watch_limit(text) is True, (
+        f"expected the earlier watch failure to count in {text!r}"
+    )
+    assert disk_mod.shows_disk_exhaustion(text) is False, (
+        f"expected the recovery line not to report disk exhaustion in {text!r}"
+    )
+
+
+def test_a_recovered_watch_condition_is_not_evidence() -> None:
+    """A watch phrase inside the recovered condition stays handled."""
+    text = "worker: recovered from inotify_add_watch failed"
+
+    assert disk_mod.shows_watch_limit(text) is False, (
+        f"expected the recovered condition not to be evidence in {text!r}"
+    )
+
+
 def test_a_long_line_with_evidence_uses_a_bounded_scan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

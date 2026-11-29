@@ -197,16 +197,16 @@ recovered watch warning does not hide a genuine write failure; a bare
 `OSError: [Errno 28] ...` line does not. `max_user_watches` counts only with
 `reached`/`exceeded` context. Watch-limit evidence is collected from lines that
 survive the source and expectation exclusions, so a quoted phrase cannot
-suppress a disk report on another stream. A recovery line contributes only its
-later clauses, so a watch failure after a recovered condition is still seen. A
-line stating that the process recovered from or after the phrase is handled
-evidence and is skipped unless a separate later clause, after a sentence or
-semicolon break, reports its own write failure; each later clause is judged on
-its own. Source excerpts are skipped: indented lines inside a Python traceback
-and pytest's source context, including the unmarked lines before a `>` marker;
-the unindented exception line is still judged. These rules keep a quoted
-phrase, a lint message naming the identifier, a source excerpt, and a watch
-limit from suppressing a real failure.
+suppress a disk report on another stream. Each clause of a recovery line is
+scanned with the recovered condition itself excluded, so a watch failure before
+or after that condition is still seen. A line stating that the process
+recovered from or after the phrase is handled evidence and is skipped unless a
+separate later clause, after a sentence or semicolon break, reports its own
+write failure; each later clause is judged on its own. Source excerpts are
+skipped: indented lines inside a Python traceback and pytest's source context,
+including the unmarked lines before a `>` marker; the unindented exception line
+is still judged. These rules keep a quoted phrase, a lint message naming the
+identifier, a source excerpt, and a watch limit from suppressing a real failure.
 
 One case is an acknowledged exception to the no-masking rule: a single target
 invocation includes its prerequisites' output, and text cannot prove which line

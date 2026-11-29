@@ -156,6 +156,12 @@ class TestClassifierThroughPipeline:
                 "OSError: [Errno 28] No space left on device\n",
                 id="watch-failure-after-recovery",
             ),
+            pytest.param(
+                "worker: inotify_add_watch failed; "
+                "recovered from an earlier startup error\n",
+                "OSError: [Errno 28] No space left on device\n",
+                id="watch-failure-before-recovery",
+            ),
         ],
     )
     def test_captured_non_exhaustion_output_still_blocks(

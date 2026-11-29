@@ -627,17 +627,13 @@ def _evidence_lines(
 
 
 def _reports_watch_limit(line: str) -> bool:
-    """Return whether a line's own or later clause reports a watch limit."""
-    match = _RECOVERY.search(line)
-    if match is None:
-        return _WATCH_LIMIT.search(line) is not None
-    break_match = _CLAUSE_BREAK.search(line, match.end())
-    if break_match is None:
-        return False
-    return any(
-        _WATCH_LIMIT.search(clause)
-        for clause in _CLAUSE_BREAK.split(line[break_match.end() :])
-    )
+    """Return whether a clause outside a recovered condition reports a limit."""
+    for clause in _CLAUSE_BREAK.split(line):
+        match = _RECOVERY.search(clause)
+        candidate = clause if match is None else clause[: match.start()]
+        if _WATCH_LIMIT.search(candidate) is not None:
+            return True
+    return False
 
 
 def _line_reports_exhaustion(line: str, *, has_watch_limit: bool) -> bool:
