@@ -602,6 +602,18 @@ class TestInotifyClassification:
             f"expected the disk report to classify but got {result!r}"
         )
 
+    def test_a_watch_failure_after_a_recovery_clause_still_blocks(self) -> None:
+        """A later watch failure suppresses a bare errno on another stream."""
+        result = self._run(
+            1,
+            stdout=("worker: recovered from startup error; inotify_add_watch failed\n"),
+            stderr="OSError: [Errno 28] No space left on device\n",
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the watch failure to block but got {result!r}"
+        )
+
     def test_a_recovery_line_with_split_later_clauses_is_not_exhaustion(
         self,
     ) -> None:

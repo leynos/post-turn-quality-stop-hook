@@ -475,9 +475,9 @@ def shows_watch_limit(*texts: str) -> bool:
 
     """
     return any(
-        _WATCH_LIMIT.search(line)
+        _reports_watch_limit(line)
         for text in texts
-        for line in _evidence_lines(text.splitlines())
+        for line in _evidence_lines(text.splitlines(), include_recovery=True)
     )
 
 
@@ -593,8 +593,22 @@ def _is_non_evidence(line: str) -> bool:
     return _is_excluded(line) or _WATCH_LIMIT.search(line) is not None
 
 
-def _evidence_lines(lines: list[str]) -> typ.Iterator[str]:
-    """Yield lines that can report a failure, skipping source and quotations."""
+def _is_scannable(line: str, *, include_recovery: bool) -> bool:
+    """Return whether a line may contribute the requested evidence."""
+    if include_recovery:
+        return not (_SOURCE_EXCERPT.match(line) or _EXPECTATION.search(line))
+    return not _is_excluded(line)
+
+
+def _evidence_lines(
+    lines: list[str], *, include_recovery: bool = False
+) -> typ.Iterator[str]:
+    """Yield lines that can report a failure, skipping source and quotations.
+
+    ``include_recovery`` keeps a handled recovery line so its later clauses
+    can still report a watch failure, while disk evidence is always skipped
+    for such a line.
+    """
     source_context = _pytest_source_lines(lines)
     in_traceback = False
     for index, line in enumerate(lines):
@@ -607,9 +621,23 @@ def _evidence_lines(lines: list[str]) -> typ.Iterator[str]:
             if line[:1].isspace():
                 continue
             in_traceback = False
-        if _is_excluded(line):
+        if not _is_scannable(line, include_recovery=include_recovery):
             continue
         yield line
+
+
+def _reports_watch_limit(line: str) -> bool:
+    """Return whether a line's own or later clause reports a watch limit."""
+    match = _RECOVERY.search(line)
+    if match is None:
+        return _WATCH_LIMIT.search(line) is not None
+    break_match = _CLAUSE_BREAK.search(line, match.end())
+    if break_match is None:
+        return False
+    return any(
+        _WATCH_LIMIT.search(clause)
+        for clause in _CLAUSE_BREAK.split(line[break_match.end() :])
+    )
 
 
 def _line_reports_exhaustion(line: str, *, has_watch_limit: bool) -> bool:

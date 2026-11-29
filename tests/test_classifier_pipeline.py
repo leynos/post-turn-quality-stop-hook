@@ -151,6 +151,11 @@ class TestClassifierThroughPipeline:
                 "No space left on device; lint failed\n",
                 id="recovered-write-object-before-lint",
             ),
+            pytest.param(
+                "worker: recovered from startup error; inotify_add_watch failed\n",
+                "OSError: [Errno 28] No space left on device\n",
+                id="watch-failure-after-recovery",
+            ),
         ],
     )
     def test_captured_non_exhaustion_output_still_blocks(

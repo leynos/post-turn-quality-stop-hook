@@ -297,6 +297,7 @@ an npm `code ENOSPC` line before the watch-limit detail, a report split across
 standard output and standard error, and colour escapes inside the reason. A
 quoted watch-limit phrase in a source excerpt or expectation line is not watch
 evidence, so it cannot suppress a genuine disk report on another stream. A
+watch failure in a later clause after recovery wording still counts. A
 watch-limit diagnostic attributes an errno-only line to the watch limit, even
 if an operating-system `No space left on device` line follows it. A phrase line
 that names a write or create operation still counts, so a recovered watch

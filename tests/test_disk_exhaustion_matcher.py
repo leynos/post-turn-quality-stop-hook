@@ -117,6 +117,18 @@ def test_shows_disk_exhaustion_ignores_other_failures(text: str) -> None:
     )
 
 
+def test_a_watch_failure_after_a_recovery_clause_is_evidence() -> None:
+    """A later watch-failure clause is not hidden by recovery wording."""
+    text = "worker: recovered from startup error; inotify_add_watch failed"
+
+    assert disk_mod.shows_watch_limit(text) is True, (
+        f"expected the later watch failure to count in {text!r}"
+    )
+    assert disk_mod.shows_disk_exhaustion(text) is False, (
+        f"expected the recovery line not to report disk exhaustion in {text!r}"
+    )
+
+
 def test_a_long_line_with_evidence_uses_a_bounded_scan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

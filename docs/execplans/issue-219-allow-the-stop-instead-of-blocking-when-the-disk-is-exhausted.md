@@ -320,6 +320,11 @@ correctness is not verified here.
       preparation, and exhaustion-pipeline tests. The finding asking the
       notice to name `lint` was declined: the notice names the affected target
       group by design, and the test docstring now says so.
+- [x] 2026-11-29 Twenty-second assessment: `incomplete` because recovery
+      filtering hid a watch failure in a later clause. `_reports_watch_limit`
+      now scans the clauses after recovery wording, while disk evidence still
+      skips the whole recovery line. Matcher, execution, and pipeline
+      regressions cover the split-stream case.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -445,7 +450,9 @@ correctness is not verified here.
   but the cross-stream watch-limit scan did not. A test quoting the watch-limit
   phrase could therefore mark a genuine disk report as watch-limit noise. The
   same exclusion now applies before watch evidence is collected, while the
-  correlation across streams is kept.
+  correlation across streams is kept. A recovery line is the exception: its
+  later clauses are scanned for a watch failure, because excluding the whole
+  line could let a bare errno on another stream pass as disk exhaustion.
 - **Judge each later recovery clause on its own.** A write word in one clause
   and an `ENOSPC` identifier mention in another must not combine into a write
   failure. The remainder after the recovery phrase is split on sentence or
