@@ -268,8 +268,8 @@ class TestProbeCleanup:
         )
 
 
-class TestSelectConventionalTempDir:
-    """Tests for the explicit fallback selection."""
+class TestSelectConventionalTempDirs:
+    """Tests for the conventional volumes a build or gate can use."""
 
     def test_an_unusable_directory_is_skipped_for_a_usable_one(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -288,8 +288,8 @@ class TestSelectConventionalTempDir:
             ),
         )
 
-        assert disk_mod.select_conventional_temp_dir(environ={}) == usable, (
-            "expected the usable candidate to be selected"
+        assert disk_mod.select_conventional_temp_dirs(environ={}) == (usable,), (
+            "expected the usable candidate to be the only volume"
         )
 
     def test_a_full_candidate_is_skipped_for_a_writable_one(
@@ -314,10 +314,10 @@ class TestSelectConventionalTempDir:
             ),
         )
 
-        selected = disk_mod.select_conventional_temp_dir(environ={})
+        selected = disk_mod.select_conventional_temp_dirs(environ={})
 
-        assert selected == writable, (
-            f"expected the effective writable fallback but got {selected!r}"
+        assert selected == (full, writable), (
+            f"expected the full and writable volumes but got {selected!r}"
         )
         messages = [
             record.getMessage()
@@ -345,9 +345,9 @@ class TestSelectConventionalTempDir:
             lambda _path: disk_mod.TempDirProbe("unusable", None, cleanup),
         )
 
-        selected = disk_mod.select_conventional_temp_dir(environ={})
+        selected = disk_mod.select_conventional_temp_dirs(environ={})
 
-        assert selected == candidate, (
+        assert selected == (candidate,), (
             f"expected the writable candidate but got {selected!r}"
         )
         messages = [
@@ -377,9 +377,9 @@ class TestSelectConventionalTempDir:
             lambda _path: disk_mod.TempDirProbe("full", write_error, cleanup),
         )
 
-        selected = disk_mod.select_conventional_temp_dir(environ={})
+        selected = disk_mod.select_conventional_temp_dirs(environ={})
 
-        assert selected == candidate, (
+        assert selected == (candidate,), (
             f"expected the full candidate to be returned but got {selected!r}"
         )
         messages = [
@@ -404,7 +404,7 @@ class TestSelectConventionalTempDir:
             lambda _path: disk_mod.TempDirProbe("full"),
         )
 
-        assert disk_mod.select_conventional_temp_dir(environ={}) == full, (
+        assert disk_mod.select_conventional_temp_dirs(environ={}) == (full,), (
             "expected the full candidate to be selected"
         )
 
@@ -423,7 +423,7 @@ class TestSelectConventionalTempDir:
             lambda path: disk_mod.TempDirProbe("full" if path == full else "unusable"),
         )
 
-        assert disk_mod.select_conventional_temp_dir(environ={}) == full, (
+        assert disk_mod.select_conventional_temp_dirs(environ={}) == (full,), (
             "expected the later full candidate to be selected"
         )
 
@@ -437,8 +437,8 @@ class TestSelectConventionalTempDir:
         platform.mkdir()
         monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (platform,))
 
-        assert (
-            disk_mod.select_conventional_temp_dir(environ={"TEMP": str(temp)}) == temp
+        assert disk_mod.select_conventional_temp_dirs(environ={"TEMP": str(temp)}) == (
+            temp,
         ), "expected TEMP to be selected before platform directories"
 
     def test_tmp_is_used_when_temp_is_inaccessible(
@@ -460,12 +460,9 @@ class TestSelectConventionalTempDir:
             ),
         )
 
-        assert (
-            disk_mod.select_conventional_temp_dir(
-                environ={"TEMP": str(temp), "TMP": str(tmp)}
-            )
-            == tmp
-        ), "expected TMP to be selected after an inaccessible TEMP"
+        assert disk_mod.select_conventional_temp_dirs(
+            environ={"TEMP": str(temp), "TMP": str(tmp)}
+        ) == (tmp,), "expected TMP to be selected after an inaccessible TEMP"
 
     def test_a_tilde_temp_value_is_not_expanded(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -477,12 +474,9 @@ class TestSelectConventionalTempDir:
         platform.mkdir()
         monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (platform,))
 
-        assert (
-            disk_mod.select_conventional_temp_dir(
-                base=repo, environ={"TEMP": "~/scratch"}
-            )
-            == repo / "~/scratch"
-        ), "expected a literal tilde component"
+        assert disk_mod.select_conventional_temp_dirs(
+            base=repo, environ={"TEMP": "~/scratch"}
+        ) == (repo / "~/scratch",), "expected a literal tilde component"
 
     def test_a_relative_temp_value_is_anchored_to_the_build_directory(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -495,12 +489,11 @@ class TestSelectConventionalTempDir:
         platform.mkdir()
         monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (platform,))
 
-        assert (
-            disk_mod.select_conventional_temp_dir(
-                base=repo, environ={"TEMP": "scratch"}
-            )
-            == repo / "scratch"
-        ), "expected the relative TEMP to resolve against the build directory"
+        assert disk_mod.select_conventional_temp_dirs(
+            base=repo, environ={"TEMP": "scratch"}
+        ) == (repo / "scratch",), (
+            "expected the relative TEMP to resolve against the build directory"
+        )
 
     def test_probe_errors_are_reported_for_unusable_candidates(
         self,
@@ -526,9 +519,11 @@ class TestSelectConventionalTempDir:
             ),
         )
 
-        selected = disk_mod.select_conventional_temp_dir(environ={})
+        selected = disk_mod.select_conventional_temp_dirs(environ={})
 
-        assert selected == usable, f"expected the usable candidate but got {selected!r}"
+        assert selected == (usable,), (
+            f"expected the usable candidate but got {selected!r}"
+        )
         messages = [
             record.getMessage()
             for record in caplog.records
@@ -542,17 +537,17 @@ class TestSelectConventionalTempDir:
             f"expected the unusable candidate in every warning but got {messages!r}"
         )
 
-    def test_no_existing_candidate_returns_none(
+    def test_no_existing_candidate_returns_empty(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """No conventional directory at all yields no fallback."""
         monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (tmp_path / "missing",))
 
-        assert disk_mod.select_conventional_temp_dir(environ={}) is None, (
+        assert disk_mod.select_conventional_temp_dirs(environ={}) == (), (
             "expected no fallback candidate"
         )
 
-    def test_every_candidate_inaccessible_returns_none(
+    def test_every_candidate_inaccessible_returns_empty(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """When every candidate exists but is inaccessible, there is no fallback."""
@@ -567,7 +562,7 @@ class TestSelectConventionalTempDir:
             lambda _path: disk_mod.TempDirProbe("unusable"),
         )
 
-        assert disk_mod.select_conventional_temp_dir(environ={}) is None, (
+        assert disk_mod.select_conventional_temp_dirs(environ={}) == (), (
             "expected no fallback when every candidate is inaccessible"
         )
 

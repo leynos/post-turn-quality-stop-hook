@@ -245,24 +245,25 @@ Temporary-directory candidates are read from `CLAUDE_CODE_TMPDIR` and `TMPDIR`.
 Both are measured when a launch sets them, so two variables pointing at
 different volumes cannot hide a full one. When neither is set, the hook probes
 the conventional candidates in the order `TEMP`, `TMP`, then the platform list.
-A candidate the build cannot write to is skipped, as the build skips it, and a
-full candidate is skipped too, so the next writable candidate is the build's
-effective fallback and its volume is measured. When no candidate is writable,
-the first full candidate is measured so its volume is not ignored. A candidate
-whose one-byte write succeeded but whose probe file could not be removed still
-counts as usable, and the cleanup failure is logged. When `TMPDIR` names a
-missing, inaccessible, or full directory, those same candidates are measured as
-the fallback. When `TMPDIR` is unset, the platform fallback is measured even if
-`CLAUDE_CODE_TMPDIR` is usable, because build tools still use the platform
-default. A relative `TMPDIR` is anchored to the repository before its usability
-is judged, and the conventional fallback is measured if the anchored directory
-cannot be written. Only `TMPDIR` decides that fallback; a missing Claude Code
-scratch directory does not cause an unrelated volume to be probed, and its
-value is used byte for byte, including any trailing space. A relative value is
-resolved against the repository root, which is the working directory of the
-build commands. When no temporary directory can be determined — for example
-because a full disk leaves no usable candidate — the hook measures the
-repository volume alone rather than raising.
+An inaccessible candidate is skipped, as the build skips it. A full candidate
+cannot serve the build, so it is not the effective fallback, but a gate may
+still write to it directly, so its volume is measured as well; the first
+writable candidate is the build's effective fallback and is measured too. When
+no candidate is writable, every full candidate is measured, so a full temporary
+volume is not ignored. A candidate whose one-byte write succeeded but whose
+probe file could not be removed still counts as usable, and the cleanup failure
+is logged. When `TMPDIR` names a missing, inaccessible, or full directory,
+those same candidates are measured as the fallback. When `TMPDIR` is unset, the
+platform fallback is measured even if `CLAUDE_CODE_TMPDIR` is usable, because
+build tools still use the platform default. A relative `TMPDIR` is anchored to
+the repository before its usability is judged, and the conventional fallback is
+measured if the anchored directory cannot be written. Only `TMPDIR` decides
+that fallback; a missing Claude Code scratch directory does not cause an
+unrelated volume to be probed, and its value is used byte for byte, including
+any trailing space. A relative value is resolved against the repository root,
+which is the working directory of the build commands. When no candidate exists,
+is writable, or is full, the hook measures the repository volume alone rather
+than raising.
 
 `POST_TURN_MIN_FREE_MB` defaults to `100`. A value of `0` disables the
 pre-check. Negative or malformed values fall back to the default. A volume with

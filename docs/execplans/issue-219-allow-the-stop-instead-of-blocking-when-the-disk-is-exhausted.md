@@ -265,7 +265,7 @@ correctness is not verified here.
 - [x] 2026-11-29 CodeRabbit pre-merge architecture review: the read-only
       resolver was separated from the explicit write probe (`probe_temp_dir`
       returning `TempDirProbe`), fallback selection became
-      `select_conventional_temp_dir`, and the blocking classification moved to
+      `select_conventional_temp_dirs`, and the blocking classification moved to
       the pure `failure_policy.py` so `state.py` no longer imports disk policy
       or classifies text. `DEFAULT_MIN_FREE_MB` moved to `config.py`.
 - [x] 2026-11-29 Local CodeRabbit review of the refactor: `max_user_watches`
@@ -301,6 +301,13 @@ correctness is not verified here.
       successful write with a failed cleanup keeps the candidate usable, and
       every probe error is logged, including a full candidate's cleanup
       failure. Unit and preparation tests cover both directions.
+- [x] 2026-11-29 Nineteenth assessment: `incomplete` because the effective
+      fallback alone missed a full conventional volume a gate can write to
+      directly. `select_conventional_temp_dirs` now returns every full
+      candidate met before the first writable one, plus that writable
+      fallback, so both are measured; it returns the full candidates alone
+      when none is writable. A preparation test covers a low full candidate
+      beside a healthy fallback.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -389,7 +396,7 @@ correctness is not verified here.
   disk policy and classified output text. `resolve_temp_dirs` is now a pure
   mapping query. `probe_temp_dir` is the one explicit, fallible write probe and
   returns a `TempDirProbe` with its outcome and error.
-  `select_conventional_temp_dir` uses it to choose the build's fallback. The
+  `select_conventional_temp_dirs` uses it to choose the build's fallback. The
   blocking decision moved to `failure_policy.py`, a pure module that
   `QualityEvaluation` delegates to, and the default threshold moved to
   `config.py`. This keeps the domain model data-only and makes the one
@@ -424,10 +431,11 @@ correctness is not verified here.
 - **Measure the build's effective fallback, not the first full candidate.**
   `tempfile` skips a candidate whose write probe fails, so returning that
   candidate measured a volume the build would not use and could miss a low
-  writable fallback. Selection now returns the first writable candidate and
-  keeps the first full candidate only as a last resort. A successful write with
-  a failed cleanup remains usable, because the build can still write there; the
-  cleanup error is logged instead of changing selection.
+  writable fallback. Selection now returns every full candidate it meets before
+  the first writable one, plus that writable fallback, so both kinds of volume
+  are measured; the full candidates are returned alone when none is writable. A
+  successful write with a failed cleanup remains usable, because the build can
+  still write there; the cleanup error is logged instead of changing selection.
 - **Report cleanup failures beside a confirmed full outcome.**
   `TempDirProbe.cleanup_error` keeps the probe-file cleanup failure visible
   without replacing the `ENOSPC` write error or downgrading `full` to

@@ -275,7 +275,7 @@ def resolve_temp_dirs(
     receive the original value unchanged.
 
     The build's fallback when a named directory is unusable is decided later,
-    with the repository known, by `select_conventional_temp_dir`.
+    with the repository known, by `select_conventional_temp_dirs`.
 
     Parameters
     ----------
@@ -354,21 +354,21 @@ def _close_and_remove(descriptor: int, name: str) -> OSError | None:
     return cleanup_error
 
 
-def select_conventional_temp_dir(
+def select_conventional_temp_dirs(
     base: Path | None = None,
     environ: cabc.Mapping[str, str] | None = None,
-) -> Path | None:
-    """Return the fallback the build process would select.
+) -> tuple[Path, ...]:
+    """Return the temporary volumes a build or gate can use.
 
     A build whose ``TMPDIR`` is unusable falls back in the order ``TEMP``,
     ``TMP``, then the conventional platform directories. The candidates are
     probed by writing a one-byte file, so this function is fallible in the same
-    way that decision is. An inaccessible or full candidate is skipped, because
-    the build skips it too; the first writable candidate is the build's
-    effective fallback. A candidate whose write succeeded but whose probe file
-    could not be cleaned up is still writable, and its cleanup error is logged.
-    When no candidate is writable, the first full one is returned so its volume
-    is not ignored.
+    way that decision is. An inaccessible candidate is skipped, because the
+    build skips it too. A full candidate is skipped by the build, but a gate
+    may still write to it directly, so it is returned as well. The first
+    writable candidate is the build's effective fallback and ends the search.
+    A candidate whose write succeeded but whose probe file could not be
+    cleaned up is still writable, and its cleanup error is logged.
 
     Parameters
     ----------
@@ -379,9 +379,9 @@ def select_conventional_temp_dir(
 
     Returns
     -------
-    Path | None
-        The selected fallback, or ``None`` when none exists or every candidate
-        is inaccessible.
+    tuple[Path, ...]
+        Full candidates encountered before the effective fallback, followed by
+        that fallback. Empty when no candidate exists, is writable, or is full.
 
     """
     env = os.environ if environ is None else environ
@@ -391,7 +391,7 @@ def select_conventional_temp_dir(
         if value.strip()
     )
     candidates = tuple(dict.fromkeys((*named, *_STANDARD_TEMP_DIRS)))
-    first_full: Path | None = None
+    full: list[Path] = []
     for path in candidates:
         candidate = path if path.is_absolute() or base is None else base / path
         if not candidate.is_dir():
@@ -399,10 +399,10 @@ def select_conventional_temp_dir(
         probe = probe_temp_dir(candidate)
         _report_probe_errors(candidate, probe)
         if probe.writable:
-            return candidate
-        if probe.outcome == "full" and first_full is None:
-            first_full = candidate
-    return first_full
+            return (*full, candidate)
+        if probe.outcome == "full":
+            full.append(candidate)
+    return tuple(full)
 
 
 def _report_probe_errors(candidate: Path, probe: TempDirProbe) -> None:

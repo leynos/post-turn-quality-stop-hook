@@ -32,7 +32,7 @@ from post_turn_quality_stop_hook.disk_space import (
     check_free_space,
     min_free_bytes,
     probe_temp_dir,
-    select_conventional_temp_dir,
+    select_conventional_temp_dirs,
 )
 from post_turn_quality_stop_hook.driver import (
     BuildDriver,
@@ -305,9 +305,7 @@ def _free_space_stop(
     # A successful write keeps TMPDIR usable even when cleanup failed, so the
     # build still uses it; only a failed write forces the fallback.
     if build_probe is None or not build_probe.writable:
-        fallback = select_conventional_temp_dir(base=repo)
-        if fallback is not None:
-            paths.append(fallback)
+        paths.extend(select_conventional_temp_dirs(base=repo))
     space = check_free_space(
         tuple(dict.fromkeys(paths)),
         minimum_bytes=min_free_bytes(free_space.min_free_mb),

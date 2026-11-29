@@ -315,6 +315,54 @@ class TestPrepareRunStopChecks:
         )
         collect.assert_not_called()
 
+    def test_a_low_full_candidate_is_measured_beside_a_healthy_fallback(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A gate writing to the full /tmp still sees its low volume."""
+        low_full = tmp_path / "tmp"
+        healthy = tmp_path / "var-tmp"
+        low_full.mkdir()
+        healthy.mkdir()
+
+        def probe(path: Path) -> disk_mod.TempDirProbe:
+            """Report the first conventional directory as full."""
+            return disk_mod.TempDirProbe("full" if path == low_full else "usable")
+
+        def disk_usage(path: Path) -> types.SimpleNamespace:
+            """Report only the full candidate as low."""
+            return _usage(0 if path == low_full else TESTING_FREE_BYTES)
+
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (low_full, healthy))
+        monkeypatch.setattr(disk_mod, "probe_temp_dir", probe)
+        collect = mock.Mock(return_value=GIT_FACTS)
+        patches = (
+            mock.patch.object(
+                pipeline_mod, "_is_executable_available", return_value=True
+            ),
+            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
+            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(pipeline_mod, "collect_git_facts", collect),
+        )
+        with _enter_patchers(patches):
+            preparation = pipeline_mod.prepare_run_stop_checks(
+                REPO,
+                "origin/main",
+                always_fetch=False,
+                config=Config(),
+                free_space=disk_mod.FreeSpacePolicy(100),
+            )
+
+        match preparation:
+            case state_mod.PreparationStop(notice=notice):
+                pass
+            case _:
+                pytest.fail(f"expected a quiet stop but got {preparation!r}")
+        assert notice is not None, "expected a skip notice for the operator"
+        assert str(low_full) in notice, (
+            f"expected the full candidate in the notice but got {notice!r}"
+        )
+        collect.assert_not_called()
+
     def test_a_cleanup_failure_keeps_tmpdir_and_ignores_the_fallback(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -343,7 +391,7 @@ class TestPrepareRunStopChecks:
                 "probe_temp_dir",
                 return_value=disk_mod.TempDirProbe("unusable", None, cleanup),
             ),
-            mock.patch.object(pipeline_mod, "select_conventional_temp_dir", select),
+            mock.patch.object(pipeline_mod, "select_conventional_temp_dirs", select),
             mock.patch.object(pipeline_mod, "collect_git_facts", collect),
             mock.patch.object(
                 pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
@@ -439,7 +487,7 @@ class TestPrepareRunStopChecks:
             lambda _path: disk_mod.TempDirProbe("unusable", None, cleanup),
         )
         monkeypatch.setattr(
-            pipeline_mod, "select_conventional_temp_dir", lambda **_kwargs: None
+            pipeline_mod, "select_conventional_temp_dirs", lambda **_kwargs: None
         )
         collect = mock.Mock(return_value=GIT_FACTS)
         patches = (
