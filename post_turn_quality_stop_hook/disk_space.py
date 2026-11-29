@@ -82,12 +82,17 @@ _ENOSPC_MENTION = re.compile(
 )
 
 #: A line that explicitly says a prerequisite recovered from a failure is
-#: reporting a handled condition, not the cause of the exit status. A line
-#: that also names a write or create operation still counts.
+#: reporting a handled condition, not the cause of the exit status. Only a
+#: separate later clause that reports its own write failure is evidence; a
+#: write word inside the recovered condition (``recovered from write
+#: failure``) still describes the handled condition.
 _RECOVERY = re.compile(
     r"\brecover(?:ed|ing|s)?\s+(?:from|after)\b",
     re.IGNORECASE,
 )
+
+#: A sentence or semicolon break that can start a later failure clause.
+_CLAUSE_BREAK = re.compile(r"[.;]\s+")
 
 #: A line that states an expected value is evidence about a test, not about
 #: the disk. The syntax is restricted so that a path containing ``==`` or a
@@ -225,11 +230,15 @@ class TempDirProbe:
         failure, such as a permission error.
     error
         The failure behind ``full`` or ``unusable``, when one occurred.
+    cleanup_error
+        A failure while closing or removing the probe file. It is reported
+        beside a confirmed ``full`` outcome instead of replacing it.
 
     """
 
     outcome: typ.Literal["usable", "full", "unusable"]
     error: OSError | None = None
+    cleanup_error: OSError | None = None
 
 
 def resolve_temp_dirs(
@@ -300,7 +309,7 @@ def probe_temp_dir(path: Path) -> TempDirProbe:
         # The probe file could not be removed. The directory is unknown, not
         # low on space, so report the cleanup failure rather than "usable".
         return TempDirProbe("unusable", cleanup_error)
-    return TempDirProbe(outcome, error)
+    return TempDirProbe(outcome, error, cleanup_error)
 
 
 def _close_and_remove(descriptor: int, name: str) -> OSError | None:
@@ -417,6 +426,17 @@ def shows_watch_limit(*texts: str) -> bool:
     The classifier accepts an optional result so a caller can correlate all of
     a command's streams, including their ANSI-stripped forms, before deciding
     that an npm errno line is disk exhaustion.
+
+    Parameters
+    ----------
+    *texts
+        Captured streams to scan, including raw and ANSI-stripped forms.
+
+    Returns
+    -------
+    bool
+        ``True`` when any text reports the watch limit.
+
     """
     return any(_WATCH_LIMIT.search(text) for text in texts)
 
@@ -440,6 +460,22 @@ def shows_disk_exhaustion(text: str, *, has_watch_limit: bool | None = None) -> 
     the line carries its own error or write context, which distinguishes a
     genuine write failure from the bare ``No space left on device`` line that
     is a watch operation's errno.
+
+    Parameters
+    ----------
+    text
+        One captured command stream to classify.
+    has_watch_limit
+        Watch-limit evidence correlated by the caller across every stream and
+        its ANSI-stripped form, or ``None`` to scan ``text`` alone. A caller
+        that owns several streams should pass one shared result, so a report
+        split across streams is still excluded.
+
+    Returns
+    -------
+    bool
+        ``True`` when the text reports disk exhaustion.
+
     """
     lines = text.splitlines()
     if has_watch_limit is None:
@@ -497,7 +533,19 @@ def _is_pytest_frame(lines: list[str], index: int) -> bool:
 
 def _is_handled_recovery(line: str) -> bool:
     """Return whether a line reports a recovered condition, not a failure."""
-    return _RECOVERY.search(line) is not None and _WRITE_CONTEXT.search(line) is None
+    match = _RECOVERY.search(line)
+    if match is None:
+        return False
+    remainder = line[match.end() :]
+    later_write_failure = (
+        _CLAUSE_BREAK.search(remainder) is not None
+        and _WRITE_CONTEXT.search(remainder) is not None
+        and (
+            _DISK_EXHAUSTION.search(remainder) is not None
+            or _ENOSPC_REPORT.search(remainder) is not None
+        )
+    )
+    return not later_write_failure
 
 
 def _is_non_evidence(line: str) -> bool:
@@ -540,6 +588,18 @@ def format_bytes(size: int) -> str:
     Whole bytes stay whole: ``0 B`` reads better than ``0.0 B``. Sizes above
     the largest listed unit keep that unit, so the number stays readable
     without inventing a unit name.
+
+    Parameters
+    ----------
+    size
+        Byte count to render. Negative values are rendered as a negative
+        number of bytes rather than being clamped.
+
+    Returns
+    -------
+    str
+        Human-readable size using binary units.
+
     """
     if size < _BYTES_PER_KIB:
         return f"{size} B"

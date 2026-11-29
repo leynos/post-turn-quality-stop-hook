@@ -191,11 +191,12 @@ create operation still counts, as does an explicit `ENOSPC` write report, so a
 recovered watch warning does not hide a genuine write failure; a bare
 `OSError: [Errno 28] ...` line does not. `max_user_watches` counts only with
 `reached`/`exceeded` context. A line stating that the process recovered from or
-after the phrase is handled evidence and is skipped. Source excerpts are
-skipped: indented lines inside a Python traceback and pytest's source context,
-including the unmarked lines before a `>` marker; the unindented exception line
-is still judged. These rules keep a quoted phrase, a lint message naming the
-identifier, a source excerpt, and a watch limit from suppressing a real failure.
+after the phrase is handled evidence and is skipped unless a separate later
+clause reports its own write failure. Source excerpts are skipped: indented
+lines inside a Python traceback and pytest's source context, including the
+unmarked lines before a `>` marker; the unindented exception line is still
+judged. These rules keep a quoted phrase, a lint message naming the identifier,
+a source excerpt, and a watch limit from suppressing a real failure.
 
 One case is an acknowledged exception to the no-masking rule: a single target
 invocation includes its prerequisites' output, and text cannot prove which line

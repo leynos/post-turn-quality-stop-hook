@@ -563,6 +563,17 @@ class TestInotifyClassification:
             f"expected the write report to classify but got {result!r}"
         )
 
+    def test_a_recovery_line_naming_a_write_object_is_not_exhaustion(self) -> None:
+        """A write word inside the recovered condition stays handled."""
+        result = self._run(
+            1,
+            stderr="recovered from write failure: No space left on device\n",
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the recovered condition not to classify but got {result!r}"
+        )
+
     def test_traceback_state_does_not_cross_streams(self) -> None:
         """A stdout traceback header must not swallow stderr evidence."""
         result = self._run(

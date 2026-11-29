@@ -319,4 +319,7 @@ class TestQualityExecutionProperties:
         commands = quality_mod.execute_quality_targets(stage, selection)
 
         kinds = [command.kind for command in commands]
-        assert kinds == sorted(kinds, key=lambda kind: 0 if kind == "code" else 1)
+        assert kinds == sorted(kinds, key=lambda kind: 0 if kind == "code" else 1), (
+            f"expected code targets before Markdown targets but got {kinds!r} "
+            f"for code={code_targets!r}, markdown={markdown_targets!r}"
+        )

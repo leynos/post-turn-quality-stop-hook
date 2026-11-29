@@ -237,10 +237,11 @@ class TestProbeCleanup:
             disk_mod, "_close_and_remove", lambda _descriptor, _name: cleanup
         )
 
+        write_error = OSError(errno.ENOSPC, "No space left on device")
+
         def failing_write(_descriptor: int, _data: bytes) -> int:
             """Fail the data write the way a full filesystem does."""
-            message = "No space left on device"
-            raise OSError(errno.ENOSPC, message)
+            raise write_error
 
         monkeypatch.setattr(disk_mod.os, "write", failing_write)
 
@@ -252,7 +253,13 @@ class TestProbeCleanup:
                 os.close(descriptor)
 
         assert probe.outcome == "full", f"expected full but got {probe!r}"
-        assert probe.error is not None, "expected the ENOSPC error to be reported"
+        assert probe.error is write_error, (
+            f"expected the write error to be preserved but got {probe.error!r}"
+        )
+        assert probe.cleanup_error is cleanup, (
+            f"expected the cleanup error beside the full outcome but got "
+            f"{probe.cleanup_error!r}"
+        )
 
 
 class TestSelectConventionalTempDir:
@@ -327,7 +334,7 @@ class TestSelectConventionalTempDir:
 
         assert (
             disk_mod.select_conventional_temp_dir(environ={"TEMP": str(temp)}) == temp
-        )
+        ), "expected TEMP to be selected before platform directories"
 
     def test_tmp_is_used_when_temp_is_inaccessible(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -353,7 +360,7 @@ class TestSelectConventionalTempDir:
                 environ={"TEMP": str(temp), "TMP": str(tmp)}
             )
             == tmp
-        )
+        ), "expected TMP to be selected after an inaccessible TEMP"
 
     def test_a_tilde_temp_value_is_not_expanded(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -388,7 +395,7 @@ class TestSelectConventionalTempDir:
                 base=repo, environ={"TEMP": "scratch"}
             )
             == repo / "scratch"
-        )
+        ), "expected the relative TEMP to resolve against the build directory"
 
     def test_no_existing_candidate_returns_none(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

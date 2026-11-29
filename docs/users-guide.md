@@ -303,8 +303,9 @@ that names a write or create operation still counts, so a recovered watch
 warning does not hide a genuine write failure; a bare `OSError: [Errno 28] ...`
 line stays attributed to the watch. A line that says the process recovered from
 or after the phrase, such as a prerequisite that retried successfully,
-describes handled evidence and is skipped. A path that merely contains words
-such as `inotify`, `watch`, or `limit` does not suppress a genuine report, and
+describes handled evidence and is skipped unless a separate later clause
+reports its own write failure. A path that merely contains words such as
+`inotify`, `watch`, or `limit` does not suppress a genuine report, and
 `inotify_add_watch` counts only as a failed operation.
 
 One case is an acknowledged exception to "never mask real failures": when a

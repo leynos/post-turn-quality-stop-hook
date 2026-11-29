@@ -196,8 +196,14 @@ class TestQualityEvaluationProperties:
         has_failures = bool(failure_flags)
         indeterminate = has_failures and all(failure_flags)
 
-        assert evaluation.indeterminate is indeterminate
-        assert evaluation.blocked is (has_failures and not indeterminate)
+        assert evaluation.indeterminate is indeterminate, (
+            f"expected indeterminate={indeterminate} for commands={results!r} "
+            f"and error={error!r} but got {evaluation!r}"
+        )
+        assert evaluation.blocked is (has_failures and not indeterminate), (
+            f"expected blocked={has_failures and not indeterminate} for "
+            f"commands={results!r} and error={error!r} but got {evaluation!r}"
+        )
 
     def test_an_iterator_is_classified_as_one_snapshot(self) -> None:
         """A generator input cannot be consumed differently by the two checks."""
@@ -224,4 +230,6 @@ class TestQualityEvaluationProperties:
             error=HookError("test", "boom") if has_error else None,
         )
 
-        assert evaluation.blocked is has_error
+        assert evaluation.blocked is has_error, (
+            f"expected blocked={has_error} with no commands but got {evaluation!r}"
+        )

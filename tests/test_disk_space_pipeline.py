@@ -226,6 +226,11 @@ class TestPrepareRunStopChecks:
             """Report the unrelated conventional directory as full."""
             return _usage(0 if path == conventional else TESTING_FREE_BYTES)
 
+        def probe(path: Path) -> disk_mod.TempDirProbe:
+            """Judge only the space-preserving path as writable."""
+            outcome = "usable" if path == repo / "scratch " else "unusable"
+            return disk_mod.TempDirProbe(outcome)
+
         monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional,))
         collect = mock.Mock(return_value=GIT_FACTS)
         patches = (
@@ -234,6 +239,7 @@ class TestPrepareRunStopChecks:
             ),
             mock.patch.object(pipeline_mod, "repo_root", return_value=(repo, None)),
             mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(pipeline_mod, "probe_temp_dir", probe),
             mock.patch.object(pipeline_mod, "collect_git_facts", collect),
             mock.patch.object(
                 pipeline_mod, "ensure_base_ref", return_value=(True, None, False)

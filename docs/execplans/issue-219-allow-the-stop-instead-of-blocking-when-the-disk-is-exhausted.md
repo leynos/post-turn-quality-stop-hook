@@ -280,6 +280,13 @@ correctness is not verified here.
       cleanup failures are covered by tests that release real descriptors.
       Test setup gained a shared Git-preparation fixture, parameterized
       classifier cases, and autouse `TEMP`/`TMP` isolation.
+- [x] 2026-11-29 Second hosted round follow-ups: `TempDirProbe` now carries
+      `cleanup_error` beside a confirmed `full` outcome so both failures are
+      reported; recovery wording that names a write object inside the
+      recovered condition stays handled, while a later clause reporting its
+      own write failure remains evidence; a `max_user_watches` path regression
+      and the remaining assertion messages were added; public classifier
+      helpers carry structured docstrings.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -396,7 +403,14 @@ correctness is not verified here.
 - **Treat recovery wording as handled evidence.** A line such as
   `prerequisite: recovered from No space left on device` records a condition
   the process already survived. Counting it would let a passing prerequisite
-  mask a later ordinary lint failure in the same invocation.
+  mask a later ordinary lint failure in the same invocation. A write word
+  inside the recovered condition (`recovered from write failure: ...`) still
+  describes that handled condition; only a separate later clause reporting its
+  own write failure is evidence.
+- **Report cleanup failures beside a confirmed full outcome.**
+  `TempDirProbe.cleanup_error` keeps the probe-file cleanup failure visible
+  without replacing the `ENOSPC` write error or downgrading `full` to
+  `unusable`.
 
 ## Outcomes & retrospective
 
