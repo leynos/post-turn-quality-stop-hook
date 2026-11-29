@@ -459,7 +459,9 @@ def shows_watch_limit(*texts: str) -> bool:
 
     The classifier accepts an optional result so a caller can correlate all of
     a command's streams, including their ANSI-stripped forms, before deciding
-    that an npm errno line is disk exhaustion.
+    that an npm errno line is disk exhaustion. Source excerpts, expectation
+    lines, and recovery messages are skipped, so a test quoting the watch-limit
+    phrase cannot suppress a genuine disk report on another stream.
 
     Parameters
     ----------
@@ -472,7 +474,11 @@ def shows_watch_limit(*texts: str) -> bool:
         ``True`` when any text reports the watch limit.
 
     """
-    return any(_WATCH_LIMIT.search(text) for text in texts)
+    return any(
+        _WATCH_LIMIT.search(line)
+        for text in texts
+        for line in _evidence_lines(text.splitlines())
+    )
 
 
 def shows_disk_exhaustion(text: str, *, has_watch_limit: bool | None = None) -> bool:
@@ -511,21 +517,9 @@ def shows_disk_exhaustion(text: str, *, has_watch_limit: bool | None = None) -> 
         ``True`` when the text reports disk exhaustion.
 
     """
-    lines = text.splitlines()
     if has_watch_limit is None:
         has_watch_limit = shows_watch_limit(text)
-    source_context = _pytest_source_lines(lines)
-    in_traceback = False
-    for index, line in enumerate(lines):
-        if index in source_context:
-            continue
-        if "traceback (most recent call last)" in line.casefold():
-            in_traceback = True
-            continue
-        if in_traceback:
-            if line[:1].isspace():
-                continue
-            in_traceback = False
+    for line in _evidence_lines(text.splitlines()):
         if _line_reports_exhaustion(line, has_watch_limit=has_watch_limit):
             return True
     return False
@@ -573,23 +567,49 @@ def _is_handled_recovery(line: str) -> bool:
     break_match = _CLAUSE_BREAK.search(line, match.end())
     if break_match is None:
         return True
-    later_clause = line[break_match.end() :]
-    return not (
-        _WRITE_CONTEXT.search(later_clause) is not None
+    later_clauses = _CLAUSE_BREAK.split(line[break_match.end() :])
+    return not any(
+        _WRITE_CONTEXT.search(clause) is not None
         and (
-            _DISK_EXHAUSTION.search(later_clause) is not None
-            or _ENOSPC_REPORT.search(later_clause) is not None
+            _DISK_EXHAUSTION.search(clause) is not None
+            or _ENOSPC_REPORT.search(clause) is not None
         )
+        and _ENOSPC_MENTION.search(clause) is None
+        for clause in later_clauses
     )
 
 
-def _is_non_evidence(line: str) -> bool:
-    """Return whether a line is a source excerpt, expectation, or watch limit."""
+def _is_excluded(line: str) -> bool:
+    """Return whether a line is a source excerpt, expectation, or recovery."""
     if _SOURCE_EXCERPT.match(line):
         return True
     if _EXPECTATION.search(line):
         return True
-    return _WATCH_LIMIT.search(line) is not None
+    return _is_handled_recovery(line)
+
+
+def _is_non_evidence(line: str) -> bool:
+    """Return whether a line is excluded or reports a watch limit."""
+    return _is_excluded(line) or _WATCH_LIMIT.search(line) is not None
+
+
+def _evidence_lines(lines: list[str]) -> typ.Iterator[str]:
+    """Yield lines that can report a failure, skipping source and quotations."""
+    source_context = _pytest_source_lines(lines)
+    in_traceback = False
+    for index, line in enumerate(lines):
+        if index in source_context:
+            continue
+        if "traceback (most recent call last)" in line.casefold():
+            in_traceback = True
+            continue
+        if in_traceback:
+            if line[:1].isspace():
+                continue
+            in_traceback = False
+        if _is_excluded(line):
+            continue
+        yield line
 
 
 def _line_reports_exhaustion(line: str, *, has_watch_limit: bool) -> bool:

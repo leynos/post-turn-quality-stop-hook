@@ -209,8 +209,8 @@ class TestDiskExhaustionClassification:
             return exec_mod.run_build_targets(REPO, request, max_out)
 
     def test_success_never_marks_disk_exhaustion(self) -> None:
-        """A zero exit stays a success even when its output mentions ENOSPC."""
-        result = self._run(0, stdout="retried after ENOSPC\n")
+        """A zero exit stays a success even when its output reports exhaustion."""
+        result = self._run(0, stdout="write error: No space left on device\n")
 
         assert result.disk_exhausted is False, (
             f"expected a successful run not to be marked but got {result!r}"
@@ -248,7 +248,7 @@ class TestDiskExhaustionClassification:
         # The middle of the captured stream is dropped, so the marker survives
         # only if the classification reads the untruncated output.
         filler = "x" * 20000
-        result = self._run(1, stdout=f"{filler}{marker}{filler}", stderr="")
+        result = self._run(1, stdout=f"{filler}\n{marker}\n{filler}", stderr="")
 
         assert marker not in result.stdout, (
             f"expected the capture limit to truncate the stream but got "
@@ -586,6 +586,36 @@ class TestInotifyClassification:
 
         assert result.disk_exhausted is False, (
             f"expected only the later lint clause to remain but got {result!r}"
+        )
+
+    def test_a_quoted_watch_limit_does_not_hide_a_disk_error(self) -> None:
+        """An expectation quoting the watch phrase is not watch evidence."""
+        result = self._run(
+            1,
+            stdout=(
+                'assert message == "System limit for number of file watchers reached"\n'
+            ),
+            stderr="OSError: [Errno 28] No space left on device\n",
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the disk report to classify but got {result!r}"
+        )
+
+    def test_a_recovery_line_with_split_later_clauses_is_not_exhaustion(
+        self,
+    ) -> None:
+        """A write-only clause and an identifier clause do not combine."""
+        result = self._run(
+            1,
+            stderr=(
+                "recovered from No space left on device; write completed; "
+                "lint: error ENOSPC is not defined\n"
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the split clauses not to classify but got {result!r}"
         )
 
     def test_traceback_state_does_not_cross_streams(self) -> None:

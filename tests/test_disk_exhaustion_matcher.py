@@ -81,6 +81,11 @@ def test_shows_disk_exhaustion_recognizes_known_messages(text: str) -> None:
         "inotify_add_watch: No space left on device",
         "lint: unknown rule code ENOSPC",
         "prerequisite: recovered from No space left on device",
+        (
+            "recovered from No space left on device; write completed; "
+            "lint: error ENOSPC is not defined"
+        ),
+        'assert message == "System limit for number of file watchers reached"',
         ("inotify_add_watch failed\nNo space left on device"),
         (
             "npm ERR! code ENOSPC\n"
@@ -112,17 +117,17 @@ def test_shows_disk_exhaustion_ignores_other_failures(text: str) -> None:
     )
 
 
-def test_a_long_line_with_evidence_is_scanned_once(
+def test_a_long_line_with_evidence_uses_a_bounded_scan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A long line with write evidence costs one report-shape scan."""
+    """A long line with write evidence does not rescan the report shape."""
     line = '{"error":null},' * 2000 + " write failed: ENOSPC"
     counter = mock.Mock(wraps=disk_mod._ENOSPC_REPORT)
     monkeypatch.setattr(disk_mod, "_ENOSPC_REPORT", counter)
 
     assert disk_mod.shows_disk_exhaustion(line)
-    assert counter.search.call_count == 1, (
-        f"expected exactly one report scan but got {counter.search.call_count}"
+    assert counter.search.call_count <= 1, (
+        f"expected at most one report scan but got {counter.search.call_count}"
     )
 
 

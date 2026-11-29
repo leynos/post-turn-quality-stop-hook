@@ -313,6 +313,13 @@ correctness is not verified here.
       now describes cross-target attribution only, and the pipeline test
       docstring no longer promises a rerun. The same qualification was applied
       to both guides.
+- [x] 2026-11-29 Local CodeRabbit review of the final head: 11 findings.
+      Fixed the watch-limit scan so source, expectation, and recovery lines do
+      not contribute watch evidence; split recovery clauses so they cannot
+      combine; and tightened the driver, execution, formatting, matcher,
+      preparation, and exhaustion-pipeline tests. The finding asking the
+      notice to name `lint` was declined: the notice names the affected target
+      group by design, and the test docstring now says so.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -433,6 +440,16 @@ correctness is not verified here.
   inside the recovered condition (`recovered from write failure: ...`) still
   describes that handled condition; only a separate later clause reporting its
   own write failure is evidence.
+- **Collect watch-limit evidence only from report lines.** The disk classifier
+  already skipped source excerpts, expectation lines, and recovery messages,
+  but the cross-stream watch-limit scan did not. A test quoting the watch-limit
+  phrase could therefore mark a genuine disk report as watch-limit noise. The
+  same exclusion now applies before watch evidence is collected, while the
+  correlation across streams is kept.
+- **Judge each later recovery clause on its own.** A write word in one clause
+  and an `ENOSPC` identifier mention in another must not combine into a write
+  failure. The remainder after the recovery phrase is split on sentence or
+  semicolon breaks, and a single clause must carry both signals.
 - **Measure the build's effective fallback, not the first full candidate.**
   `tempfile` skips a candidate whose write probe fails, so returning that
   candidate measured a volume the build would not use and could miss a low

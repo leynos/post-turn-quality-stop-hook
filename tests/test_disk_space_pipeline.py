@@ -93,17 +93,21 @@ class TestPrepareRunStopChecks:
 
     def test_low_repository_space_stops_before_git_facts(self) -> None:
         """A full repository volume stops preparation with a notice."""
+        probed: list[Path] = []
+
+        def disk_usage(path: Path) -> types.SimpleNamespace:
+            """Report only the repository volume as low."""
+            probed.append(path)
+            free = 1024 * 1024 if path == REPO else TESTING_FREE_BYTES
+            return _usage(free)
+
         collect = mock.Mock()
         patches = (
             mock.patch.object(
                 pipeline_mod, "_is_executable_available", return_value=True
             ),
             mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(
-                disk_mod.shutil,
-                "disk_usage",
-                return_value=_usage(1024 * 1024),
-            ),
+            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
             mock.patch.object(pipeline_mod, "collect_git_facts", collect),
         )
         with _enter_patchers(patches):
@@ -120,6 +124,9 @@ class TestPrepareRunStopChecks:
                 pass
             case _:
                 pytest.fail(f"expected a quiet stop but got {preparation!r}")
+        assert REPO in probed, (
+            f"expected the repository volume to be measured but got {probed!r}"
+        )
         assert notice is not None, "expected a skip notice for the operator"
         assert str(REPO) in notice, (
             f"expected the filled volume in the notice but got {notice!r}"
@@ -437,9 +444,12 @@ class TestPrepareRunStopChecks:
         conventional.mkdir()
 
         def disk_usage(path: Path) -> types.SimpleNamespace:
-            """Report the unrelated conventional directory as full."""
-            return _usage(0 if path == conventional else TESTING_FREE_BYTES)
+            """Fail the missing Claude directory and keep the build healthy."""
+            if path == missing:
+                raise FileNotFoundError(path)
+            return _usage(TESTING_FREE_BYTES)
 
+        select = mock.Mock()
         monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional,))
         collect = mock.Mock(return_value=GIT_FACTS)
         patches = (
@@ -448,6 +458,7 @@ class TestPrepareRunStopChecks:
             ),
             mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
             mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(pipeline_mod, "select_conventional_temp_dirs", select),
             mock.patch.object(pipeline_mod, "collect_git_facts", collect),
             mock.patch.object(
                 pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
@@ -471,6 +482,7 @@ class TestPrepareRunStopChecks:
                 pass
             case _:
                 pytest.fail(f"expected preparation to proceed but got {preparation!r}")
+        select.assert_not_called()
         collect.assert_called_once()
 
     def test_preparation_reports_a_build_temp_probe_error(

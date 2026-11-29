@@ -140,11 +140,13 @@ class TestLowSpaceNotice:
         assert notice.startswith("quality gates skipped: "), (
             f"expected the skip prefix but got {notice!r}"
         )
-        assert "/data has 0 B free" in notice, (
-            f"expected /data's measured space but got {notice!r}"
+        data = str(Path("/data"))
+        scratch = str(Path("/scratch"))
+        assert f"{data} has 0 B free" in notice, (
+            f"expected {data}'s measured space but got {notice!r}"
         )
-        assert "/scratch has 1.0 KiB free" in notice, (
-            f"expected /scratch's measured space but got {notice!r}"
+        assert f"{scratch} has 1.0 KiB free" in notice, (
+            f"expected {scratch}'s measured space but got {notice!r}"
         )
         assert "free disk space and re-run" in notice, (
             f"expected the operator instruction but got {notice!r}"
@@ -156,8 +158,9 @@ class TestLowSpaceNotice:
             LowSpace(path=Path("/a\nb"), free_bytes=0),
         ))
 
+        expected = str(Path("/a\nb")).replace("\n", "\\n")
         assert "\n" not in notice, f"expected one line but got {notice!r}"
-        assert "/a\\nb" in notice, (
+        assert expected in notice, (
             f"expected the escaped path in the notice but got {notice!r}"
         )
 
@@ -167,8 +170,9 @@ class TestLowSpaceNotice:
             repo=Path("/a\nb"), groups=("code",)
         )
 
+        expected = str(Path("/a\nb")).replace("\n", "\\n")
         assert "\n" not in notice, f"expected one line but got {notice!r}"
-        assert "/a\\nb" in notice, (
+        assert expected in notice, (
             f"expected the escaped repository in the notice but got {notice!r}"
         )
 

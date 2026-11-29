@@ -295,6 +295,8 @@ still judged. A line that states an expected value —
 failure) is a different resource and does not count. That exclusion also covers
 an npm `code ENOSPC` line before the watch-limit detail, a report split across
 standard output and standard error, and colour escapes inside the reason. A
+quoted watch-limit phrase in a source excerpt or expectation line is not watch
+evidence, so it cannot suppress a genuine disk report on another stream. A
 watch-limit diagnostic attributes an errno-only line to the watch limit, even
 if an operating-system `No space left on device` line follows it. A phrase line
 that names a write or create operation still counts, so a recovered watch
@@ -302,9 +304,11 @@ warning does not hide a genuine write failure; a bare `OSError: [Errno 28] ...`
 line stays attributed to the watch. A line that says the process recovered from
 or after the phrase, such as a prerequisite that retried successfully,
 describes handled evidence and is skipped unless a separate later clause, after
-a sentence or semicolon break, reports its own write failure. A path that
-merely contains words such as `inotify`, `watch`, or `limit` does not suppress
-a genuine report, and `inotify_add_watch` counts only as a failed operation.
+a sentence or semicolon break, reports its own write failure. Each later clause
+is judged on its own, so a write-only clause and an identifier-mention clause
+do not combine into evidence. A path that merely contains words such as
+`inotify`, `watch`, or `limit` does not suppress a genuine report, and
+`inotify_add_watch` counts only as a failed operation.
 
 One case is an acknowledged exception to "never mask real failures": when a
 single target invocation fails and its output contains a marker — including
