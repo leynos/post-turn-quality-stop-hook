@@ -28,6 +28,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from observer_support import RecordingObserver as _RecordingObserver
 from observer_support import no_warnings as _no_warnings
+from preparation_support import FakePreparation, preparation_factory
 from quality_support import (
     FakeRepositoryOperations,
     ScriptedRepositoryOperationsFactory,
@@ -39,6 +40,7 @@ from quality_support import command as _command
 
 from post_turn_quality_stop_hook import branch_gates as branch_gates_mod
 from post_turn_quality_stop_hook import branch_state_port as branch_state_mod
+from post_turn_quality_stop_hook import compush as compush_mod
 from post_turn_quality_stop_hook import driver as driver_mod
 from post_turn_quality_stop_hook import formatting as formatting_mod
 from post_turn_quality_stop_hook import hook as hook_mod
@@ -48,15 +50,16 @@ from post_turn_quality_stop_hook import hook as hook_mod
 from post_turn_quality_stop_hook import observation as observation_mod
 from post_turn_quality_stop_hook import pipeline as pipeline_mod
 from post_turn_quality_stop_hook import quality as quality_mod
+from post_turn_quality_stop_hook import quality_execution as quality_execution_mod
 from post_turn_quality_stop_hook import repository_port as repository_port_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook import upstream as upstream_mod
 from post_turn_quality_stop_hook import upstream_port as upstream_port_mod
 from post_turn_quality_stop_hook.config import Config
 from post_turn_quality_stop_hook.errors import HookError
-from post_turn_quality_stop_hook.git_facts import GitFacts
 from post_turn_quality_stop_hook.observer import NullObserver
 from post_turn_quality_stop_hook.recording import InvocationLog
+from post_turn_quality_stop_hook.state import GitFacts
 
 if typ.TYPE_CHECKING:
     from post_turn_quality_stop_hook.repository_facts import RepositoryFactsSource
@@ -175,7 +178,6 @@ def _refresh_unpushed(
     """Collect the refreshed upstream through the given or Git-backed port."""
     origin = source or _git_source(REPO, state.git_facts, options.config)
     return pipeline_mod.refresh_upstream_head(
-        REPO,
         state.git_facts,
         options,
         origin,
@@ -211,10 +213,10 @@ class TestCompushCheckCompatibility:
         """A dirty tree retains the legacy commit-and-push reminder payload."""
         with (
             mock.patch.object(
-                pipeline_mod, "get_upstream_ref", return_value=("origin/feature", None)
+                compush_mod, "get_upstream_ref", return_value=("origin/feature", None)
             ),
             mock.patch.object(
-                pipeline_mod, "has_uncommitted_changes", return_value=(True, None)
+                compush_mod, "has_uncommitted_changes", return_value=(True, None)
             ),
         ):
             result = pipeline_mod.compush_check(REPO)
@@ -233,10 +235,10 @@ class TestCompushCheckCompatibility:
         """Dirty work still receives the old fallback reminder without an upstream."""
         with (
             mock.patch.object(
-                pipeline_mod, "get_upstream_ref", return_value=(None, "no upstream")
+                compush_mod, "get_upstream_ref", return_value=(None, "no upstream")
             ),
             mock.patch.object(
-                pipeline_mod, "has_uncommitted_changes", return_value=(True, None)
+                compush_mod, "has_uncommitted_changes", return_value=(True, None)
             ),
         ):
             result = pipeline_mod.compush_check(REPO)
@@ -253,13 +255,13 @@ class TestCompushCheckCompatibility:
         """A clean but ahead branch retains the legacy push-only payload."""
         with (
             mock.patch.object(
-                pipeline_mod, "get_upstream_ref", return_value=("origin/feature", None)
+                compush_mod, "get_upstream_ref", return_value=("origin/feature", None)
             ),
             mock.patch.object(
-                pipeline_mod, "has_uncommitted_changes", return_value=(False, None)
+                compush_mod, "has_uncommitted_changes", return_value=(False, None)
             ),
             mock.patch.object(
-                pipeline_mod, "has_unpushed_commits", return_value=(True, None)
+                compush_mod, "has_unpushed_commits", return_value=(True, None)
             ),
         ):
             result = pipeline_mod.compush_check(REPO)
@@ -276,12 +278,12 @@ class TestCompushCheckCompatibility:
         """Without a clean-tree upstream there is no push status to report."""
         with (
             mock.patch.object(
-                pipeline_mod, "get_upstream_ref", return_value=(None, "no upstream")
+                compush_mod, "get_upstream_ref", return_value=(None, "no upstream")
             ),
             mock.patch.object(
-                pipeline_mod, "has_uncommitted_changes", return_value=(False, None)
+                compush_mod, "has_uncommitted_changes", return_value=(False, None)
             ),
-            mock.patch.object(pipeline_mod, "has_unpushed_commits") as mock_ahead,
+            mock.patch.object(compush_mod, "has_unpushed_commits") as mock_ahead,
         ):
             result = pipeline_mod.compush_check(REPO)
 
@@ -308,13 +310,13 @@ class TestCompushCheckCompatibility:
         """Uncertain Git state preserves the legacy silent-pass behavior."""
         with (
             mock.patch.object(
-                pipeline_mod, "get_upstream_ref", return_value=("origin/feature", None)
+                compush_mod, "get_upstream_ref", return_value=("origin/feature", None)
             ),
             mock.patch.object(
-                pipeline_mod, "has_uncommitted_changes", return_value=dirty_result
+                compush_mod, "has_uncommitted_changes", return_value=dirty_result
             ),
             mock.patch.object(
-                pipeline_mod, "has_unpushed_commits", return_value=ahead_result
+                compush_mod, "has_unpushed_commits", return_value=ahead_result
             ),
         ):
             result = pipeline_mod.compush_check(REPO)
@@ -366,24 +368,19 @@ class TestRunStopChecksBranchStateGates:
         evaluation: state_mod.QualityEvaluation | None = None,
         facts_source: RepositoryFactsSource | None = None,
         invocation: InvocationLog | None = None,
+        preparation: FakePreparation | None = None,
+        ports: branch_state_mod.BranchGatePorts | None = None,
     ) -> tuple[int, ScriptedRepositoryOperationsFactory, dict[str, mock.Mock]]:
-        """Run the pipeline with the repository port injected.
+        """Run the pipeline with the repository and preparation ports injected.
 
-        The repository questions arrive through the port, so no Git import is
-        patched. The remaining patches are the other boundaries the pipeline
-        composes: repository discovery, the base ref, the build driver, and the
-        three gates whose own decisions are covered elsewhere.
+        The repository and preparation questions arrive through their ports, so
+        no Git import is patched. The remaining patches are the other
+        boundaries the pipeline composes: the build driver and the three gates
+        whose own decisions are covered elsewhere.
         """
         factory = repository_factory(operations)
         mocks: dict[str, mock.Mock] = {}
         with (
-            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(
-                pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
-            ),
-            mock.patch.object(
-                pipeline_mod, "merge_base", return_value=("abc123", None)
-            ),
             mock.patch.object(
                 pipeline_mod,
                 "select_build_driver",
@@ -405,7 +402,6 @@ class TestRunStopChecksBranchStateGates:
             mock.patch.object(
                 pipeline_mod, "pr_rebase_check", return_value=0
             ) as rebase,
-            mock.patch("shutil.which", return_value="/usr/bin/git"),
         ):
             mocks.update(
                 evaluate=evaluate,
@@ -418,7 +414,10 @@ class TestRunStopChecksBranchStateGates:
                 "origin/main",
                 state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
                 _source_factory,
-                branch_gate_ports=gate_ports(),
+                branch_gate_ports_for=lambda _repo: ports or gate_ports(),
+                preparation_for=preparation_factory(
+                    FakePreparation(root=REPO) if preparation is None else preparation
+                ),
                 repository_facts_source=(
                     UnusedRepositoryFacts() if facts_source is None else facts_source
                 ),
@@ -448,22 +447,14 @@ class TestRunStopChecksBranchStateGates:
         """An unreadable path list blocks before any gate runs."""
         error = HookError("changed_paths_since", "git diff failed")
         operations = FakeRepositoryOperations(changed=None, changed_error=error)
-        with (
-            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(
-                pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
-            ),
-            mock.patch.object(
-                pipeline_mod, "merge_base", return_value=("abc123", None)
-            ),
-            mock.patch.object(pipeline_mod, "run_branch_state_gates") as gates,
-        ):
+        with mock.patch.object(pipeline_mod, "run_branch_state_gates") as gates:
             rc = pipeline_mod.run_stop_checks(
                 REPO,
                 "origin/main",
                 state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
                 _source_factory,
-                branch_gate_ports=gate_ports(),
+                branch_gate_ports_for=lambda _repo: gate_ports(),
+                preparation_for=preparation_factory(FakePreparation(root=REPO)),
                 repository_facts_source=UnusedRepositoryFacts(),
                 repository_operations_for=repository_factory(operations),
                 warn=_no_warnings,
@@ -473,6 +464,55 @@ class TestRunStopChecksBranchStateGates:
         gates.assert_not_called()
         assert operations.calls == ["changed_paths_since"], (
             f"expected only the failing read, got {operations.calls!r}"
+        )
+
+    def test_preparation_asks_the_injected_port_and_observes_the_run(
+        self,
+    ) -> None:
+        """Preparation's questions reach the port, bound to the run's observer."""
+        operations = FakeRepositoryOperations(changed=("src/foo.py",))
+        preparation = FakePreparation(root=REPO, fetched=True)
+        factory = preparation_factory(preparation)
+        with (
+            mock.patch.object(pipeline_mod, "select_build_driver", return_value=None),
+            mock.patch.object(
+                pipeline_mod, "evaluate_changes", return_value=_evaluation()
+            ),
+            mock.patch.object(
+                pipeline_mod, "uncommitted_changes_gate", return_value=self._pass
+            ),
+            mock.patch.object(
+                pipeline_mod, "unpushed_commits_gate", return_value=self._pass
+            ),
+            mock.patch.object(pipeline_mod, "pr_rebase_check", return_value=0),
+        ):
+            rc = pipeline_mod.run_stop_checks(
+                REPO,
+                "origin/main",
+                state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
+                _source_factory,
+                branch_gate_ports_for=lambda _repo: gate_ports(),
+                preparation_for=factory,
+                repository_facts_source=UnusedRepositoryFacts(),
+                repository_operations_for=repository_factory(operations),
+                warn=_no_warnings,
+            )
+
+        assert rc == 0, f"expected run_stop_checks rc 0 but got {rc!r}"
+        assert preparation.calls == [
+            "git_available",
+            "repository_root",
+            "collect_facts",
+            "ensure_base_ref",
+            "merge_base",
+        ], f"preparation must ask its questions in order, got {preparation.calls!r}"
+        assert len(factory.observers) == 1, (
+            "the run must build preparation once, with its own observer, so a"
+            f" fetch is reported to the record it writes; got {factory.observers!r}"
+        )
+        assert preparation.remote_names == ["origin"], (
+            "the facts' primary remote must decide the ref that is ensured, got"
+            f" {preparation.remote_names!r}"
         )
 
     def test_the_uncommitted_gate_receives_the_injected_port(self) -> None:
@@ -1811,6 +1851,7 @@ class TestUpstreamPortBoundary:
         imported = self._module_imports(branch_gates_mod)
         banned = {
             "post_turn_quality_stop_hook.git",
+            "post_turn_quality_stop_hook.git_facts",
             "post_turn_quality_stop_hook.github",
             "post_turn_quality_stop_hook.driver",
             "post_turn_quality_stop_hook.formatting",
@@ -1831,6 +1872,52 @@ class TestUpstreamPortBoundary:
         imported = self._module_imports(hook_mod)
 
         assert "post_turn_quality_stop_hook.upstream" in imported
+
+    def test_the_pipeline_imports_ports_but_no_git_adapter(self) -> None:
+        """The orchestrator names the ports preparation and the gates use.
+
+        Importing a concrete Git adapter here would put repository access back
+        into the decision path, which is what the preparation and repository
+        ports exist to prevent.
+        """
+        imported = self._module_imports(pipeline_mod)
+        banned = {
+            "post_turn_quality_stop_hook.git",
+            "post_turn_quality_stop_hook.git_facts",
+            "post_turn_quality_stop_hook.process",
+            "post_turn_quality_stop_hook.repository_git",
+            "post_turn_quality_stop_hook.repository_facts_git",
+            "post_turn_quality_stop_hook.preparation_git",
+            "post_turn_quality_stop_hook.branch_state_git",
+            "post_turn_quality_stop_hook.upstream",
+            "post_turn_quality_stop_hook.hook_composition",
+            "subprocess",
+        }
+
+        assert not imported & banned, (
+            f"the pipeline must import only ports, but reached {imported & banned!r}"
+        )
+        assert "post_turn_quality_stop_hook.preparation_port" in imported
+        assert "post_turn_quality_stop_hook.repository_port" in imported
+
+    def test_quality_execution_imports_no_process_adapter(self) -> None:
+        """The unit that reports what ran names no process adapter.
+
+        The status a record carries is a domain value on ``CommandResult``, so
+        this unit never imports the process layer that produced it.
+        """
+        imported = self._module_imports(quality_execution_mod)
+        banned = {
+            "post_turn_quality_stop_hook.process",
+            "post_turn_quality_stop_hook.execution",
+            "post_turn_quality_stop_hook.git",
+            "subprocess",
+        }
+
+        assert not imported & banned, (
+            "quality execution must depend on the quality domain, but reached"
+            f" {imported & banned!r}"
+        )
 
     def test_only_the_refresh_command_reads_the_port(self) -> None:
         """The decision never calls the port; only the refresh step does."""

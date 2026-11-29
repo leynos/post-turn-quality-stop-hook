@@ -19,7 +19,6 @@ if typ.TYPE_CHECKING:
     from pathlib import Path
 
     from post_turn_quality_stop_hook.errors import HookError
-    from post_turn_quality_stop_hook.git_facts import GitFacts
     from post_turn_quality_stop_hook.quality_policy import CommandResult
 
 CODE_EXTS = frozenset({
@@ -51,6 +50,55 @@ CODE_EXTS = frozenset({
 })
 
 MARKDOWN_EXTS = frozenset({".md", ".mdx", ".markdown"})
+
+
+@dataclasses.dataclass(slots=True, frozen=True)
+class GitFacts:
+    """Read-only facts about the repository and branch state.
+
+    The value belongs here rather than with the collection it accompanies:
+    gates annotate with it, the pipeline accepts it in its adapter factories,
+    and none of them should import a module that runs Git to name a type.
+
+    Attributes
+    ----------
+    primary_remote
+        Remote name selected as authoritative, or ``None`` when unavailable.
+    upstream_ref
+        Local remote-tracking ref for the current branch's upstream, or
+        ``None``. This ref is a local cache and may not match the remote.
+    pr_base_local_ref
+        Local remote-tracking ref for the PR base branch, or ``None``.
+    local_base_commit
+        Merge-base commit used by branch-state checks, or ``None``.
+    three_way_merge_is_configured
+        Whether Git conflict style is configured for three-way markers.
+    upstream_remote
+        Configured upstream remote name or URL, or ``None``.
+    upstream_branch
+        Configured upstream branch name, or ``None``.
+    upstream_merge_ref
+        Fully qualified configured upstream ref, or ``None``. This is the ref
+        to fetch; ``upstream_branch`` is its short display name.
+    upstream_error
+        Hook error encountered while resolving the upstream, or ``None``.
+    branch
+        Branch that was checked out when these facts were collected, or
+        ``None`` for a detached HEAD. The unpushed gate uses it to refuse a
+        comparison whose two sides would belong to different branches.
+
+    """
+
+    primary_remote: str | None
+    upstream_ref: str | None
+    pr_base_local_ref: str | None
+    local_base_commit: str | None
+    three_way_merge_is_configured: bool
+    upstream_remote: str | None = None
+    upstream_branch: str | None = None
+    upstream_merge_ref: str | None = None
+    upstream_error: HookError | None = None
+    branch: str | None = None
 
 
 @dataclasses.dataclass(slots=True, frozen=True)

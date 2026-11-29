@@ -247,12 +247,24 @@ class DecisionLogRun:
         signal arriving immediately after startup is handled with the log
         already able to write its terminal record. :meth:`DecisionLog.finish`
         delivers an undelivered start first, so an interruption in this
-        interval cannot produce a finish before its start.
+        interval cannot produce a finish before its start. An interruption
+        during start delivery restores the guard before it propagates: Python
+        skips ``__exit__`` when ``__enter__`` raises, and a caller that catches
+        the interruption must not inherit this run's signal dispositions.
         """
         if self._log is not None:
             self._guard = SignalGuard(self._log.record_signal)
             self._guard.__enter__()
-            self._log.write_start()
+            try:
+                self._log.write_start()
+            except BaseException:
+                # Python does not call ``__exit__`` when ``__enter__`` raises,
+                # so an interruption while the start record is delivered would
+                # leave the caller's signal dispositions replaced. Restore them
+                # here and let the interruption reach the caller unchanged.
+                self._guard.__exit__(None, None, None)
+                self._guard = None
+                raise
         return self
 
     def __exit__(

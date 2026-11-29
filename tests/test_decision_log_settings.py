@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import inspect
 import os
+import signal
+import sys
 import typing as typ
 import uuid
 from pathlib import Path
@@ -514,6 +516,43 @@ class TestCompositionSnapshot:
             f" delivered, but the order was {events!r}"
         )
         assert next(record["record_type"] for record in sink.records) == "start"
+
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="POSIX signal dispositions are required",
+    )
+    def test_an_interrupted_start_restores_the_signal_guard(
+        self, tmp_path: Path
+    ) -> None:
+        """A start delivery that raises must restore the caller's handlers.
+
+        Python skips ``__exit__`` when ``__enter__`` raises, so a SIGINT that
+        interrupts ``write_start`` would otherwise leave this run's signal
+        handler installed for whatever the caller does next.
+        """
+
+        class _InterruptingLog:
+            """A log whose start delivery is interrupted."""
+
+            def record_signal(self, _signum: int) -> None:
+                """Accept the signal the guard recorded."""
+
+            def write_start(self) -> None:
+                """Raise as a SIGINT handler would."""
+                raise KeyboardInterrupt
+
+        previous = signal.getsignal(signal.SIGTERM)
+        run = DecisionLogRun(
+            typ.cast("DecisionLog", _InterruptingLog()),
+            process=ProcessSnapshot(environ={}, home=tmp_path, cwd=None),
+        )
+
+        with pytest.raises(KeyboardInterrupt):
+            run.__enter__()
+
+        assert signal.getsignal(signal.SIGTERM) is previous, (
+            "an interrupted start must restore the handler it replaced"
+        )
 
     def test_a_finish_record_never_precedes_its_start(self, tmp_path: Path) -> None:
         """Construction delivers nothing until a terminal command asks for it."""

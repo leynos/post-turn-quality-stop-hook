@@ -91,6 +91,13 @@ def evaluate_changes(
                 error=error,
             )
         case targets:
+            # Publish the enumerated selection before the first group starts.
+            # The first command is blocking, so a signal that interrupts it
+            # must still leave the available and skipped targets in the finish
+            # record rather than only the pre-enumeration snapshot. The run
+            # lists are updated again as each group starts and once both
+            # groups return.
+            _observe_quality(stage, selection, targets, ())
             commands = execute_quality_targets(stage, targets)
             _observe_quality(stage, selection, targets, commands)
             return QualityEvaluation(

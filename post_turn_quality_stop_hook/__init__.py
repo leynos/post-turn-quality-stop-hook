@@ -41,6 +41,14 @@ entry point (argument parsing, main). Implementation is split across:
   the uncommitted gate ask, free of paths and storage locations.
 - ``repository_git.py`` — the Git implementation of the repository-operations
   port, bound to a resolved repository root.
+- ``preparation_port.py`` — the process-bound questions preparation asks before
+  a root exists, and the factory that binds the run's observer.
+- ``preparation_git.py`` — the Git implementation of the preparation port,
+  including the observed base-ref fetch.
+- ``launch_status.py`` — the status a record carries for a command that never
+  started, shared by the process adapter and the quality domain.
+- ``compush.py`` — the legacy commit/push reminder retained for downstream
+  imports, kept outside the orchestrator.
 - ``driver.py`` — build-driver discovery and manifest parsing.
 - ``execution.py`` — build execution, target selection, output capture.
 - ``quality.py`` — the quality stage's composition and evaluation snapshot.

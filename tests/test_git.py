@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from post_turn_quality_stop_hook import git as git_mod
+from post_turn_quality_stop_hook import process as process_mod
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -102,6 +103,56 @@ class TestHasUncommittedChanges:
             f"expected fatal error in message but got {err!r}"
         )
         mock_run.assert_called_once_with(["git", "diff", "--quiet"], REPO)
+
+    def test_a_diff_that_never_started_is_an_error_not_dirty(self) -> None:
+        """A launch failure is the unknown answer, never a dirty worktree.
+
+        ``process.run`` reports a launch failure with the synthetic status
+        ``1``, which ``git diff --quiet`` also uses for a dirty worktree.
+        Reading that status as dirty would report a repository Git never
+        inspected as having uncommitted work, so the flag decides first.
+        """
+        unlaunched = process_mod.LaunchedProcess(
+            args=["git", "diff", "--quiet"],
+            returncode=1,
+            stdout="",
+            stderr="cannot enter the repository",
+            launched=False,
+        )
+        with mock.patch.object(git_mod, "run", return_value=unlaunched) as run:
+            dirty, err = git_mod.has_uncommitted_changes(REPO)
+
+        assert dirty is None, (
+            f"a launch failure must be unknown, not dirty, got {dirty!r}"
+        )
+        assert err is not None, "a launch failure must be reported as an error"
+        assert "could not be started" in str(err), (
+            f"expected the launch failure in the message but got {err!r}"
+        )
+        assert run.call_count == 1, (
+            "the first failed query must stop the check, not fall through to"
+            " the staged-diff query"
+        )
+
+    def test_a_staged_diff_launch_failure_is_also_an_error(self) -> None:
+        """The staged-diff query gets the same launch-failure handling."""
+        launched = process_mod.LaunchedProcess(
+            args=["git", "diff", "--quiet"], returncode=0, launched=True
+        )
+        unlaunched = process_mod.LaunchedProcess(
+            args=["git", "diff", "--cached", "--quiet"],
+            returncode=1,
+            stderr="cannot enter the repository",
+            launched=False,
+        )
+        with mock.patch.object(git_mod, "run", side_effect=[launched, unlaunched]):
+            dirty, err = git_mod.has_uncommitted_changes(REPO)
+
+        assert dirty is None
+        assert err is not None
+        assert "git diff --cached --quiet" in str(err), (
+            f"the failed query must be named, got {err!r}"
+        )
 
     def test_ls_files_error(self) -> None:
         """ls-files failure -> None + error."""

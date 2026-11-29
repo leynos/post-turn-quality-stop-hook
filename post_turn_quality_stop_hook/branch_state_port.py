@@ -7,8 +7,8 @@ as callables bound at the composition root. A test therefore decides every gate
 from prepared answers, with no Git, GitHub, subprocess, or template rendering.
 
 The types here carry no transport behaviour. ``GitBranchState`` in
-:mod:`.branch_state_git` is the production implementation, and the entry point
-is the only place that builds it.
+:mod:`.branch_state_git` is the production implementation, bound to the root
+preparation resolved, and the entry point is the only place that builds it.
 """
 
 from __future__ import annotations
@@ -38,19 +38,24 @@ class BranchState(typ.Protocol):
     with a :class:`~.errors.HookError` when the question could not be answered.
     A gate reads those answers and never imports the adapter that produced
     them.
+
+    The implementation binds the repository root when it is constructed, so no
+    method takes a repository path. That matches
+    :class:`~.repository_port.RepositoryOperations`: every port a gate receives
+    answers about the checkout this invocation examines, and the composition
+    root decides which checkout that is.
     """
 
-    def current_branch(self, repo: Path) -> tuple[str | None, HookError | None]:
+    def current_branch(self) -> tuple[str | None, HookError | None]:
         """Return the checked-out branch, or ``None`` for a detached HEAD."""
         ...
 
-    def head_commit(self, repo: Path) -> tuple[str | None, HookError | None]:
+    def head_commit(self) -> tuple[str | None, HookError | None]:
         """Return the commit ``HEAD`` names, or an error."""
         ...
 
-    def ensure_remote_branch_ref(  # ruff:ignore[too-many-arguments]  # mirrors the Git helper the port exposes.
+    def ensure_remote_branch_ref(  # mirrors the Git helper the port exposes.
         self,
-        repo: Path,
         remote: str,
         branch: str,
         *,
@@ -61,20 +66,18 @@ class BranchState(typ.Protocol):
         ...
 
     def merge_base(
-        self, repo: Path, ref: str, *, commit: str = "HEAD"
+        self, ref: str, *, commit: str = "HEAD"
     ) -> tuple[str | None, HookError | None]:
         """Return the merge base of ``ref`` and ``commit``."""
         ...
 
     def is_ancestor(
-        self, repo: Path, ancestor: str, descendant: str
+        self, ancestor: str, descendant: str
     ) -> tuple[bool | None, HookError | None]:
         """Return whether one commit is an ancestor of another."""
         ...
 
-    def remote_url(
-        self, repo: Path, remote: str
-    ) -> tuple[str | None, HookError | None]:
+    def remote_url(self, remote: str) -> tuple[str | None, HookError | None]:
         """Return the configured URL of ``remote``."""
         ...
 
@@ -111,7 +114,7 @@ class BranchGatePorts:
     Attributes
     ----------
     branch_state
-        Git branch-state questions the gates ask.
+        Git branch-state questions, bound to the resolved repository root.
     lookup_pull_request
         Open-pull-request lookup with its timeout already bound.
     enumerate_build_targets

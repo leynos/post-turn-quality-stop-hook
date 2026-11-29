@@ -8,15 +8,13 @@ and parses build-tool output.
 from __future__ import annotations
 
 import dataclasses
-import os
-import shutil
 import typing as typ
 
 from post_turn_quality_stop_hook.errors import HookError
+from post_turn_quality_stop_hook.launch_status import LAUNCH_FAILURE_STATUS
 from post_turn_quality_stop_hook.process import (
-    LAUNCH_FAILURE_STATUS,
     LaunchedProcess,
-    _subprocess_env,
+    is_executable_available,
     run,
 )
 
@@ -353,19 +351,6 @@ def get_build_targets(repo: Path, driver: BuildDriver) -> TargetEnumeration:
     return get_make_targets(repo)
 
 
-def _is_executable_available(executable: str) -> bool:
-    """Return whether an executable can be invoked.
-
-    Driver selection runs before the quality stage and has no composition
-    root of its own, so this call site names the environment it reads instead
-    of relying on a hidden default inside the environment builder. The
-    enriched ``PATH`` a child command would receive decides availability, so
-    the answer matches the command the selected driver will run.
-    """
-    path = _subprocess_env(environ=os.environ)["PATH"]
-    return shutil.which(executable, path=path) is not None
-
-
 def _driver_error(driver: BuildDriver, *, reason: str) -> HookError:
     """Format a build-driver selection error."""
     return HookError("select_build_driver", f"Cannot use {driver.name}: {reason}")
@@ -406,10 +391,10 @@ def select_build_driver(
         make=make,
         has_netsukefile=(repo / netsuke.manifest).is_file(),
         has_makefile=(repo / make.manifest).is_file(),
-        has_netsuke=_is_executable_available(netsuke.executable),
-        has_make=_is_executable_available(make.executable),
+        has_netsuke=is_executable_available(netsuke.executable),
+        has_make=is_executable_available(make.executable),
         has_unusable_netsukefile=(repo / netsuke.manifest).is_file()
-        and not _is_executable_available(netsuke.executable),
+        and not is_executable_available(netsuke.executable),
     )
     if requested_driver == "netsuke":
         result = _select_required_driver(repo, netsuke)
@@ -486,6 +471,6 @@ def _select_required_driver(repo: Path, driver: BuildDriver) -> BuildDriver | Ho
     """
     if not (repo / driver.manifest).is_file():
         return _driver_error(driver, reason=f"{driver.manifest} is missing")
-    if not _is_executable_available(driver.executable):
+    if not is_executable_available(driver.executable):
         return _driver_error(driver, reason=f"{driver.executable} not found")
     return dataclasses.replace(driver, selection_reason=EXPLICIT_DRIVER_REASON)

@@ -41,7 +41,6 @@ from post_turn_quality_stop_hook.branch_gates import (
 )
 from post_turn_quality_stop_hook.driver import (
     BuildDriver,
-    _is_executable_available,
     get_build_targets,
     select_build_driver,
 )
@@ -49,15 +48,6 @@ from post_turn_quality_stop_hook.errors import HookError
 from post_turn_quality_stop_hook.execution import run_build_targets
 from post_turn_quality_stop_hook.fetch_observation import ObserverFetchObserver
 from post_turn_quality_stop_hook.formatting import block_and_print
-from post_turn_quality_stop_hook.git import (
-    ensure_base_ref,
-    get_upstream_ref,
-    has_uncommitted_changes,
-    has_unpushed_commits,
-    merge_base,
-    repo_root,
-)
-from post_turn_quality_stop_hook.git_facts import collect_git_facts
 from post_turn_quality_stop_hook.observer import observer_for
 from post_turn_quality_stop_hook.quality import (
     QualityStage,
@@ -70,6 +60,7 @@ from post_turn_quality_stop_hook.repository_facts import observe_repository_fact
 from post_turn_quality_stop_hook.state import (
     BranchStateGateDecision,
     CategorySelection,
+    GitFacts,
     HookState,
     PreparationBlock,
     PreparationReady,
@@ -84,9 +75,13 @@ if typ.TYPE_CHECKING:
     from pathlib import Path
 
     from post_turn_quality_stop_hook.branch_state_port import BranchGatePorts
+    from post_turn_quality_stop_hook.compush import compush_check as compush_check
     from post_turn_quality_stop_hook.config import Config
-    from post_turn_quality_stop_hook.git_facts import GitFacts
     from post_turn_quality_stop_hook.observer import PipelineObserver
+    from post_turn_quality_stop_hook.preparation_port import (
+        RepositoryPreparation,
+        RepositoryPreparationFactory,
+    )
     from post_turn_quality_stop_hook.repository_facts import RepositoryFactsSource
     from post_turn_quality_stop_hook.repository_port import (
         RepositoryOperations,
@@ -111,6 +106,25 @@ __all__ = [
     "uncommitted_changes_gate",
     "unpushed_commits_gate",
 ]
+
+
+def __getattr__(name: str) -> object:
+    """Resolve the legacy ``compush_check`` helper on first use.
+
+    The helper is three direct Git queries, so it lives in
+    :mod:`.compush` rather than here: this module decides the gate order and
+    must not import the Git adapter. A lazy re-export keeps the historical
+    ``post_turn_quality_stop_hook.pipeline.compush_check`` path importable
+    without that import.
+    """
+    if name == "compush_check":
+        from post_turn_quality_stop_hook.compush import (
+            compush_check as legacy_compush_check,
+        )
+
+        return legacy_compush_check
+    message = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(message)
 
 
 def _blocked_preparation(
@@ -139,10 +153,10 @@ def _missing_repository(error: HookError | None) -> bool:
 
 
 def _prepare_repository(
-    state: HookState, start_cwd: Path
+    state: HookState, start_cwd: Path, preparation: RepositoryPreparation
 ) -> Path | PreparationStop | PreparationBlock:
     """Resolve the repository root or a quiet stop/block outcome."""
-    repo, err = repo_root(start_cwd)
+    repo, err = preparation.repository_root(start_cwd)
     if repo is not None:
         return repo
     if not start_cwd.exists() or _missing_repository(err):
@@ -154,13 +168,13 @@ def _prepare_repository(
     )
 
 
-def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments]  # start directory, base ref, fetch policy, config and observer are distinct inputs.
+def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments]  # start directory, base ref, fetch policy, config and ports are distinct inputs.
     start_cwd: Path,
     base_ref: str,
     *,
     always_fetch: bool,
     config: Config,
-    observer: PipelineObserver,
+    preparation: RepositoryPreparation,
     repository_operations_for: RepositoryOperationsFactory,
 ) -> PreparationReady | PreparationStop | PreparationBlock:
     """Prepare repository state for ``run_stop_checks``.
@@ -175,10 +189,12 @@ def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments]  # start directo
         Whether to always fetch the base ref.
     config
         Merged hook configuration used for primary remote resolution.
-    observer
-        Receives any fetch command the base-ref check actually runs. It is
-        required, so no caller silently drops the fetch it performed; a caller
-        that does not observe passes a ``NullObserver``.
+    preparation
+        Repository questions preparation asks. The Git adapter arrives from
+        the entry point, bound to the run's observer, so this module probes no
+        executable and imports no Git helper and a test supplies prepared
+        answers. The base-ref fetch it runs is reported through the observer
+        the adapter was built with.
     repository_operations_for
         Builds the repository-operations port for the resolved root. The entry
         point supplies the Git adapter, so this module asks which paths
@@ -194,27 +210,26 @@ def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments]  # start directo
     """
     state = HookState(base_ref=base_ref)
 
-    if not _is_executable_available("git"):
+    if not preparation.git_available():
         return _blocked_preparation(
             state,
             HookError("prepare_run_stop_checks", "git not found on PATH"),
             reason="git not found on PATH",
         )
 
-    match _prepare_repository(state, start_cwd):
+    match _prepare_repository(state, start_cwd, preparation):
         case PreparationStop() | PreparationBlock() as outcome:
             return outcome
         case repo:
             pass
 
-    facts = collect_git_facts(repo, config)
+    facts = preparation.collect_facts(repo, config)
     state = dataclasses.replace(state, git_facts=facts)
-    ok, err, fetched = ensure_base_ref(
+    ok, err, fetched = preparation.ensure_base_ref(
         repo,
         base_ref,
         always_fetch=always_fetch,
         primary_remote=facts.primary_remote or "origin",
-        observer=ObserverFetchObserver(observer),
     )
     state = dataclasses.replace(state, fetched=fetched)
     if not ok:
@@ -225,7 +240,7 @@ def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments]  # start directo
             repo=repo,
         )
 
-    base_commit, err = merge_base(repo, base_ref)
+    base_commit, err = preparation.merge_base(repo, base_ref)
     if base_commit is None:
         return _blocked_preparation(
             state,
@@ -249,45 +264,7 @@ def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments]  # start directo
     return PreparationReady(state=state, repo=repo)
 
 
-def compush_check(repo: Path) -> int:
-    """Retain the historical commit/push reminder for downstream imports.
-
-    This compatibility helper is not part of ``run_stop_checks``. The active
-    hook uses its separate configuration-driven branch-state gates.
-
-    Parameters
-    ----------
-    repo
-        Repository root path.
-
-    Returns
-    -------
-    int
-        Exit code for the hook (always zero per the legacy contract).
-
-    """
-    upstream, _err = get_upstream_ref(repo)
-    upstream_name = upstream or "origin (upstream not configured)"
-
-    dirty, err = has_uncommitted_changes(repo)
-    if err is not None:
-        return 0
-    if dirty:
-        formatting.emit_block_payload(f"Please commit and push to {upstream_name}")
-        return 0
-
-    if upstream is None:
-        return 0
-
-    ahead, err = has_unpushed_commits(repo, upstream)
-    if err is not None or not ahead:
-        return 0
-
-    formatting.emit_block_payload(f"Please push committed changes to {upstream_name}")
-    return 0
-
-
-def pr_rebase_check(  # ruff:ignore[too-many-arguments]  # repository, state, options, observer and gate ports are distinct inputs.
+def pr_rebase_check(  # ruff:ignore[too-many-arguments]  # state, options, observer and gate ports are distinct inputs.
     repo: Path,
     state: HookState,
     options: StopCheckOptions,
@@ -305,14 +282,18 @@ def pr_rebase_check(  # ruff:ignore[too-many-arguments]  # repository, state, op
     Parameters
     ----------
     repo
-        Repository path.
+        Repository path the target reader is bound to. The gate's own questions
+        go through the ports, which the composition root bound to the same
+        root.
     state
         Hook state containing collected Git facts.
     options
         Runtime options and configuration used for PR lookup.
     observer
-        Receives the gate's outcome and the base fetch it runs. It is required,
-        so a caller cannot drop the outcome this gate is the only reporter of.
+        Receives the gate's outcome. It is required, so a caller cannot drop
+        the outcome this gate is the only reporter of. The base fetch is
+        reported through the branch-state adapter, which the entry point bound
+        to this same observer.
     ports
         Gate adapters the composition root bound: the branch-state questions,
         the pull-request lookup with its timeout, and the target reader.
@@ -324,7 +305,6 @@ def pr_rebase_check(  # ruff:ignore[too-many-arguments]  # repository, state, op
 
     """
     outcome: PrRebaseDecision = pr_rebase_decision(
-        repo,
         state,
         options,
         branch_state=ports.branch_state,
@@ -545,7 +525,6 @@ def run_branch_state_gates(  # ruff:ignore[too-many-arguments]  # repo, state, o
         return 0
     with observation.record_stage_start(observer, "gate_unpushed_commits"):
         refresh = refresh_upstream_head(
-            repo,
             state.git_facts,
             options,
             upstream_source,
@@ -576,7 +555,8 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
         [Path, GitFacts | None, PipelineObserver], UpstreamHeadSource
     ],
     *,
-    branch_gate_ports: BranchGatePorts,
+    branch_gate_ports_for: cabc.Callable[[Path], BranchGatePorts],
+    preparation_for: RepositoryPreparationFactory,
     repository_facts_source: RepositoryFactsSource,
     repository_operations_for: RepositoryOperationsFactory,
     invocation: InvocationLog | None = None,
@@ -597,11 +577,17 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
         the run's observer. The entry point supplies it, which keeps this
         module free of the upstream adapter and lets a caller substitute
         another implementation.
-    branch_gate_ports
-        Branch-state, pull-request and build-target adapters the entry point
-        bound. They keep the gate module free of Git, GitHub, driver and
-        template imports, and let a test decide every gate from prepared
-        answers.
+    branch_gate_ports_for
+        Builds the branch-state, pull-request and build-target adapters for the
+        prepared root. The entry point supplies the factory, so the branch-state
+        adapter can bind the root preparation resolved rather than a path the
+        gate functions pass around. They keep the gate module free of Git,
+        GitHub, driver and template imports, and let a test decide every gate
+        from prepared answers.
+    preparation_for
+        Builds the repository questions preparation asks. The entry point
+        supplies the Git adapter, so this module probes no executable and
+        imports no Git helper; a test supplies prepared answers.
     repository_facts_source
         Query port for the log-only repository facts. The entry point supplies
         the Git adapter, so the observation's domain unit depends only on the
@@ -628,13 +614,14 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
 
     """
     observer = observer_for(invocation or InvocationLog(), warn=warn)
+    preparation = preparation_for(observer)
     with observation.record_stage_start(observer, "prepare"):
         match prepare_run_stop_checks(
             start_cwd,
             base_ref,
             always_fetch=options.always_fetch,
             config=options.config,
-            observer=observer,
+            preparation=preparation,
             repository_operations_for=repository_operations_for,
         ):
             case PreparationStop():
@@ -670,6 +657,6 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
             options,
             upstream_source,
             observer=observer,
-            ports=branch_gate_ports,
+            ports=branch_gate_ports_for(repo),
             repository=repository,
         )

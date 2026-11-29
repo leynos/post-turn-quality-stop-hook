@@ -16,7 +16,7 @@ from post_turn_quality_stop_hook import process as process_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook import upstream as upstream_mod
 from post_turn_quality_stop_hook.config import Config
-from post_turn_quality_stop_hook.git_facts import GitFacts
+from post_turn_quality_stop_hook.state import GitFacts
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -111,7 +111,6 @@ class TestGitUpstreamHeadSource:
             ),
         ):
             refresh = branch_gates_mod.refresh_upstream_head(
-                REPO,
                 facts,
                 options,
                 source,

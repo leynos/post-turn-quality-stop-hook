@@ -116,6 +116,34 @@ class TestObservedFetch:
             "the failed launch must finish the record with the synthetic status"
         )
 
+    def test_a_returned_launch_failure_reports_the_synthetic_status(self) -> None:
+        """A runner that returns a launch failure also records the sentinel.
+
+        ``process.run`` answers a launch failure with a returned result whose
+        status is the routine failure value ``1``. The record must say the
+        command never started rather than attribute that status to a fetch.
+        """
+
+        def runner(
+            cmd: list[str], _repo: Path, *, timeout: float | None = None
+        ) -> subprocess.CompletedProcess[str]:
+            """Return the synthetic launch-failure result."""
+            del timeout
+            return process_mod.LaunchedProcess(
+                args=cmd, returncode=1, stderr="boom", launched=False
+            )
+
+        observer = _RecordingFetchObserver()
+        settings = upstream_mod.FetchOptions(on_warning=_no_warnings, observer=observer)
+
+        upstream_mod._observed_fetch(runner, ["git", "fetch"], REPO, settings)
+
+        assert observer.starts == 1, "the fetch must have been reported as started"
+        assert observer.finishes == [(None, FETCH_LAUNCH_FAILURE_STATUS)], (
+            "a returned launch failure must finish the record with the synthetic"
+            " status, not the routine status 1"
+        )
+
 
 # ---------------------------------------------------------------------------
 # fetch_upstream_head

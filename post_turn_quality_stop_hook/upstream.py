@@ -23,7 +23,7 @@ from post_turn_quality_stop_hook.git import (
     has_unpushed_commits,
     remote_names,
 )
-from post_turn_quality_stop_hook.process import run
+from post_turn_quality_stop_hook.process import LaunchedProcess, run
 from post_turn_quality_stop_hook.redaction import (
     redact_remote_safely,
     redact_text_safely,
@@ -33,8 +33,8 @@ from post_turn_quality_stop_hook.upstream_port import UpstreamComparison
 if typ.TYPE_CHECKING:
     from pathlib import Path
 
-    from post_turn_quality_stop_hook.git_facts import GitFacts
     from post_turn_quality_stop_hook.observer import CommandToken
+    from post_turn_quality_stop_hook.state import GitFacts
 
 __all__ = [
     "FetchOptions",
@@ -205,11 +205,12 @@ def _observed_fetch(
 
     The token and the observer that issued it stay together, so a token is
     never paired with an absent observer. A runner that cannot start the
-    transport raises ``OSError`` instead of returning a result. The record is
-    still finished, so it never claims a command that started and never ended,
-    but with the documented synthetic status rather than one a real ``git
-    fetch`` could report. The exception is re-raised for the caller's
-    launch-failure handling.
+    transport raises ``OSError`` instead of returning a result, and a runner
+    that reports a launch failure through a returned result marks it on the
+    result. Either way the record is still finished, so it never claims a
+    command that started and never ended, but with the documented synthetic
+    status rather than one a real ``git fetch`` could report. A raised
+    exception is re-raised for the caller's launch-failure handling.
     """
     observed = settings.observer
     token = observed.fetch_started() if observed is not None else None
@@ -220,7 +221,15 @@ def _observed_fetch(
             observed.fetch_finished(token, FETCH_LAUNCH_FAILURE_STATUS)
         raise
     if observed is not None:
-        observed.fetch_finished(token, fetch.returncode)
+        # A returned launch failure also carries a synthetic status of 1, the
+        # same value a failed ``git fetch`` reports. The flag separates them,
+        # so the record names the shared "no child answered" status instead of
+        # attributing a failure to a fetch that never started.
+        launched = not (isinstance(fetch, LaunchedProcess) and not fetch.launched)
+        observed.fetch_finished(
+            token,
+            fetch.returncode if launched else FETCH_LAUNCH_FAILURE_STATUS,
+        )
     return fetch
 
 

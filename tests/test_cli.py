@@ -15,8 +15,8 @@ if typ.TYPE_CHECKING:
 import pytest
 from decision_log_support import _finish_record, _read_records
 
+from post_turn_quality_stop_hook import git as git_mod
 from post_turn_quality_stop_hook import hook
-from post_turn_quality_stop_hook import pipeline as pipeline_mod
 from post_turn_quality_stop_hook.config import Config
 from post_turn_quality_stop_hook.errors import HookError
 from post_turn_quality_stop_hook.repository_git import GitRepositoryOperations
@@ -531,7 +531,7 @@ class TestMain:
             mock.patch("sys.stdin", io.StringIO("")),
             mock.patch("shutil.which", return_value="/usr/bin/git"),
             mock.patch.object(
-                pipeline_mod,
+                git_mod,
                 "repo_root",
                 return_value=(None, HookError("repo_root", "not a git repository")),
             ),
@@ -552,9 +552,7 @@ class TestMain:
             mock.patch("sys.argv", ["post-turn-quality-stop-hook"]),
             mock.patch("sys.stdin", io.StringIO("")),
             mock.patch("shutil.which", return_value="/usr/bin/git"),
-            mock.patch.object(
-                pipeline_mod, "repo_root", return_value=(None, "not a repo")
-            ),
+            mock.patch.object(git_mod, "repo_root", return_value=(None, "not a repo")),
         ):
             rc = hook.main()
         assert rc == 0, f"expected exit 0 but got {rc!r}"
@@ -766,7 +764,8 @@ class TestMain:
             "origin/main",
             options,
             mock.ANY,
-            branch_gate_ports=mock.ANY,
+            branch_gate_ports_for=mock.ANY,
+            preparation_for=mock.ANY,
             repository_facts_source=mock.ANY,
             repository_operations_for=hook.GitRepositoryOperations,
             invocation=mock.ANY,

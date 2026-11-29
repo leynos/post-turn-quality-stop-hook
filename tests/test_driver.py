@@ -14,7 +14,7 @@ from quality_support import enumerated
 
 from post_turn_quality_stop_hook import driver as driver_mod
 from post_turn_quality_stop_hook import execution as exec_mod
-from post_turn_quality_stop_hook import process as process_mod
+from post_turn_quality_stop_hook import launch_status as launch_status_mod
 from post_turn_quality_stop_hook import quality as quality_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook.errors import HookError
@@ -255,9 +255,9 @@ class TestGetNetsukeTargets:
         assert "netsuke not found on PATH" in str(targets), (
             f"expected missing-executable error but got {targets!r}"
         )
-        assert enumeration.recorded_exit_status == process_mod.LAUNCH_FAILURE_STATUS, (
-            "a command that never started has no child status to record"
-        )
+        assert (
+            enumeration.recorded_exit_status == launch_status_mod.LAUNCH_FAILURE_STATUS
+        ), "a command that never started has no child status to record"
 
     def test_returns_a_launch_failure_when_the_executable_cannot_run(self) -> None:
         """PermissionError -> error message, no targets, launch-failure status."""
@@ -277,9 +277,9 @@ class TestGetNetsukeTargets:
         assert enumeration.launched is False, (
             "an executable that never ran must not be reported as launched"
         )
-        assert enumeration.recorded_exit_status == process_mod.LAUNCH_FAILURE_STATUS, (
-            "a launch failure is not a child status"
-        )
+        assert (
+            enumeration.recorded_exit_status == launch_status_mod.LAUNCH_FAILURE_STATUS
+        ), "a launch failure is not a child status"
 
     def test_any_launch_os_error_becomes_a_launch_failure(self) -> None:
         """Every ``OSError`` from launching is a launch failure, not a crash.
@@ -301,9 +301,9 @@ class TestGetNetsukeTargets:
             f"the message must name the executable that failed: {targets!r}"
         )
         assert enumeration.launched is False
-        assert enumeration.recorded_exit_status == process_mod.LAUNCH_FAILURE_STATUS, (
-            "a command that never started has no child status to record"
-        )
+        assert (
+            enumeration.recorded_exit_status == launch_status_mod.LAUNCH_FAILURE_STATUS
+        ), "a command that never started has no child status to record"
 
     def test_a_working_directory_failure_names_the_directory(self) -> None:
         """A refused working directory is named instead of the executable."""

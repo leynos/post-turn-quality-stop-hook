@@ -72,25 +72,22 @@ class FakeBranchState:
         self.remote_error = remote_error
         self.calls: list[str] = []
 
-    def current_branch(self, repo: Path) -> tuple[str | None, HookError | None]:
+    def current_branch(self) -> tuple[str | None, HookError | None]:
         """Return the prepared branch answer, or the next scripted one."""
-        del repo
         self.calls.append("current_branch")
         if self._branches is not None:
             return next(self._branches), self.branch_error
         return self.branch, self.branch_error
 
-    def head_commit(self, repo: Path) -> tuple[str | None, HookError | None]:
+    def head_commit(self) -> tuple[str | None, HookError | None]:
         """Return the prepared commit answer, or the next scripted one."""
-        del repo
         self.calls.append("head_commit")
         if self._commits is not None:
             return next(self._commits), self.commit_error
         return self.commit, self.commit_error
 
-    def ensure_remote_branch_ref(  # ruff:ignore[too-many-arguments]  # mirrors the port it stands in for.
+    def ensure_remote_branch_ref(  # mirrors the port it stands in for.
         self,
-        repo: Path,
         remote: str,
         branch: str,
         *,
@@ -98,32 +95,30 @@ class FakeBranchState:
         observer: FetchReporter | None = None,
     ) -> tuple[bool, HookError | None, bool]:
         """Return the prepared fetch answer and record the request."""
-        del repo, remote, branch, observer
+        del remote, branch, observer
         self.calls.append("ensure_remote_branch_ref")
         error = None if self.fetch_ok else HookError("fetch", "offline")
         return self.fetch_ok, error, always_fetch
 
     def merge_base(
-        self, repo: Path, ref: str, *, commit: str = "HEAD"
+        self, ref: str, *, commit: str = "HEAD"
     ) -> tuple[str | None, HookError | None]:
         """Return the prepared merge base and record the pinned commit."""
-        del repo, ref
+        del ref
         self.calls.append(f"merge_base:{commit}")
         return self.merged, self.merge_error
 
     def is_ancestor(
-        self, repo: Path, ancestor: str, descendant: str
+        self, ancestor: str, descendant: str
     ) -> tuple[bool | None, HookError | None]:
         """Return the prepared ancestry answer."""
-        del repo, ancestor, descendant
+        del ancestor, descendant
         self.calls.append("is_ancestor")
         return self.ancestor, self.ancestor_error
 
-    def remote_url(
-        self, repo: Path, remote: str
-    ) -> tuple[str | None, HookError | None]:
+    def remote_url(self, remote: str) -> tuple[str | None, HookError | None]:
         """Return the prepared remote URL."""
-        del repo, remote
+        del remote
         self.calls.append("remote_url")
         return self.remote, self.remote_error
 

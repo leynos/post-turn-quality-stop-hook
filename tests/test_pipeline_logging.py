@@ -26,6 +26,7 @@ from branch_support import (
 from decision_log_support import _make_log, _settings
 from observer_support import RecordingObserver as _RecordingObserver
 from observer_support import no_warnings as _no_warnings
+from preparation_support import FakePreparation, preparation_factory
 from quality_support import (
     FakeRepositoryOperations,
     UnusedRepositoryFacts,
@@ -35,22 +36,22 @@ from quality_support import (
 from quality_support import command as _command
 
 from post_turn_quality_stop_hook import decision_log as log_mod
+from post_turn_quality_stop_hook import launch_status as launch_status_mod
 from post_turn_quality_stop_hook import observation as observation_mod
 from post_turn_quality_stop_hook import pipeline as pipeline_mod
-from post_turn_quality_stop_hook import process as process_mod
 from post_turn_quality_stop_hook import quality as quality_mod
 from post_turn_quality_stop_hook import repository_facts as facts_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook import upstream_port as upstream_port_mod
 from post_turn_quality_stop_hook.config import Config
 from post_turn_quality_stop_hook.errors import HookError
-from post_turn_quality_stop_hook.git_facts import GitFacts
 from post_turn_quality_stop_hook.observer import (
     NullObserver,
     PipelineObserver,
     observer_for,
 )
 from post_turn_quality_stop_hook.recording import InvocationLog
+from post_turn_quality_stop_hook.state import GitFacts
 
 if typ.TYPE_CHECKING:
     from post_turn_quality_stop_hook.driver import BuildDriver
@@ -58,9 +59,10 @@ if typ.TYPE_CHECKING:
 
 REPO = Path("/fake/repo")
 
-#: Publishes one evaluation makes: the pre-enumeration selection, each started
-#: group, and the final selection.
-_QUALITY_SELECTION_PUBLISHES = 3
+#: Publishes one evaluation makes: the pre-enumeration selection, the
+#: enumerated selection before the first command starts, each started group,
+#: and the final selection.
+_QUALITY_SELECTION_PUBLISHES = 4
 
 
 def _decision_records(state_home: Path) -> list[dict[str, object]]:
@@ -751,7 +753,7 @@ class TestQualityRecording:
         )
 
         assert _events_of(observer, "command_finished") == [
-            ("targets", process_mod.LAUNCH_FAILURE_STATUS)
+            ("targets", launch_status_mod.LAUNCH_FAILURE_STATUS)
         ], "a launch failure must be distinguishable from a status the child returned"
 
     def test_a_build_group_that_never_started_records_the_launch_failure(
@@ -775,7 +777,7 @@ class TestQualityRecording:
         )
 
         assert _events_of(observer, "command_finished") == [
-            ("code", process_mod.LAUNCH_FAILURE_STATUS)
+            ("code", launch_status_mod.LAUNCH_FAILURE_STATUS)
         ], "a group that never started must not be recorded as a child status"
 
     def test_a_started_build_group_keeps_its_own_status(self) -> None:
@@ -1228,7 +1230,8 @@ class TestRunStopChecksLogging:
                 "origin/main",
                 options,
                 _no_upstream_source,
-                branch_gate_ports=gate_ports(),
+                branch_gate_ports_for=lambda _repo: gate_ports(),
+                preparation_for=preparation_factory(FakePreparation(root=REPO)),
                 repository_operations_for=repository_factory(
                     FakeRepositoryOperations()
                 ),
@@ -1267,7 +1270,8 @@ class TestRunStopChecksLogging:
                 "origin/main",
                 options,
                 _no_upstream_source,
-                branch_gate_ports=gate_ports(),
+                branch_gate_ports_for=lambda _repo: gate_ports(),
+                preparation_for=preparation_factory(FakePreparation(root=REPO)),
                 repository_operations_for=repository_factory(
                     FakeRepositoryOperations()
                 ),

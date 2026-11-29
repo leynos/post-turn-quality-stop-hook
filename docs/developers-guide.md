@@ -27,20 +27,22 @@ small pipeline:
    runs before the hook input, the repository, or the configuration is read.
 3. Read hook input and load the configuration, then apply the configured log
    opt-out or retention window and resolve the remaining environment values.
-4. Resolve the repository root from the hook working directory.
-5. Collect best-effort Git facts, including primary remote, upstream ref,
-   configured upstream remote and fully qualified merge ref, and merge-conflict
-   style.
-6. Ensure the configured base ref is resolvable.
-7. Ask the repository-operations port which paths changed from the
-   merge-base with `HEAD`.
-8. Select a build driver.
-9. In automatic driver mode, skip repository quality targets when neither
+4. Ask the preparation port to resolve the repository root from the hook
+   working directory, and to collect best-effort Git facts: the primary remote,
+   upstream ref, configured upstream remote and fully qualified merge ref, and
+   merge-conflict style.
+5. Ask the same port to ensure the configured base ref is resolvable and to
+   compute the merge base with `HEAD`. A fetch the port runs is reported to the
+   run's observer by the adapter the entry point bound.
+6. Ask the repository-operations port which paths changed from that merge
+   base.
+7. Select a build driver.
+8. In automatic driver mode, skip repository quality targets when neither
    `Netsukefile` nor `Makefile` exists.
-10. Map file categories to Make or Netsuke targets that are actually declared.
-11. Run available quality targets and emit a Claude Code blocking response on
+9. Map file categories to Make or Netsuke targets that are actually declared.
+10. Run available quality targets and emit a Claude Code blocking response on
     failure.
-12. Run branch-state gates for uncommitted changes, unpushed commits, protected
+11. Run branch-state gates for uncommitted changes, unpushed commits, protected
     branch commit and push avoidance, and PR rebase requirements.
 
 `pipeline.py` orchestrates these modules; none of them holds the decision log
@@ -66,11 +68,14 @@ or writes standard output on its own:
   command step, `refresh_upstream_head`, collects the comparison the unpushed
   gate decides from.
 - `pipeline.py` owns preparation, driver selection, the order the gates run in,
-  and the emission that follows each decision, and it binds the gate ports'
-  zero-argument callables from the `BranchGatePorts` the entry point supplies.
-  It also wires the concrete runner and enumerator. Every function that reports
-  takes the run's observer as a required argument, so no caller silently drops
-  an outcome.
+  and the emission that follows each decision. Preparation's executable probe,
+  root discovery, fact collection, base-ref fetch, and merge base arrive
+  through the `RepositoryPreparation` port, whose factory receives the run's
+  observer so the base-ref fetch is recorded by the adapter. The gate ports
+  arrive as a factory bound to the resolved root, and the pipeline binds the
+  target reader's repository and driver there. It also wires the concrete
+  runner and enumerator. Every function that reports takes the run's observer
+  as a required argument, so no caller silently drops an outcome.
 - `observation.py` is the pipeline's reporting seam. It turns a gate decision,
   a quality outcome, a stage boundary, a command, or a fixed warning into
   observer events and bounded telemetry, and it holds no logger:
@@ -289,8 +294,11 @@ adapters, all bound once at the composition edge:
   dirtiness is asked through `RepositoryOperations` instead; see the
   repository-operations port section below.
 - `branch_state_git.py` implements that protocol by delegating to `git.py`.
-  `hook.main` builds `GitBranchState` and passes it in the `BranchGatePorts`
-  bundle that `run_stop_checks` forwards to the gates.
+  Like `RepositoryOperations`, it binds the resolved root when it is
+  constructed, so no gate function receives or passes a repository path.
+  `hook.main` supplies `_branch_gate_ports_factory`, which `run_stop_checks`
+  calls once preparation has resolved the root, and the resulting
+  `BranchGatePorts` is forwarded to the gates.
 - The pull-request lookup arrives as a `PullRequestLookup` callable whose
   timeout is bound where the configuration is authoritative, so the gate never
   reads `github_timeout_seconds`. `pull_request.py` holds the
@@ -326,8 +334,8 @@ Preparation and the uncommitted-changes gate ask about the repository through
   `GitRepositoryOperations` as the `RepositoryOperationsFactory` that
   `run_stop_checks` forwards to preparation and the gate phase. The methods
   therefore take no repository path, and the uncommitted-changes gate never
-  sees one. The other branch-state gates keep their path-taking `BranchState`
-  interface.
+  sees one. `BranchState` uses the same root-bound style; see the branch-gate
+  ports section above.
 
 Changed paths are sorted and deduplicated and cover staged, unstaged, and
 non-ignored untracked files. The port deliberately accepts no path to exclude,
@@ -344,6 +352,32 @@ pipeline tests inject `FakeRepositoryOperations`, so a policy test decides from
 prepared answers and can prove an avoided query — for example, that a protected
 branch is never asked about dirtiness — from the recorded call list.
 [ADR-004](adrs/adr-004-repository-operations-port.md) records the decision.
+
+### Preparation port
+
+Preparation needs four questions that are not the repository-operations port's
+job, because they either precede the root or describe the run rather than the
+checkout:
+
+- `preparation_port.py` declares `RepositoryPreparation`: whether Git is
+  executable, which worktree contains a start directory, the best-effort Git
+  facts, the base-ref check, and the merge base. It is process-bound rather
+  than root-bound, because the root it must answer about is what it discovers;
+  after discovery every question receives that resolved root as a value. The
+  `RepositoryPreparationFactory` takes the run's `PipelineObserver`, so the
+  adapter, not the pipeline, wires the fetch reporter the base-ref fetch
+  reports through.
+- `preparation_git.py` implements the port with
+  `process.is_executable_available`, `git.py`, `git_facts.py`, and
+  `fetch_observation.py`. `hook.main` supplies `GitRepositoryPreparation` as
+  the factory `run_stop_checks` calls once it has built the run's observer.
+- `GitFacts` lives in `state.py` rather than `git_facts.py`, so the pipeline
+  and the gates can name the value without importing the module that collects
+  it with Git.
+
+`tests/test_pipeline.py` proves the pipeline imports only the ports, never a
+concrete Git or process adapter, and `tests/preparation_support.py` supplies
+the prepared answers the pipeline tests use.
 
 ### Subprocess timeouts
 

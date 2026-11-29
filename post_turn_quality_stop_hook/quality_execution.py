@@ -13,7 +13,6 @@ from __future__ import annotations
 import typing as typ
 
 from post_turn_quality_stop_hook import observation
-from post_turn_quality_stop_hook.process import LAUNCH_FAILURE_STATUS
 from post_turn_quality_stop_hook.quality_policy import BuildTargetRequest
 
 if typ.TYPE_CHECKING:
@@ -111,10 +110,9 @@ def _run_build_group(stage: QualityStage, request: BuildTargetRequest) -> Comman
 def _recorded_status(result: CommandResult) -> int:
     """Status a command record should carry for one build-group result.
 
-    A group whose executable never started has no child status. Recording its
-    synthetic status would make it indistinguishable from a child that started
-    and exited with that number, so the shared launch-failure value is
-    recorded instead, exactly as ``TargetEnumeration.recorded_exit_status``
-    does for the enumerating command.
+    The domain value decides it: a group whose executable never started has no
+    child status, so it reports the shared launch-failure value instead of its
+    synthetic one. That keeps "did not run" distinct from "ran and exited with
+    the same number" without this unit importing the process adapter.
     """
-    return int(result.exit_code) if result.launched else LAUNCH_FAILURE_STATUS
+    return result.recorded_exit_status

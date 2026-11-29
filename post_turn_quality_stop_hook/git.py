@@ -15,11 +15,8 @@ from post_turn_quality_stop_hook.errors import HookError
 from post_turn_quality_stop_hook.fetch_port import (  # ruff:ignore[typing-only-first-party-import]  # re-exported for callers of this adapter.
     FetchObserver,
 )
-from post_turn_quality_stop_hook.process import (
-    LAUNCH_FAILURE_STATUS,
-    LaunchedProcess,
-    run,
-)
+from post_turn_quality_stop_hook.launch_status import LAUNCH_FAILURE_STATUS
+from post_turn_quality_stop_hook.process import LaunchedProcess, run
 
 if typ.TYPE_CHECKING:
     import subprocess
@@ -605,6 +602,19 @@ def has_uncommitted_changes(repo: Path) -> tuple[bool | None, HookError | None]:
         ["git", "diff", "--cached", "--quiet"],
     ):
         p = run(args, repo)
+        if isinstance(p, LaunchedProcess) and not p.launched:
+            # A synthetic result also carries status 1, which a launched
+            # ``git diff --quiet`` uses to report a dirty worktree. Reading
+            # that status would report a repository Git never inspected as
+            # dirty, so the launch failure is reported as the unknown answer
+            # it is.
+            return (
+                None,
+                HookError(
+                    "has_uncommitted_changes",
+                    f"{' '.join(args)} could not be started: {p.stderr.strip()}",
+                ),
+            )
         if p.returncode == 1:
             return True, None
         if p.returncode != 0:

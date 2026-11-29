@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import signal
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
 import time
@@ -17,13 +18,6 @@ from pathlib import Path
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-
-
-#: Status recorded for a command that could not be started. A real status is
-#: either a wait status in 0-255 or the negative signal number that killed the
-#: child, so this value cannot be mistaken for either. A record that carries it
-#: says "no child answered", which is different from a child that failed.
-LAUNCH_FAILURE_STATUS = -256
 
 
 def _home_for(environ: cabc.Mapping[str, str], home: Path | None) -> Path | None:
@@ -112,6 +106,19 @@ def _subprocess_env(
     env.pop("CLICOLOR_FORCE", None)
     env["NO_COLOR"] = "1"
     return env
+
+
+def is_executable_available(executable: str) -> bool:
+    """Return whether an executable can be invoked from this process.
+
+    The enriched ``PATH`` a child command would receive decides availability,
+    so the answer matches the command a caller will start. The environment
+    builder adds no tool directories and returns no ``PATH`` when the process
+    names no home; the standard search path is then used, as :func:`shutil.which`
+    does by default, rather than the lookup failing with a missing key.
+    """
+    path = _subprocess_env(environ=os.environ).get("PATH", os.defpath)
+    return shutil.which(executable, path=path) is not None
 
 
 #: Seconds a timed-out command is given to exit after ``SIGTERM`` before the

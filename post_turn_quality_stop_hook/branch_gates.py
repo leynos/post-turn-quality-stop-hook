@@ -11,8 +11,10 @@ The module imports no adapter. Git branch-state questions arrive through the
 uncommitted gate asks through the :class:`~.repository_port.RepositoryOperations`
 port, the pull-request lookup and the build-target reader arrive as callables,
 and a block names the template and domain facts it would render rather than
-rendering them. The entry point binds the concrete adapters, so a test decides
-every gate from prepared answers.
+rendering them. Both ports bind the repository root when the composition root
+builds them, so no gate function receives or passes a repository path. The
+entry point binds the concrete adapters, so a test decides every gate from
+prepared answers.
 
 Neither port accepts a path to exclude, and no gate is told where the decision
 log lives. Excluding a storage location from a changed-path or dirtiness answer
@@ -43,7 +45,6 @@ from post_turn_quality_stop_hook.upstream_label import upstream_label
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
-    from pathlib import Path
 
     from post_turn_quality_stop_hook.branch_state_port import (
         BranchState,
@@ -51,9 +52,9 @@ if typ.TYPE_CHECKING:
         TargetAvailability,
     )
     from post_turn_quality_stop_hook.fetch_port import FetchReporter
-    from post_turn_quality_stop_hook.git_facts import GitFacts
     from post_turn_quality_stop_hook.pull_request import PullRequestSummary
     from post_turn_quality_stop_hook.repository_port import RepositoryOperations
+    from post_turn_quality_stop_hook.state import GitFacts
     from post_turn_quality_stop_hook.upstream_port import (
         UpstreamComparison,
         UpstreamHeadSource,
@@ -137,8 +138,7 @@ def uncommitted_changes_gate(
     )
 
 
-def refresh_upstream_head(  # ruff:ignore[too-many-arguments]  # repository, facts, options, the upstream port and the branch-state port are distinct inputs.
-    repo: Path,
+def refresh_upstream_head(  # the upstream port and the branch-state port are inputs.
     facts: GitFacts | None,
     options: StopCheckOptions,
     source: UpstreamHeadSource,
@@ -156,8 +156,6 @@ def refresh_upstream_head(  # ruff:ignore[too-many-arguments]  # repository, fac
 
     Parameters
     ----------
-    repo
-        Repository path.
     facts
         Collected Git facts, or ``None`` when collection failed.
     options
@@ -166,7 +164,8 @@ def refresh_upstream_head(  # ruff:ignore[too-many-arguments]  # repository, fac
         Refreshed-upstream port supplied by the caller. The entry point builds
         the Git adapter in ``hook.main``; a test supplies a fake one.
     branch_state
-        Git branch-state port the protected-branch preflight asks.
+        Git branch-state port the protected-branch preflight asks, bound to the
+        repository this run examines.
 
     Returns
     -------
@@ -180,7 +179,7 @@ def refresh_upstream_head(  # ruff:ignore[too-many-arguments]  # repository, fac
             gate=gate, outcome="skip", reason="gate disabled by configuration"
         )
 
-    preflight = _unpushed_preflight(repo, facts, options, branch_state)
+    preflight = _unpushed_preflight(facts, options, branch_state)
     if preflight is not None:
         return preflight
 
@@ -195,7 +194,6 @@ def refresh_upstream_head(  # ruff:ignore[too-many-arguments]  # repository, fac
 
 
 def _unpushed_preflight(
-    repo: Path,
     facts: GitFacts | None,
     options: StopCheckOptions,
     branch_state: BranchState,
@@ -229,12 +227,11 @@ def _unpushed_preflight(
         return BranchStateGateDecision(
             gate=gate, outcome="skip", reason="no upstream configured"
         )
-    return _protected_upstream_decision(branch_state, repo, facts, options)
+    return _protected_upstream_decision(branch_state, facts, options)
 
 
 def _protected_upstream_decision(
     branch_state: BranchState,
-    repo: Path,
     facts: GitFacts,
     options: StopCheckOptions,
 ) -> BranchStateGateDecision | None:
@@ -249,7 +246,7 @@ def _protected_upstream_decision(
     """
     gate = "unpushed_commits"
     local_protection = _current_branch_protection(
-        branch_state, repo, options.config.protected_branches
+        branch_state, options.config.protected_branches
     )
     local_decision = _protected_branch_skip_decision(gate, local_protection, "local")
     if local_decision is not None:
@@ -348,10 +345,10 @@ def _repository_branch_protection(
 
 
 def _current_branch_protection(
-    branch_state: BranchState, repo: Path, protected_branches: tuple[str, ...]
+    branch_state: BranchState, protected_branches: tuple[str, ...]
 ) -> BranchProtectionCheck:
     """Return protected-branch status for the current local branch."""
-    branch, err = branch_state.current_branch(repo)
+    branch, err = branch_state.current_branch()
     return _protection_from_answer(branch, err, protected_branches)
 
 
@@ -400,8 +397,7 @@ class PrRebaseDecision:
     target_error: HookError | None = None
 
 
-def pr_rebase_decision(  # ruff:ignore[too-many-arguments]  # the repository, the two prepared values, and the ports are distinct inputs.
-    repo: Path,
+def pr_rebase_decision(  # ruff:ignore[too-many-arguments]  # the state, the two prepared values, and the ports are distinct inputs.
     state: HookState,
     options: StopCheckOptions,
     *,
@@ -414,8 +410,6 @@ def pr_rebase_decision(  # ruff:ignore[too-many-arguments]  # the repository, th
 
     Parameters
     ----------
-    repo
-        Repository path.
     state
         Hook state containing collected Git facts.
     options
@@ -439,7 +433,7 @@ def pr_rebase_decision(  # ruff:ignore[too-many-arguments]  # the repository, th
 
     """
     outcome, context = _pr_rebase_outcome(
-        repo, state, options, branch_state, lookup_pr, fetch_observer
+        state, options, branch_state, lookup_pr, fetch_observer
     )
     if context is None:
         return PrRebaseDecision(
@@ -494,8 +488,7 @@ class _PrRebaseOutcome:
     reason: str
 
 
-def _pr_rebase_outcome(  # ruff:ignore[too-many-arguments,too-many-positional-arguments]  # the repository, the two prepared values, and the ports are distinct inputs.
-    repo: Path,
+def _pr_rebase_outcome(  # ruff:ignore[too-many-arguments,too-many-positional-arguments]  # the prepared values and the ports are distinct inputs.
     state: HookState,
     options: StopCheckOptions,
     branch_state: BranchState,
@@ -509,11 +502,10 @@ def _pr_rebase_outcome(  # ruff:ignore[too-many-arguments,too-many-positional-ar
     a failed base fetch, or an undeterminable ancestry is a skip with its
     reason, so a failed lookup is never mistaken for a passing check.
     """
-    context = _pr_rebase_context(repo, state, options, branch_state, lookup_pr)
+    context = _pr_rebase_context(state, options, branch_state, lookup_pr)
     match context:
         case _PrRebaseComparison(facts=facts, summary=summary) as comparison:
             outcome = _pr_base_is_ahead(
-                repo,
                 facts.primary_remote or "",
                 comparison,
                 branch_state,
@@ -578,8 +570,7 @@ class _PrRebaseSkip:
     reason: str
 
 
-def _pr_rebase_context(  # ruff:ignore[too-many-return-statements,too-many-arguments,too-many-positional-arguments]  # each undetermined step reports its own fixed reason; the repository, prepared values and ports are distinct inputs.
-    repo: Path,
+def _pr_rebase_context(  # ruff:ignore[too-many-return-statements]  # each undetermined step reports its own fixed reason; the prepared values and ports are distinct inputs.
     state: HookState,
     options: StopCheckOptions,
     branch_state: BranchState,
@@ -601,13 +592,13 @@ def _pr_rebase_context(  # ruff:ignore[too-many-return-statements,too-many-argum
     remote = facts.primary_remote
     if remote is None:
         return _PrRebaseSkip(reason="no primary remote")
-    branch, _err = branch_state.current_branch(repo)
+    branch, _err = branch_state.current_branch()
     if branch is None:
         return _PrRebaseSkip(reason="could not determine the current branch")
-    commit, _err = branch_state.head_commit(repo)
+    commit, _err = branch_state.head_commit()
     if commit is None:
         return _PrRebaseSkip(reason="could not determine the current commit")
-    url, _err = branch_state.remote_url(repo, remote)
+    url, _err = branch_state.remote_url(remote)
     if url is None:
         return _PrRebaseSkip(reason="could not determine the remote URL")
     summary = lookup_pr(url, branch)
@@ -632,8 +623,7 @@ def _pr_rebase_facts(
     return facts if facts.primary_remote else None
 
 
-def _pr_base_is_ahead(  # ruff:ignore[too-many-arguments,too-many-positional-arguments]  # the repository, remote, prepared comparison, port and fetch reporter are distinct inputs.
-    repo: Path,
+def _pr_base_is_ahead(  # the remote, comparison, port and reporter are inputs.
     remote: str,
     comparison: _PrRebaseComparison,
     branch_state: BranchState,
@@ -657,7 +647,6 @@ def _pr_base_is_ahead(  # ruff:ignore[too-many-arguments,too-many-positional-arg
     summary = comparison.summary
     checkout = comparison.checkout
     ok, _err, _fetched = branch_state.ensure_remote_branch_ref(
-        repo,
         remote,
         summary.base_branch,
         always_fetch=True,
@@ -669,16 +658,16 @@ def _pr_base_is_ahead(  # ruff:ignore[too-many-arguments,too-many-positional-arg
         )
 
     local_base, _err = branch_state.merge_base(
-        repo, f"{remote}/{summary.base_branch}", commit=checkout.commit
+        f"{remote}/{summary.base_branch}", commit=checkout.commit
     )
     if local_base is None:
         return _PrRebaseOutcome(
             kind="skip", reason="could not compute the pull request merge base"
         )
-    outcome = _pr_base_relation(branch_state, repo, local_base, summary.base_oid)
+    outcome = _pr_base_relation(branch_state, local_base, summary.base_oid)
     if outcome.kind == "skip":
         return outcome
-    if not _checkout_is(branch_state, repo, checkout):
+    if not _checkout_is(branch_state, checkout):
         return _PrRebaseOutcome(
             kind="skip", reason="the checkout changed during the pull request check"
         )
@@ -686,12 +675,12 @@ def _pr_base_is_ahead(  # ruff:ignore[too-many-arguments,too-many-positional-arg
 
 
 def _pr_base_relation(
-    branch_state: BranchState, repo: Path, local_base: str, base_oid: str
+    branch_state: BranchState, local_base: str, base_oid: str
 ) -> _PrRebaseOutcome:
     """Relate the local merge base to the pull request's base commit."""
     if local_base == base_oid:
         return _PrRebaseOutcome(kind="pass", reason="pull request base is not ahead")
-    ancestor, _err = branch_state.is_ancestor(repo, local_base, base_oid)
+    ancestor, _err = branch_state.is_ancestor(local_base, base_oid)
     if ancestor is None:
         return _PrRebaseOutcome(
             kind="skip", reason="could not compare the pull request base"
@@ -701,18 +690,18 @@ def _pr_base_relation(
     return _PrRebaseOutcome(kind="block", reason="pull request base is ahead")
 
 
-def _capture_checkout(branch_state: BranchState, repo: Path) -> _PrCheckout | None:
+def _capture_checkout(branch_state: BranchState) -> _PrCheckout | None:
     """Return the branch and commit checked out now, or ``None`` if unreadable."""
-    branch, _err = branch_state.current_branch(repo)
+    branch, _err = branch_state.current_branch()
     if branch is None:
         return None
-    commit, _err = branch_state.head_commit(repo)
+    commit, _err = branch_state.head_commit()
     if commit is None:
         return None
     return _PrCheckout(branch=branch, commit=commit)
 
 
-def _checkout_is(branch_state: BranchState, repo: Path, checkout: _PrCheckout) -> bool:
+def _checkout_is(branch_state: BranchState, checkout: _PrCheckout) -> bool:
     """Whether the captured branch and commit are still checked out.
 
     The branch is read again after the commit comparison. A checkout that
@@ -721,7 +710,7 @@ def _checkout_is(branch_state: BranchState, repo: Path, checkout: _PrCheckout) -
     gate block for a branch the worktree has already left. Treating a missing
     or different second answer as a failed check makes that race fail closed.
     """
-    if _capture_checkout(branch_state, repo) != checkout:
+    if _capture_checkout(branch_state) != checkout:
         return False
-    branch, _err = branch_state.current_branch(repo)
+    branch, _err = branch_state.current_branch()
     return branch == checkout.branch

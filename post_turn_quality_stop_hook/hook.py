@@ -55,6 +55,7 @@ from post_turn_quality_stop_hook.hook_composition import (
     decision_log_run,
 )
 from post_turn_quality_stop_hook.pipeline import run_stop_checks
+from post_turn_quality_stop_hook.preparation_git import GitRepositoryPreparation
 from post_turn_quality_stop_hook.recording import InvocationLog
 from post_turn_quality_stop_hook.repository_facts_git import GitRepositoryFactsSource
 from post_turn_quality_stop_hook.repository_git import GitRepositoryOperations
@@ -387,7 +388,8 @@ def main(*, clock: Clock | None = None) -> int:
             base_ref,
             options,
             _upstream_source_factory(config),
-            branch_gate_ports=_branch_gate_ports(config),
+            branch_gate_ports_for=_branch_gate_ports_factory(config),
+            preparation_for=GitRepositoryPreparation,
             repository_facts_source=GitRepositoryFactsSource(),
             repository_operations_for=GitRepositoryOperations,
             invocation=InvocationLog(recorder=run.recorder),
@@ -397,12 +399,15 @@ def main(*, clock: Clock | None = None) -> int:
     return exit_code
 
 
-def _branch_gate_ports(config: Config) -> BranchGatePorts:
-    """Bind the branch gates' Git, GitHub and build-target adapters.
+def _branch_gate_ports_factory(
+    config: Config,
+) -> cabc.Callable[[Path], BranchGatePorts]:
+    """Bind the branch gates' adapters for the repository preparation resolved.
 
     This is the composition edge: the timeout and the Make driver are read from
-    the authoritative configuration here, so the gate module receives prepared
-    callables and imports no adapter.
+    the authoritative configuration here, and the branch-state adapter binds
+    the resolved root, so the gate module receives prepared callables and
+    imports no adapter.
     """
 
     def lookup(remote_url: str, branch: str) -> PullRequestSummary | None:
@@ -413,11 +418,15 @@ def _branch_gate_ports(config: Config) -> BranchGatePorts:
         """Read the declared targets the rebase hint decides from."""
         return get_build_targets(repo, driver).available
 
-    return BranchGatePorts(
-        branch_state=GitBranchState(),
-        lookup_pull_request=lookup,
-        enumerate_build_targets=enumerate_targets,
-    )
+    def ports_for(repo: Path) -> BranchGatePorts:
+        """Return the gate ports bound to ``repo``."""
+        return BranchGatePorts(
+            branch_state=GitBranchState(repo),
+            lookup_pull_request=lookup,
+            enumerate_build_targets=enumerate_targets,
+        )
+
+    return ports_for
 
 
 def _early_cli_block(

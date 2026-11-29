@@ -7,20 +7,11 @@ import typing as typ
 from post_turn_quality_stop_hook import execution as exec_mod
 from post_turn_quality_stop_hook.driver import TargetEnumeration
 from post_turn_quality_stop_hook.errors import HookError
-from post_turn_quality_stop_hook.git_facts import GitFacts
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
 
     from post_turn_quality_stop_hook.repository_port import RepositoryOperations
-
-GIT_FACTS = GitFacts(
-    primary_remote="origin",
-    upstream_ref="origin/feature",
-    pr_base_local_ref=None,
-    local_base_commit=None,
-    three_way_merge_is_configured=False,
-)
 
 
 def command(

@@ -26,8 +26,8 @@ if typ.TYPE_CHECKING:
     from pathlib import Path
 
     from post_turn_quality_stop_hook.errors import HookError
-    from post_turn_quality_stop_hook.git_facts import GitFacts
     from post_turn_quality_stop_hook.observer import PipelineObserver
+    from post_turn_quality_stop_hook.state import GitFacts
 
 #: Fixed description of a repository observation that could not run. The
 #: underlying ``OSError`` may carry a filesystem path, so only this text is

@@ -19,9 +19,10 @@ from post_turn_quality_stop_hook import pipeline as pipeline_mod
 from post_turn_quality_stop_hook import process as process_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook import upstream as upstream_mod
+from post_turn_quality_stop_hook.preparation_git import GitRepositoryPreparation
 
 if typ.TYPE_CHECKING:
-    from post_turn_quality_stop_hook.git_facts import GitFacts
+    from post_turn_quality_stop_hook.state import GitFacts
 
 
 def _unused_upstream_source(
@@ -68,7 +69,8 @@ class TestRunOSError:
                 "origin/main",
                 state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
                 _unused_upstream_source,
-                branch_gate_ports=gate_ports(),
+                branch_gate_ports_for=lambda _repo: gate_ports(),
+                preparation_for=GitRepositoryPreparation,
                 repository_facts_source=UnusedRepositoryFacts(),
                 repository_operations_for=UnusedRepositoryOperationsFactory(),
                 warn=_no_warnings,
@@ -77,6 +79,64 @@ class TestRunOSError:
         assert capsys.readouterr().out == "", (
             "expected no hook output when start_cwd does not exist"
         )
+
+
+# ---------------------------------------------------------------------------
+# is_executable_available
+# ---------------------------------------------------------------------------
+
+
+class TestIsExecutableAvailable:
+    """The executable probe never fails on an environment without PATH."""
+
+    def test_an_environment_without_path_uses_the_standard_search_path(
+        self,
+    ) -> None:
+        """No PATH and no home must fall back to os.defpath, not raise."""
+        with (
+            mock.patch.object(
+                process_mod,
+                "_subprocess_env",
+                return_value={"NO_COLOR": "1"},
+            ),
+            mock.patch.object(
+                process_mod.shutil, "which", return_value="/usr/bin/git"
+            ) as which,
+        ):
+            assert process_mod.is_executable_available("git") is True
+
+        (
+            which.assert_called_once_with("git", path=os.defpath),
+            ("a missing PATH must fall back to the search path shutil.which uses"),
+        )
+
+    def test_a_resolved_path_decides_availability(self) -> None:
+        """A PATH the child would receive is used unchanged when present."""
+        with (
+            mock.patch.object(
+                process_mod,
+                "_subprocess_env",
+                return_value={"PATH": "/opt/tools/bin"},
+            ),
+            mock.patch.object(process_mod.shutil, "which", return_value=None) as which,
+        ):
+            assert process_mod.is_executable_available("make") is False
+
+        which.assert_called_once_with("make", path="/opt/tools/bin")
+
+    def test_the_answer_tracks_what_which_finds(self) -> None:
+        """Availability is exactly whether which resolved the executable."""
+        with (
+            mock.patch.object(
+                process_mod,
+                "_subprocess_env",
+                return_value={"PATH": "/opt/tools/bin"},
+            ),
+            mock.patch.object(
+                process_mod.shutil, "which", return_value="/opt/tools/bin/git"
+            ),
+        ):
+            assert process_mod.is_executable_available("git") is True
 
 
 # ---------------------------------------------------------------------------

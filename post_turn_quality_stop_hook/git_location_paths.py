@@ -2,10 +2,27 @@
 
 This module answers the *location* question alone: which worktree, if any,
 contains a path, and which repository that worktree belongs to. It holds the
-pure path arithmetic, the marker walk, and the agreement rule between an
-inherited ``GIT_DIR``/``GIT_WORK_TREE`` and the worktree the marker walk found.
-The Git queries those rules need arrive through :class:`GitLocationQuery`, so
-this unit reads no environment and launches no process of its own.
+path arithmetic, the marker walk, and the agreement rule between an inherited
+``GIT_DIR``/``GIT_WORK_TREE`` and the worktree the marker walk found.
+
+The Git questions those rules need arrive through
+:class:`GitLocationQuery`, so this unit reads no environment and launches no
+process. It does perform two filesystem probes itself, and the reason is the
+marker walk rather than a Git command:
+
+- ``Path.resolve`` follows the symbolic links both Git and the filesystem use,
+  so the relative path handed to an index or ignore query describes the file
+  Git sees. A link that cannot be resolved is reported as ``None``, which every
+  caller treats as an unknown location.
+- ``Path.exists`` tests for a ``.git`` entry, which is a directory in a normal
+  clone and a file in a linked worktree. That marker is what distinguishes
+  "outside every worktree", a definite answer, from "Git could not answer", so
+  it cannot be folded into an index or ignore query.
+
+An index or ignore query against a real repository is the adapter's business;
+locating a path is this unit's. The two probes are therefore deliberate, and a
+change that moved them behind the port would change which failures are
+reported as an unknown location.
 
 The answers are tri-state. ``True`` and ``False`` are definite, and ``None``
 means the location is unknown, which every caller treats as "preserve" because

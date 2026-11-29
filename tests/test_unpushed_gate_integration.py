@@ -152,7 +152,7 @@ def _refresh(
         on_warning=_no_warnings,
     )
     return branch_gates_mod.refresh_upstream_head(
-        work, facts, options, source, branch_state=GitBranchState()
+        facts, options, source, branch_state=GitBranchState(work)
     )
 
 

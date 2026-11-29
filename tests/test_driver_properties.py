@@ -22,6 +22,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from post_turn_quality_stop_hook import driver as driver_mod
+from post_turn_quality_stop_hook import process as process_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook.errors import HookError
 
@@ -160,8 +161,8 @@ def _which_from(
 def _fixed_environment(*_args: object, **_kwargs: object) -> dict[str, str]:
     """Return a subprocess environment that resolves nothing on the host.
 
-    `_is_executable_available` reads `PATH` from the production environment
-    builder before it calls `shutil.which`. Pinning it keeps a scenario's
+    ``is_executable_available`` reads ``PATH`` from the production environment
+    builder before it calls ``shutil.which``. Pinning it keeps a scenario's
     answer independent of the host, whatever environment the caller supplies.
     """
     return {"PATH": "/fake/tool/bin"}
@@ -177,7 +178,7 @@ def controlled_repository(
         for manifest in scenario.manifests():
             (repo / manifest).write_text("", encoding="utf-8")
         with (
-            mock.patch.object(driver_mod, "_subprocess_env", _fixed_environment),
+            mock.patch.object(process_mod, "_subprocess_env", _fixed_environment),
             mock.patch.object(shutil, "which", _which_from(scenario.availability())),
         ):
             yield ControlledRepository(repo=repo, options=scenario.options())

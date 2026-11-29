@@ -11,16 +11,32 @@ answers ``False`` rather than ``None``.
 
 from __future__ import annotations
 
+import typing as typ
 from pathlib import Path
 from unittest import mock
 
 from hook_support import git_run
+from observer_support import RecordingObserver
 
 from post_turn_quality_stop_hook import git as git_mod
+from post_turn_quality_stop_hook import preparation_git as preparation_mod
 from post_turn_quality_stop_hook.errors import HookError
+from post_turn_quality_stop_hook.preparation_git import GitRepositoryPreparation
 from post_turn_quality_stop_hook.repository_git import GitRepositoryOperations
 
 REPO = Path("/fake/repo")
+
+
+class _FetchReporter(typ.Protocol):
+    """The fetch callbacks the Git adapter expects to receive."""
+
+    def fetch_started(self) -> object:
+        """Record that a fetch is about to run."""
+        ...
+
+    def fetch_finished(self, token: object, exit_code: int) -> None:
+        """Record the fetch's exit status."""
+        ...
 
 
 class TestGitRepositoryOperationsDelegation:
@@ -183,3 +199,89 @@ class TestGitRepositoryOperationsAgainstAWorktree:
         )
         assert dirty_error is None
         assert dirty is False, "an ignored file must not make the tree dirty"
+
+
+class TestGitRepositoryPreparationDelegation:
+    """The preparation adapter asks the Git helpers about the resolved root."""
+
+    def test_git_availability_uses_the_process_probe(self) -> None:
+        """The executable probe is the one the process layer answers."""
+        preparation = GitRepositoryPreparation(RecordingObserver())
+        with mock.patch.object(
+            preparation_mod, "is_executable_available", return_value=True
+        ) as available:
+            assert preparation.git_available() is True
+
+        available.assert_called_once_with("git")
+
+    def test_the_root_is_resolved_through_the_git_adapter(self) -> None:
+        """Root discovery asks Git about the start directory."""
+        preparation = GitRepositoryPreparation(RecordingObserver())
+        with mock.patch.object(
+            git_mod, "repo_root", return_value=(REPO, None)
+        ) as repo_root:
+            root, error = preparation.repository_root(Path("/start"))
+
+        repo_root.assert_called_once_with(Path("/start"))
+        assert root == REPO
+        assert error is None
+
+    def test_facts_and_merge_base_delegate_with_the_root(self) -> None:
+        """The fact collection and merge base are the Git helpers' own."""
+        preparation = GitRepositoryPreparation(RecordingObserver())
+        with (
+            mock.patch.object(
+                git_mod, "merge_base", return_value=("abc123", None)
+            ) as merge_base,
+        ):
+            commit, error = preparation.merge_base(REPO, "origin/main")
+
+        merge_base.assert_called_once_with(REPO, "origin/main")
+        assert commit == "abc123"
+        assert error is None
+
+    def test_the_base_ref_fetch_is_reported_through_the_run_observer(self) -> None:
+        """A fetch the adapter runs reaches the observer it was built with.
+
+        The observer wiring lives in the adapter, so the pipeline neither names
+        the concrete Git helper nor builds a fetch reporter of its own.
+        """
+        observer = RecordingObserver()
+        preparation = GitRepositoryPreparation(observer)
+
+        def _ensure_base_ref(
+            _repo: Path,
+            _base_ref: str,
+            *,
+            always_fetch: bool,
+            primary_remote: str,
+            observer: object,
+        ) -> tuple[bool, HookError | None, bool]:
+            """Report one fetch through the observer the adapter supplied."""
+            assert always_fetch is True
+            assert primary_remote == "origin"
+            reporter = typ.cast("_FetchReporter", observer)
+            token = reporter.fetch_started()
+            reporter.fetch_finished(token, 0)
+            return True, None, True
+
+        with mock.patch.object(
+            git_mod, "ensure_base_ref", side_effect=_ensure_base_ref
+        ) as ensure:
+            ok, error, fetched = preparation.ensure_base_ref(
+                REPO,
+                "origin/main",
+                always_fetch=True,
+                primary_remote="origin",
+            )
+
+        assert ok is True
+        assert error is None
+        assert fetched is True
+        assert ensure.call_args.kwargs["primary_remote"] == "origin"
+        assert observer.started_commands == [("fetch", "git fetch", ())], (
+            "the base-ref fetch must be reported as a command the run records"
+        )
+        assert observer.finished_commands == [("fetch", 0)], (
+            "the fetch record must carry the status the fetch returned"
+        )
