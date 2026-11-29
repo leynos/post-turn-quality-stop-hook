@@ -368,6 +368,13 @@ correctness is not verified here.
       matches a watch-limit report is now excluded from both the same-clause
       phrase rule and the preceding-clause association. Matcher, execution,
       and pipeline regressions cover the watch-creation case.
+- [x] 2026-11-29 Hosted formal review round 2: cleanup outcome documented
+      consistently; the plan no longer promises a rerun and now separates
+      phrase from `ENOSPC` evidence; `TempDirProbe.selectable` aligns fallback
+      selection with `tempfile`'s rejection of cleanup failures; and the phrase
+      branch combines with an independent `ENOSPC` write report. The
+      within-invocation finding is re-answered with the r31/r32 assessment
+      evidence.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -440,7 +447,8 @@ correctness is not verified here.
   per-target cost — repeated driver startup and shared prerequisites — is
   accepted for the attribution guarantee. Within one invocation, where a marker
   may come from a prerequisite, the failure is deliberately treated as
-  indeterminate and re-run next turn; text cannot attribute it further.
+  indeterminate; a later turn may re-run it, but that is not guaranteed. Text
+  cannot attribute it further.
 - **Probe the selected temporary directory and the conventional one.** The
   function proves a candidate by writing a file, so a full `/tmp` makes it
   return a writable fallback such as `/var/tmp`; probing only that result would
@@ -495,13 +503,14 @@ correctness is not verified here.
   same exclusion now applies before watch evidence is collected, while the
   correlation across streams is kept. The exclusion suppresses errno-only
   evidence, not an explicit write failure that shares the line with a warning;
-  a disk phrase or `ENOSPC` report counts only when its own or immediately
-  preceding clause reports the write failure, and never when that clause is
-  itself the watch report. That keeps a code in the next clause connected
-  without letting a watch operation's own verb validate its errno. A recovery
-  line is the exception: each of its clauses is scanned up to its recovery
-  phrase, so a watch failure before or after the recovered condition counts,
-  while a watch phrase inside that condition stays handled.
+  a disk phrase counts only when its own clause reports the write failure, and
+  an `ENOSPC` report counts when its own or immediately preceding clause does;
+  neither counts when that clause is itself the watch report. That keeps a code
+  in the next clause connected without letting a watch operation's own verb
+  validate its errno. A recovery line is the exception: each of its clauses is
+  scanned up to its recovery phrase, so a watch failure before or after the
+  recovered condition counts, while a watch phrase inside that condition stays
+  handled.
 - **Judge each clause on its own, excluding only the recovered condition.**
   A write word in one clause and an `ENOSPC` identifier mention in another must
   not combine into a write failure. Conversely, a genuine disk failure before
@@ -514,10 +523,11 @@ correctness is not verified here.
   `tempfile` skips a candidate whose write probe fails, so returning that
   candidate measured a volume the build would not use and could miss a low
   writable fallback. Selection now returns every full candidate it meets before
-  the first writable one, plus that writable fallback, so both kinds of volume
-  are measured; the full candidates are returned alone when none is writable. A
-  successful write with a failed cleanup remains usable, because the build can
-  still write there; the cleanup error is logged instead of changing selection.
+  the first selectable one, plus that fallback, so both kinds of volume are
+  measured; the full and cleanup-rejected candidates are returned alone when
+  none is selectable. `tempfile` rejects a candidate whose close or unlink
+  raises, so a cleanup failure does not end the search; the candidate's volume
+  is still measured and the cleanup error is logged.
 - **Report cleanup failures beside a confirmed full outcome.**
   `TempDirProbe.cleanup_error` keeps the probe-file cleanup failure visible
   without replacing the `ENOSPC` write error or downgrading `full` to

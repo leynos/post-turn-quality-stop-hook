@@ -44,6 +44,10 @@ from post_turn_quality_stop_hook import disk_space as disk_mod
             "compiler: error writing /repo/output; code: ENOSPC"
         ),
         (
+            "watch limit reached: No space left on device; "
+            "error writing /repo/cache: ENOSPC"
+        ),
+        (
             "warning: System limit for number of file watchers reached; using polling\n"
             "compiler: error writing /repo/target: No space left on device"
         ),

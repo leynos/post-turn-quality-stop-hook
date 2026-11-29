@@ -302,9 +302,9 @@ def _free_space_stop(
                 build_temp,
                 probe_error,
             )
-    # A successful write keeps TMPDIR usable even when cleanup failed, so the
-    # build still uses it; only a failed write forces the fallback.
-    if build_probe is None or not build_probe.writable:
+    # ``tempfile`` rejects a directory whose probe cleanup failed even though
+    # the write succeeded, so the build falls back in that case too.
+    if build_probe is None or not build_probe.selectable:
         paths.extend(select_conventional_temp_dirs(base=repo))
     space = check_free_space(
         tuple(dict.fromkeys(paths)),

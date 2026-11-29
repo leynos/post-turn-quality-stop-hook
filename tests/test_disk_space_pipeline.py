@@ -381,22 +381,22 @@ class TestPrepareRunStopChecks:
         )
         collect.assert_not_called()
 
-    def test_a_cleanup_failure_keeps_tmpdir_and_ignores_the_fallback(
+    def test_a_cleanup_failure_measures_the_fallback(
         self,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
         tmp_path: Path,
     ) -> None:
-        """A failed unlink leaves TMPDIR usable, so its volume is measured."""
+        """Tempfile rejects TMPDIR after failed cleanup, so fallback is low."""
         cleanup = PermissionError("unlink denied")
         fallback = tmp_path / "fallback"
         fallback.mkdir()
 
         def disk_usage(path: Path) -> types.SimpleNamespace:
-            """Report only the unused fallback as low."""
+            """Report only the fallback as low."""
             return _usage(0 if path == fallback else TESTING_FREE_BYTES)
 
-        select = mock.Mock(return_value=fallback)
+        select = mock.Mock(return_value=(fallback,))
         collect = mock.Mock(return_value=GIT_FACTS)
         patches = (
             mock.patch.object(
@@ -429,12 +429,16 @@ class TestPrepareRunStopChecks:
             )
 
         match preparation:
-            case state_mod.PreparationReady():
+            case state_mod.PreparationStop(notice=notice):
                 pass
             case _:
-                pytest.fail(f"expected preparation to proceed but got {preparation!r}")
-        select.assert_not_called()
-        collect.assert_called_once()
+                pytest.fail(f"expected a quiet stop but got {preparation!r}")
+        select.assert_called_once()
+        collect.assert_not_called()
+        assert notice is not None, "expected a skip notice for the operator"
+        assert str(fallback) in notice, (
+            f"expected the fallback volume in the notice but got {notice!r}"
+        )
         messages = [
             record.getMessage()
             for record in caplog.records
@@ -510,7 +514,7 @@ class TestPrepareRunStopChecks:
             lambda _path: disk_mod.TempDirProbe("unusable", None, cleanup),
         )
         monkeypatch.setattr(
-            pipeline_mod, "select_conventional_temp_dirs", lambda **_kwargs: None
+            pipeline_mod, "select_conventional_temp_dirs", lambda **_kwargs: ()
         )
         collect = mock.Mock(return_value=GIT_FACTS)
         patches = (

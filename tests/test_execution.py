@@ -583,6 +583,22 @@ class TestRecoveryClassification(_ClassificationBase):
             f"expected the watch report to block but got {result!r}"
         )
 
+    def test_an_independent_enospc_write_beside_a_watch_phrase_classifies(
+        self,
+    ) -> None:
+        """A phrase in the watch clause does not pre-empt a later ENOSPC write."""
+        result = self._run(
+            1,
+            stderr=(
+                "watch limit reached: No space left on device; "
+                "error writing /repo/cache: ENOSPC\n"
+            ),
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the independent write report to classify but got {result!r}"
+        )
+
     def test_a_write_error_and_code_beside_a_watch_warning_classify(self) -> None:
         """A code in the next clause still belongs to its write error."""
         result = self._run(

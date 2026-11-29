@@ -253,13 +253,21 @@ class TempDirProbe:
         )
 
     @property
-    def writable(self) -> bool:
-        """Whether the build can use the directory despite a cleanup failure."""
-        return self.outcome == "usable" or (
-            self.outcome == "unusable"
-            and self.error is None
-            and self.cleanup_error is not None
-        )
+    def selectable(self) -> bool:
+        """Whether ``tempfile`` would select the directory as its default.
+
+        ``tempfile`` rejects a candidate when its close or unlink raises, so a
+        cleanup failure ends the search even though the write succeeded.
+        ``write_succeeded`` records that observation separately.
+        """
+        return self.outcome == "usable"
+
+    @property
+    def write_succeeded(self) -> bool:
+        """Whether the probe's write succeeded, even if cleanup failed."""
+        if self.error is not None:
+            return False
+        return self.outcome != "unusable" or self.cleanup_error is not None
 
 
 def resolve_temp_dirs(
@@ -368,7 +376,9 @@ def select_conventional_temp_dirs(
     may still write to it directly, so it is returned as well. The first
     writable candidate is the build's effective fallback and ends the search.
     A candidate whose write succeeded but whose probe file could not be
-    cleaned up is still writable, and its cleanup error is logged.
+    cleaned up is rejected by ``tempfile``, so the search continues; the
+    candidate is still returned so its volume is measured, and its cleanup
+    error is logged.
 
     Parameters
     ----------
@@ -380,8 +390,10 @@ def select_conventional_temp_dirs(
     Returns
     -------
     tuple[Path, ...]
-        Full candidates encountered before the effective fallback, followed by
-        that fallback. Empty when no candidate exists, is writable, or is full.
+        Full and rejected candidates encountered before the effective
+        fallback, followed by that fallback. Full and rejected candidates
+        alone when no candidate is selectable, and empty when no candidate
+        exists.
 
     """
     env = os.environ if environ is None else environ
@@ -392,17 +404,22 @@ def select_conventional_temp_dirs(
     )
     candidates = tuple(dict.fromkeys((*named, *_STANDARD_TEMP_DIRS)))
     full: list[Path] = []
+    rejected: list[Path] = []
     for path in candidates:
         candidate = path if path.is_absolute() or base is None else base / path
         if not candidate.is_dir():
             continue
         probe = probe_temp_dir(candidate)
         _report_probe_errors(candidate, probe)
-        if probe.writable:
-            return (*full, candidate)
+        if probe.selectable:
+            return (*full, *rejected, candidate)
         if probe.outcome == "full":
             full.append(candidate)
-    return tuple(full)
+        elif probe.write_succeeded:
+            # ``tempfile`` rejects a directory whose cleanup failed, but a gate
+            # may still write there, so its volume is measured too.
+            rejected.append(candidate)
+    return (*full, *rejected)
 
 
 def _report_probe_errors(candidate: Path, probe: TempDirProbe) -> None:
@@ -647,14 +664,15 @@ def _clause_reports_exhaustion(
     if _DISK_EXHAUSTION.search(segment):
         if not has_watch_limit:
             return True
-        # Beside a watch limit, the write failure must be reported in the
-        # same clause as the phrase; a write verb elsewhere is unrelated.
-        return any(
+        # Beside a watch limit, the phrase's own clause must report the write;
+        # an independent ENOSPC write report elsewhere still counts.
+        phrase_in_write_clause = any(
             _WATCH_LIMIT.search(clause) is None
             and _DISK_EXHAUSTION.search(clause) is not None
             and _WRITE_CONTEXT.search(clause) is not None
             for clause in clauses
         )
+        return phrase_in_write_clause or _watch_side_report(clauses)
     if has_watch_limit:
         # A report inside the watch clause is the watch's errno. Outside it,
         # the report needs its write context in the same or preceding clause;

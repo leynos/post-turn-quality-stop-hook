@@ -140,12 +140,13 @@ the error. `select_conventional_temp_dirs` uses that probe to choose the
 fallback a build would select, in `TEMP`, `TMP`, then platform order, anchoring
 relative values to the build working directory; it skips an inaccessible
 candidate, returns every full candidate it meets together with the first
-writable one (the build's effective fallback), and returns the full candidates
-alone when none is writable. A successful write keeps a candidate usable when
-only cleanup failed. A cleanup failure during the probe is reported as
-`unusable`, never as usable or low; a probe file another cleaner already
-removed is not a failure, because the write itself succeeded. Probe outcomes
-carry both the write error and `cleanup_error`; the pipeline logs them for the
+selectable one (the build's effective fallback), and returns the full and
+cleanup-rejected candidates alone when none is selectable. A candidate whose
+write succeeded but whose probe file could not be cleaned up is rejected by
+`tempfile`, so it does not end the search; its volume is still returned for
+measurement, its outcome stays `unusable`, and its cleanup error is logged. A
+probe file another cleaner already removed is not a failure. Probe outcomes
+carry the write error and `cleanup_error`; the pipeline logs them for the
 build's temporary directory, and fallback selection logs them for every
 candidate it probes. The default threshold lives in `config.py` as
 `DEFAULT_MIN_FREE_MB`, so `state.py` does not import disk policy.

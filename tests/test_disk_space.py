@@ -228,8 +228,11 @@ class TestProbeCleanup:
         assert probe.cleanup_error is cleanup, (
             f"expected the cleanup error but got {probe.cleanup_error!r}"
         )
-        assert probe.writable is True, (
-            "expected the successful write to keep the directory usable"
+        assert probe.selectable is False, (
+            "expected tempfile to reject a directory with failed cleanup"
+        )
+        assert probe.write_succeeded is True, (
+            "expected the successful write to remain observable"
         )
 
     def test_cleanup_error_does_not_mask_a_full_probe(
@@ -328,27 +331,33 @@ class TestSelectConventionalTempDirs:
             f"expected the full candidate's error to be reported but got {messages!r}"
         )
 
-    def test_a_writable_candidate_with_a_cleanup_error_is_selected(
+    def test_a_cleanup_failure_is_measured_without_ending_the_search(
         self,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
         tmp_path: Path,
     ) -> None:
-        """A failed unlink does not make a writable candidate unusable."""
-        candidate = tmp_path / "tmp"
-        candidate.mkdir()
+        """Tempfile rejects a failed cleanup, but its volume is still measured."""
+        rejected = tmp_path / "tmp"
+        selected_dir = tmp_path / "var-tmp"
+        rejected.mkdir()
+        selected_dir.mkdir()
         cleanup = PermissionError("unlink denied")
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (candidate,))
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (rejected, selected_dir))
         monkeypatch.setattr(
             disk_mod,
             "probe_temp_dir",
-            lambda _path: disk_mod.TempDirProbe("unusable", None, cleanup),
+            lambda path: disk_mod.TempDirProbe(
+                "unusable" if path == rejected else "usable",
+                None,
+                cleanup if path == rejected else None,
+            ),
         )
 
         selected = disk_mod.select_conventional_temp_dirs(environ={})
 
-        assert selected == (candidate,), (
-            f"expected the writable candidate but got {selected!r}"
+        assert selected == (rejected, selected_dir), (
+            f"expected the rejected and selected volumes but got {selected!r}"
         )
         messages = [
             record.getMessage()
