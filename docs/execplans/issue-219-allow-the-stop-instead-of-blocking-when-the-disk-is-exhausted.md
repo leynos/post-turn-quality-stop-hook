@@ -406,6 +406,9 @@ correctness is not verified here.
 - [x] 2026-11-29 Thirty-eighth assessment: no additional confirmed runtime
       defect. The only finding was a stale `reports_disk_exhaustion` docstring;
       it now describes flags set by both adapters.
+- [x] 2026-11-29 Thirty-ninth assessment: no additional confirmed runtime
+      defect. The failure-policy docstring now says command results are
+      classified from the full captured streams before truncation.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
