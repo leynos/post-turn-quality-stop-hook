@@ -308,6 +308,11 @@ correctness is not verified here.
       fallback, so both are measured; it returns the full candidates alone
       when none is writable. A preparation test covers a low full candidate
       beside a healthy fallback.
+- [x] 2026-11-29 Twentieth assessment: **no additional confirmed runtime
+      defect**. Two overstated claims were corrected: `execute_quality_targets`
+      now describes cross-target attribution only, and the pipeline test
+      docstring no longer promises a rerun. The same qualification was applied
+      to both guides.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries

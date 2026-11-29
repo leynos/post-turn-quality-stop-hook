@@ -215,9 +215,10 @@ refusing textual evidence, reintroduces the full-disk loop.
 `quality.execute_quality_targets` runs each selected target as its own
 invocation. A grouped invocation reports one exit status, so a marker printed
 by one target could be attributed to another target's genuine failure; one
-invocation per target makes each result the evidence for exactly that target.
-The extra driver startup and repeated prerequisites are accepted for that
-attribution guarantee.
+invocation per target confines each result's evidence to its own invocation. A
+prerequisite's output is still mixed into that invocation, so a marker within
+one invocation remains the documented exception. The extra driver startup and
+repeated prerequisites are accepted for the cross-target attribution guarantee.
 
 The blocking decision lives in `failure_policy.py`, a pure domain module:
 `failures`, `reports_disk_exhaustion`, `is_indeterminate`, and `is_blocked`.

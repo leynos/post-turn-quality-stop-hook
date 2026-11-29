@@ -141,10 +141,12 @@ def execute_quality_targets(
     One invocation per target is deliberate. A grouped make or Netsuke run
     reports a single exit status and one combined output stream, so a marker
     printed by one target could be attributed to another target's genuine
-    failure. Running targets separately makes every result the evidence for
-    exactly that target, which is what lets an exhausted result allow the stop
-    without masking a real failure. The cost is repeated driver startup and
-    any shared prerequisites, paid once per hook run.
+    failure. Running targets separately confines each result's evidence to its
+    own invocation, so a marker cannot cross from one target to another. A
+    prerequisite's output is still mixed into its target's invocation, so a
+    marker within one invocation remains the documented exception. The cost is
+    repeated driver startup and any shared prerequisites, paid once per hook
+    run.
 
     Parameters
     ----------

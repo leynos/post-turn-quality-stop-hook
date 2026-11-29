@@ -186,8 +186,9 @@ class TestRunStopChecksDiskExhaustion:
 
         A target invocation includes its prerequisites' output, and text alone
         cannot prove which line caused the non-zero exit. The documented rule
-        is therefore indeterminate, with a notice naming the target. The next
-        turn re-runs it after space is freed. This test pins that boundary.
+        is therefore indeterminate, with a notice naming the target. A later
+        turn may re-run it after space is freed, but that is not guaranteed.
+        This test pins that boundary.
         """
         result = _run_stop_checks_with_quality(
             {"lint"},

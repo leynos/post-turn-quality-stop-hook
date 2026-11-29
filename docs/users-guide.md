@@ -181,9 +181,10 @@ Requested targets that are absent from the selected driver are skipped. This
 allows small repositories to implement only the quality surface they actually
 support.
 
-Each target runs as its own build invocation, so a failure is attributed to
-exactly that target. For example, Python and Markdown changes in a Make
-repository run:
+Each target runs as its own build invocation, so one target's output cannot be
+attributed to another target. Output from a shared prerequisite is still mixed
+into its target's invocation, as noted under disk exhaustion. For example,
+Python and Markdown changes in a Make repository run:
 
 ```bash
 make --no-print-directory check-fmt
