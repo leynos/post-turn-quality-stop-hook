@@ -644,7 +644,7 @@ def _is_write_failure_report(clause: str) -> bool:
 
 def _clause_reports_exhaustion(clause: str, *, has_watch_limit: bool) -> bool:
     """Return whether one segment reports disk exhaustion."""
-    if not clause.strip() or _WATCH_LIMIT.search(clause):
+    if not clause.strip():
         return False
     if _STANDALONE_ENOSPC.match(clause):
         return not has_watch_limit

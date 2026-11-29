@@ -525,6 +525,22 @@ class TestRecoveryClassification(_ClassificationBase):
             f"expected the disk report to classify but got {result!r}"
         )
 
+    def test_a_write_failure_beside_a_watch_warning_on_one_line_classifies(
+        self,
+    ) -> None:
+        """An independent write failure survives a same-line watch warning."""
+        result = self._run(
+            1,
+            stderr=(
+                "warning: watch limit reached; using polling; "
+                "compiler: error writing /repo/output: No space left on device\n"
+            ),
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the write failure to classify but got {result!r}"
+        )
+
     def test_a_write_error_and_its_code_in_separate_clauses_classify(self) -> None:
         """A reported code stays connected to the write error before it."""
         result = self._run(

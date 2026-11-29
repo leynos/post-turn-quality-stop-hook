@@ -341,6 +341,12 @@ correctness is not verified here.
       write error and its reported code stay connected, while an identifier
       mention remains excluded. Matcher, execution, and pipeline regressions
       cover both cases.
+- [x] 2026-11-29 Twenty-sixth assessment: `incomplete` because a joined
+      segment was rejected whenever it contained any watch warning, hiding an
+      independent write failure on the same line. The blanket guard is gone;
+      the watch-limit rules now suppress only errno-only evidence, while an
+      explicit write failure beside a warning still counts. Matcher, execution,
+      and pipeline regressions cover the same-line case.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -466,10 +472,11 @@ correctness is not verified here.
   but the cross-stream watch-limit scan did not. A test quoting the watch-limit
   phrase could therefore mark a genuine disk report as watch-limit noise. The
   same exclusion now applies before watch evidence is collected, while the
-  correlation across streams is kept. A recovery line is the exception: each of
-  its clauses is scanned up to its recovery phrase, so a watch failure before
-  or after the recovered condition counts, while a watch phrase inside that
-  condition stays handled.
+  correlation across streams is kept. The exclusion suppresses errno-only
+  evidence, not an explicit write failure that shares the line with a warning.
+  A recovery line is the exception: each of its clauses is scanned up to its
+  recovery phrase, so a watch failure before or after the recovered condition
+  counts, while a watch phrase inside that condition stays handled.
 - **Judge each clause on its own, excluding only the recovered condition.**
   A write word in one clause and an `ENOSPC` identifier mention in another must
   not combine into a write failure. Conversely, a genuine disk failure before
