@@ -150,6 +150,28 @@ class TestLowSpaceNotice:
             f"expected the operator instruction but got {notice!r}"
         )
 
+    def test_a_path_with_a_newline_stays_on_one_line(self) -> None:
+        """A legal newline in a path is escaped rather than splitting the notice."""
+        notice = formatting_mod.low_space_notice((
+            LowSpace(path=Path("/a\nb"), free_bytes=0),
+        ))
+
+        assert "\n" not in notice, f"expected one line but got {notice!r}"
+        assert "/a\\nb" in notice, (
+            f"expected the escaped path in the notice but got {notice!r}"
+        )
+
+    def test_a_repo_with_a_newline_stays_on_one_line(self) -> None:
+        """The exhaustion notice escapes a repository path with a newline."""
+        notice = formatting_mod.disk_exhaustion_notice(
+            repo=Path("/a\nb"), groups=("code",)
+        )
+
+        assert "\n" not in notice, f"expected one line but got {notice!r}"
+        assert "/a\\nb" in notice, (
+            f"expected the escaped repository in the notice but got {notice!r}"
+        )
+
     def test_notice_is_a_single_line(self) -> None:
         """The notice stays on one stderr line for log collectors."""
         notice = formatting_mod.low_space_notice((

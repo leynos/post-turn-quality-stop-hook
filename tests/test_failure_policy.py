@@ -199,6 +199,23 @@ class TestQualityEvaluationProperties:
         assert evaluation.indeterminate is indeterminate
         assert evaluation.blocked is (has_failures and not indeterminate)
 
+    def test_an_iterator_is_classified_as_one_snapshot(self) -> None:
+        """A generator input cannot be consumed differently by the two checks."""
+        commands = (_exhausted() for _ in range(1))
+
+        evaluation = state_mod.QualityEvaluation(commands=tuple(commands))
+
+        assert evaluation.indeterminate is True, (
+            f"expected one exhausted failure to be indeterminate but got {evaluation!r}"
+        )
+        # A generator would be consumed by the first read; this pins that the
+        # policy collects one snapshot before deciding.
+        from post_turn_quality_stop_hook import failure_policy as policy_mod
+
+        assert policy_mod.is_blocked(iter((_exhausted(),)), None) is False, (
+            "expected a single exhausted iterator to allow the stop"
+        )
+
     @given(st.booleans())
     def test_empty_commands_block_only_with_an_error(self, has_error: bool) -> None:
         """No commands and no error never blocks."""

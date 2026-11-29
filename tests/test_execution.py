@@ -538,6 +538,54 @@ class TestInotifyClassification:
             f"expected the write failure to classify but got {result!r}"
         )
 
+    def test_a_recovered_prerequisite_message_is_not_exhaustion(self) -> None:
+        """An explicit recovery message is a handled condition, not a failure."""
+        result = self._run(
+            1,
+            stderr="prerequisite: recovered from No space left on device\n",
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the recovery message not to classify but got {result!r}"
+        )
+
+    def test_a_recovery_message_with_a_write_verb_still_classifies(self) -> None:
+        """A write failure reported after a recovery still counts."""
+        result = self._run(
+            1,
+            stderr=(
+                "recovered after No space left on device; "
+                "error writing /repo/cache: ENOSPC\n"
+            ),
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the write report to classify but got {result!r}"
+        )
+
+    def test_traceback_state_does_not_cross_streams(self) -> None:
+        """A stdout traceback header must not swallow stderr evidence."""
+        result = self._run(
+            1,
+            stdout="Traceback (most recent call last):",
+            stderr="    write error: No space left on device\n",
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the stderr write error to classify but got {result!r}"
+        )
+
+    def test_an_indented_write_error_before_a_marker_is_exhaustion(self) -> None:
+        """A bare > line is not a pytest frame, so the write line counts."""
+        result = self._run(
+            1,
+            stderr="    write: No space left on device\n> cleanup\n",
+        )
+
+        assert result.disk_exhausted is True, (
+            f"expected the write error to classify but got {result!r}"
+        )
+
     def test_a_split_inotify_error_is_not_exhaustion(self) -> None:
         """The OS error line belongs to the failed watch operation."""
         result = self._run(

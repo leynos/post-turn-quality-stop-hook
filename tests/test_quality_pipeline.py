@@ -203,8 +203,12 @@ class TestRunStopChecksQualityIntegration:
             ],
         )
 
+        captured = capsys.readouterr()
         assert result.rc == 0, f"expected return 0 but got {result.rc!r}"
-        assert capsys.readouterr().out == "", "expected no stdout on a passing run"
+        assert captured.out == "", "expected no stdout on a passing run"
+        assert captured.err == "", (
+            f"expected no skip notice on a passing run but got {captured.err!r}"
+        )
         result.uncommitted.assert_called_once()
         result.unpushed.assert_called_once()
         result.rebase.assert_called_once()

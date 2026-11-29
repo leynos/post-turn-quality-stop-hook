@@ -17,6 +17,8 @@ from post_turn_quality_stop_hook.git_facts import GitFacts
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from post_turn_quality_stop_hook.errors import HookError
+
 REPO = Path("/fake/repo")
 
 
@@ -71,9 +73,9 @@ def _unused_upstream_source(
 
 
 def run_stop_checks_with_quality(
-    targets: set[str] | object,
+    targets: set[str] | HookError,
     run_results: list[exec_mod.CommandResult]
-    | cabc.Callable[..., exec_mod.CommandResult],
+    | cabc.Callable[[Path, exec_mod.BuildTargetRequest, int], exec_mod.CommandResult],
     *,
     changed_files: list[str] | None = None,
 ) -> QualityRun:

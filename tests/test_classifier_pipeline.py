@@ -68,96 +68,39 @@ class TestClassifierThroughPipeline:
                 _unused_upstream_source,
             )
 
-    def test_captured_exhaustion_output_allows_the_stop(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A real ENOSPC stream is classified and allows the stop."""
-        rc = self._run(stderr="write failed: No space left on device\n")
-
-        captured = capsys.readouterr()
-        assert rc == 0, f"expected return 0 but got {rc!r}"
-        assert captured.out == "", "expected no blocking payload on stdout"
-        assert "quality gates skipped" in captured.err, (
-            f"expected the skip notice on stderr but got {captured.err!r}"
-        )
-
-    def test_captured_npm_error_code_output_allows_the_stop(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """The npm "code ENOSPC" form reaches the indeterminate decision."""
-        rc = self._run(stderr="npm ERR! code ENOSPC\n")
-
-        captured = capsys.readouterr()
-        assert rc == 0, f"expected return 0 but got {rc!r}"
-        assert captured.out == "", "expected no blocking payload on stdout"
-        assert "quality gates skipped" in captured.err, (
-            f"expected the skip notice on stderr but got {captured.err!r}"
-        )
-
-    def test_captured_split_watch_limit_output_still_blocks(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A split watch-limit report is not exhaustion and blocks."""
-        rc = self._run(
-            stderr=(
-                "npm ERR! code ENOSPC\n"
-                "npm ERR! System limit for number of file watchers reached\n"
-            )
-        )
-
-        captured = capsys.readouterr()
-        assert rc == 0, f"expected return 0 but got {rc!r}"
-        payload = json.loads(captured.out)
-        assert payload["decision"] == "block", (
-            f"expected a blocking decision but got {payload['decision']!r}"
-        )
-
-    def test_captured_inotify_path_allows_a_genuine_report(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A path naming inotify_add_watch does not suppress the npm report."""
-        rc = self._run(
-            stderr=(
-                "npm ERR! code ENOSPC\nnpm ERR! path /repo/inotify_add_watch/cache\n"
-            )
-        )
-
-        captured = capsys.readouterr()
-        assert rc == 0, f"expected return 0 but got {rc!r}"
-        assert captured.out == "", "expected no blocking payload on stdout"
-        assert "quality gates skipped" in captured.err, (
-            f"expected the skip notice on stderr but got {captured.err!r}"
-        )
-
-    def test_captured_watch_errno_line_still_blocks(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A bare OSError line after a watch error belongs to the watch."""
-        rc = self._run(
-            stderr=(
-                "inotify_add_watch failed\n"
-                "OSError: [Errno 28] No space left on device\n"
-            )
-        )
-
-        captured = capsys.readouterr()
-        assert rc == 0, f"expected return 0 but got {rc!r}"
-        payload = json.loads(captured.out)
-        assert payload["decision"] == "block", (
-            f"expected a blocking decision but got {payload['decision']!r}"
-        )
-
-    def test_captured_recovered_watch_warning_allows_a_disk_error(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A recovered watch warning beside a write failure allows the stop."""
-        rc = self._run(
-            stderr=(
+    @pytest.mark.parametrize(
+        ("stdout", "stderr"),
+        [
+            pytest.param(
+                "",
+                "write failed: No space left on device\n",
+                id="enospc-stderr",
+            ),
+            pytest.param("", "npm ERR! code ENOSPC\n", id="npm-error-code"),
+            pytest.param(
+                "",
+                "npm ERR! code ENOSPC\nnpm ERR! path /repo/inotify_add_watch/cache\n",
+                id="inotify-path-in-report",
+            ),
+            pytest.param(
+                "",
                 "warning: System limit for number of file watchers reached; "
                 "using polling\n"
-                "compiler: error writing /repo/target: No space left on device\n"
-            )
-        )
+                "compiler: error writing /repo/target: No space left on device\n",
+                id="recovered-watch-warning",
+            ),
+            pytest.param(
+                "",
+                "OSError: [Errno 28] No space left on \x1b[31mdevice\x1b[0m\n",
+                id="coloured-exhaustion",
+            ),
+        ],
+    )
+    def test_captured_exhaustion_output_allows_the_stop(
+        self, capsys: pytest.CaptureFixture[str], stdout: str, stderr: str
+    ) -> None:
+        """Output that reports real exhaustion is classified and allows the stop."""
+        rc = self._run(stdout=stdout, stderr=stderr)
 
         captured = capsys.readouterr()
         assert rc == 0, f"expected return 0 but got {rc!r}"
@@ -166,45 +109,49 @@ class TestClassifierThroughPipeline:
             f"expected the skip notice on stderr but got {captured.err!r}"
         )
 
-    def test_captured_split_inotify_error_still_blocks(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A split watch error is not disk exhaustion."""
-        rc = self._run(stderr="inotify_add_watch failed\nNo space left on device\n")
-
-        captured = capsys.readouterr()
-        assert rc == 0, f"expected return 0 but got {rc!r}"
-        payload = json.loads(captured.out)
-        assert payload["decision"] == "block", (
-            f"expected a blocking decision but got {payload['decision']!r}"
-        )
-
-    def test_captured_split_stream_watch_limit_still_blocks(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A watch limit split across streams is not exhaustion."""
-        rc = self._run(
-            stdout="npm ERR! code ENOSPC\n",
-            stderr="npm ERR! System limit for number of file watchers reached\n",
-        )
-
-        captured = capsys.readouterr()
-        assert rc == 0, f"expected return 0 but got {rc!r}"
-        payload = json.loads(captured.out)
-        assert payload["decision"] == "block", (
-            f"expected a blocking decision but got {payload['decision']!r}"
-        )
-
-    def test_captured_coloured_watch_limit_still_blocks(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """Colour in the watch-limit reason does not bypass the exclusion."""
-        rc = self._run(
-            stderr=(
+    @pytest.mark.parametrize(
+        ("stdout", "stderr"),
+        [
+            pytest.param(
+                "",
+                "npm ERR! code ENOSPC\n"
+                "npm ERR! System limit for number of file watchers reached\n",
+                id="split-watch-limit",
+            ),
+            pytest.param(
+                "",
+                "inotify_add_watch failed\n"
+                "OSError: [Errno 28] No space left on device\n",
+                id="watch-errno-line",
+            ),
+            pytest.param(
+                "",
+                "inotify_add_watch failed\nNo space left on device\n",
+                id="split-inotify-line",
+            ),
+            pytest.param(
+                "npm ERR! code ENOSPC\n",
+                "npm ERR! System limit for number of file watchers reached\n",
+                id="watch-limit-split-stream",
+            ),
+            pytest.param(
+                "",
                 "Error: ENOSPC: System limit for number of file "
-                "\x1b[31mwatchers\x1b[0m reached\n"
-            )
-        )
+                "\x1b[31mwatchers\x1b[0m reached\n",
+                id="coloured-watch-limit",
+            ),
+            pytest.param(
+                "",
+                "lint: unknown rule code ENOSPC\n",
+                id="unknown-rule-code",
+            ),
+        ],
+    )
+    def test_captured_non_exhaustion_output_still_blocks(
+        self, capsys: pytest.CaptureFixture[str], stdout: str, stderr: str
+    ) -> None:
+        """Output that mentions ENOSPC without exhaustion evidence blocks."""
+        rc = self._run(stdout=stdout, stderr=stderr)
 
         captured = capsys.readouterr()
         assert rc == 0, f"expected return 0 but got {rc!r}"
@@ -213,38 +160,10 @@ class TestClassifierThroughPipeline:
             f"expected a blocking decision but got {payload['decision']!r}"
         )
 
-    def test_captured_coloured_exhaustion_allows_the_stop(
+    def test_a_watch_limit_block_reports_the_command_failure(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Colour inside a genuine exhaustion phrase still allows the stop."""
-        rc = self._run(
-            stderr="OSError: [Errno 28] No space left on \x1b[31mdevice\x1b[0m\n"
-        )
-
-        captured = capsys.readouterr()
-        assert rc == 0, f"expected return 0 but got {rc!r}"
-        assert captured.out == "", "expected no blocking payload on stdout"
-        assert "quality gates skipped" in captured.err, (
-            f"expected the skip notice on stderr but got {captured.err!r}"
-        )
-
-    def test_captured_unknown_rule_code_still_blocks(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A lint diagnostic naming a rule code does not allow the stop."""
-        rc = self._run(stderr="lint: unknown rule code ENOSPC\n")
-
-        captured = capsys.readouterr()
-        assert rc == 0, f"expected return 0 but got {rc!r}"
-        payload = json.loads(captured.out)
-        assert payload["decision"] == "block", (
-            f"expected a blocking decision but got {payload['decision']!r}"
-        )
-
-    def test_captured_watch_limit_output_still_blocks(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A watch-limit diagnostic is not exhaustion and blocks."""
+        """The blocking reason names the failed command for a watch limit."""
         rc = self._run(
             stderr="Error: ENOSPC: System limit for number of file watchers reached\n"
         )
@@ -259,15 +178,10 @@ class TestClassifierThroughPipeline:
             f"expected the command failure in the reason but got {payload['reason']!r}"
         )
 
-    def test_captured_prerequisite_marker_masks_the_target_failure(
+    def test_a_recovered_prerequisite_block_writes_no_skip_notice(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """The documented within-invocation exception, end to end.
-
-        The combined stream contains a recovered marker and an unrelated
-        failure. The classifier cannot attribute them, so the invocation is
-        indeterminate; this pins the acknowledged exception.
-        """
+        """An explicit recovery message is not exhaustion evidence."""
         rc = self._run(
             stderr=(
                 "prerequisite: recovered from No space left on device\n"
@@ -277,7 +191,11 @@ class TestClassifierThroughPipeline:
 
         captured = capsys.readouterr()
         assert rc == 0, f"expected return 0 but got {rc!r}"
-        assert captured.out == "", "expected no blocking payload on stdout"
-        assert "quality gates skipped" in captured.err, (
-            f"expected the skip notice on stderr but got {captured.err!r}"
+        payload = json.loads(captured.out)
+        assert payload["decision"] == "block", (
+            f"expected a blocking decision but got {payload['decision']!r}"
         )
+        assert "Command failed (exit 1)" in payload["reason"], (
+            f"expected the command failure in the reason but got {payload['reason']!r}"
+        )
+        assert captured.err == "", f"expected no skip notice but got {captured.err!r}"

@@ -37,41 +37,49 @@ def _enter_patchers(
         return stack.pop_all()
 
 
+@pytest.fixture
+def git_preparation() -> typ.Iterator[mock.Mock]:
+    """Patch the Git boundaries so preparation reaches the free-space outcome.
+
+    Yields the Git fact collector so a test can assert that preparation
+    continued past the probe. Disk behaviour stays local to each test.
+    """
+    collect = mock.Mock(return_value=GIT_FACTS)
+    patches = (
+        mock.patch.object(pipeline_mod, "_is_executable_available", return_value=True),
+        mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
+        mock.patch.object(pipeline_mod, "collect_git_facts", collect),
+        mock.patch.object(
+            pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
+        ),
+        mock.patch.object(pipeline_mod, "merge_base", return_value=("abc123", None)),
+        mock.patch.object(pipeline_mod, "changed_files", return_value=((), None)),
+    )
+    with _enter_patchers(patches):
+        yield collect
+
+
 class TestFreeSpaceProbe:
     """Probe outcomes at the preparation boundary."""
 
-    def test_ample_space_proceeds_to_git_facts(self) -> None:
+    def test_ample_space_proceeds_to_git_facts(
+        self, git_preparation: mock.Mock
+    ) -> None:
         """A threshold met by both volumes leaves preparation unchanged."""
-        collect = mock.Mock(return_value=GIT_FACTS)
-        patches = (
-            mock.patch.object(
-                pipeline_mod, "_is_executable_available", return_value=True
-            ),
-            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(pipeline_mod, "collect_git_facts", collect),
-            mock.patch.object(
-                pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
-            ),
-            mock.patch.object(
-                pipeline_mod, "merge_base", return_value=("abc123", None)
-            ),
-            mock.patch.object(pipeline_mod, "changed_files", return_value=((), None)),
+        preparation = pipeline_mod.prepare_run_stop_checks(
+            REPO,
+            "origin/main",
+            always_fetch=False,
+            config=Config(),
+            free_space=disk_mod.FreeSpacePolicy(100, (Path("/scratch/tmp"),)),
         )
-        with _enter_patchers(patches):
-            preparation = pipeline_mod.prepare_run_stop_checks(
-                REPO,
-                "origin/main",
-                always_fetch=False,
-                config=Config(),
-                free_space=disk_mod.FreeSpacePolicy(100, (Path("/scratch/tmp"),)),
-            )
 
         match preparation:
             case state_mod.PreparationReady():
                 pass
             case _:
                 pytest.fail(f"expected preparation to proceed but got {preparation!r}")
-        collect.assert_called_once()
+        git_preparation.assert_called_once()
 
     @pytest.mark.parametrize(
         "free_space",
@@ -82,28 +90,13 @@ class TestFreeSpaceProbe:
         ids=["no-policy", "zero-threshold"],
     )
     def test_probe_is_skipped_without_a_threshold(
-        self, free_space: disk_mod.FreeSpacePolicy | None
+        self,
+        git_preparation: mock.Mock,
+        free_space: disk_mod.FreeSpacePolicy | None,
     ) -> None:
         """Omitting the policy, or setting a zero floor, never probes."""
         probe = mock.Mock()
-        patches = (
-            mock.patch.object(
-                pipeline_mod, "_is_executable_available", return_value=True
-            ),
-            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(disk_mod.shutil, "disk_usage", probe),
-            mock.patch.object(
-                pipeline_mod, "collect_git_facts", return_value=GIT_FACTS
-            ),
-            mock.patch.object(
-                pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
-            ),
-            mock.patch.object(
-                pipeline_mod, "merge_base", return_value=("abc123", None)
-            ),
-            mock.patch.object(pipeline_mod, "changed_files", return_value=((), None)),
-        )
-        with _enter_patchers(patches):
+        with mock.patch.object(disk_mod.shutil, "disk_usage", probe):
             preparation = pipeline_mod.prepare_run_stop_checks(
                 REPO,
                 "origin/main",
@@ -120,29 +113,15 @@ class TestFreeSpaceProbe:
         probe.assert_not_called()
 
     def test_probe_failure_is_logged_and_preparation_continues(
-        self, caplog: pytest.LogCaptureFixture, tmp_path: Path
+        self,
+        git_preparation: mock.Mock,
+        caplog: pytest.LogCaptureFixture,
+        tmp_path: Path,
     ) -> None:
         """An unreadable volume cannot be judged full, so the hook continues."""
         error = OSError("No such file or directory")
         probe = mock.Mock(side_effect=error)
-        patches = (
-            mock.patch.object(
-                pipeline_mod, "_is_executable_available", return_value=True
-            ),
-            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(disk_mod.shutil, "disk_usage", probe),
-            mock.patch.object(
-                pipeline_mod, "collect_git_facts", return_value=GIT_FACTS
-            ),
-            mock.patch.object(
-                pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
-            ),
-            mock.patch.object(
-                pipeline_mod, "merge_base", return_value=("abc123", None)
-            ),
-            mock.patch.object(pipeline_mod, "changed_files", return_value=((), None)),
-        )
-        with _enter_patchers(patches):
+        with mock.patch.object(disk_mod.shutil, "disk_usage", probe):
             preparation = pipeline_mod.prepare_run_stop_checks(
                 REPO,
                 "origin/main",

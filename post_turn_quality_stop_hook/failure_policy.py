@@ -64,18 +64,29 @@ def reports_disk_exhaustion(failure: CommandFailure | HookError) -> bool:
     return failure.disk_exhausted
 
 
+def _all_exhausted(
+    recorded: cabc.Iterable[CommandFailure | HookError],
+) -> bool:
+    """Return whether a collected failure snapshot is non-empty and exhausted."""
+    snapshot = tuple(recorded)
+    return bool(snapshot) and all(
+        reports_disk_exhaustion(failure) for failure in snapshot
+    )
+
+
 def is_indeterminate[CommandT: CommandFailure](
     commands: cabc.Iterable[CommandT], error: HookError | None
 ) -> bool:
     """Return whether every recorded failure reports disk exhaustion."""
-    recorded = failures(commands, error)
-    return bool(recorded) and all(
-        reports_disk_exhaustion(failure) for failure in recorded
-    )
+    return _all_exhausted(failures(commands, error))
 
 
 def is_blocked[CommandT: CommandFailure](
     commands: cabc.Iterable[CommandT], error: HookError | None
 ) -> bool:
-    """Return whether the evaluation must block the hook."""
-    return bool(failures(commands, error)) and not is_indeterminate(commands, error)
+    """Return whether the evaluation must block the hook.
+
+    The failures are collected once, so a caller may pass an iterator.
+    """
+    recorded = failures(commands, error)
+    return bool(recorded) and not _all_exhausted(recorded)

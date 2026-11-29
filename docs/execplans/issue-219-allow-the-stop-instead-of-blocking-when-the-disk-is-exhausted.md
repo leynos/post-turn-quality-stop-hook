@@ -273,6 +273,13 @@ correctness is not verified here.
       still counts; probe cleanup failures are reported; pytest source-context
       lines are skipped; `TEMP`/`TMP` are measured before platform fallbacks;
       and the new tests were split into focused modules under the size limit.
+- [x] 2026-11-29 Hosted formal review (head `01d6593`) requested changes:
+      recovery wording is excluded from evidence, each command stream is
+      classified on its own so a traceback cannot borrow another stream's
+      marker, pytest source context is skipped by structure, and probe
+      cleanup failures are covered by tests that release real descriptors.
+      Test setup gained a shared Git-preparation fixture, parameterized
+      classifier cases, and autouse `TEMP`/`TMP` isolation.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -381,6 +388,15 @@ correctness is not verified here.
   candidate instead, and the repository volume is still probed.
 - **Skip branch gates on an indeterminate quality result.** They could block on
   the same full disk, which is exactly the loop this change removes.
+- **Classify each captured stream on its own.** A traceback split across
+  standard error and standard output must not lend its marker to a neighbouring
+  watch-limit line in the other stream. Watch-limit evidence is still gathered
+  across both streams, because a split watch report is one fact; the phrase
+  evidence itself is judged per stream.
+- **Treat recovery wording as handled evidence.** A line such as
+  `prerequisite: recovered from No space left on device` records a condition
+  the process already survived. Counting it would let a passing prerequisite
+  mask a later ordinary lint failure in the same invocation.
 
 ## Outcomes & retrospective
 

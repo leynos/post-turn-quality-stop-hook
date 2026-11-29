@@ -61,3 +61,15 @@ def _ample_free_space(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     monkeypatch.setattr(disk_space_mod.shutil, "disk_usage", ample)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_temp_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remove host TEMP/TMP so fallback selection is deterministic.
+
+    ``tempfile`` reads these variables before the platform directories. A
+    developer machine that sets either one would otherwise change which
+    temporary volume a test selects.
+    """
+    monkeypatch.delenv("TEMP", raising=False)
+    monkeypatch.delenv("TMP", raising=False)

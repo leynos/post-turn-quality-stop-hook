@@ -119,6 +119,11 @@ def format_reason(state: HookState) -> str:
     return "\n".join(lines)
 
 
+def _single_line(text: str) -> str:
+    """Escape line breaks so a rendered notice stays on one stderr line."""
+    return text.replace("\r", "\\r").replace("\n", "\\n")
+
+
 def low_space_notice(low: cabc.Iterable[LowSpace]) -> str:
     """Render the non-blocking notice for volumes below the free-space floor.
 
@@ -134,7 +139,8 @@ def low_space_notice(low: cabc.Iterable[LowSpace]) -> str:
 
     """
     volumes = ", ".join(
-        f"{space.path} has {format_bytes(space.free_bytes)} free" for space in low
+        f"{_single_line(str(space.path))} has {format_bytes(space.free_bytes)} free"
+        for space in low
     )
     return f"quality gates skipped: {volumes}; free disk space and re-run"
 
@@ -162,8 +168,9 @@ def disk_exhaustion_notice(repo: Path, groups: cabc.Iterable[str]) -> str:
         else "while reading build targets"
     )
     return (
-        f"quality gates skipped: {repo} reported disk exhaustion {cause} "
-        "(No space left on device); free disk space and re-run"
+        f"quality gates skipped: {_single_line(str(repo))} reported disk "
+        f"exhaustion {cause} (No space left on device); "
+        "free disk space and re-run"
     )
 
 

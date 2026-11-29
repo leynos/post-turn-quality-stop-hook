@@ -18,6 +18,7 @@ from post_turn_quality_stop_hook import disk_space as disk_mod
         "error: ENOSPC",
         "ERROR ENOSPC",
         "error code ENOSPC",
+        "recovered after No space left on device; error writing /repo/cache: ENOSPC",
         "npm ERR! code ENOSPC",
         "failed with enospc while writing",
         "OSError: [Errno 28] ENOSPC",
@@ -78,6 +79,7 @@ def test_shows_disk_exhaustion_recognizes_known_messages(text: str) -> None:
         "Error: ENOSPC: System limit for number of file watchers reached",
         "inotify_add_watch: No space left on device",
         "lint: unknown rule code ENOSPC",
+        "prerequisite: recovered from No space left on device",
         ("inotify_add_watch failed\nNo space left on device"),
         (
             "npm ERR! code ENOSPC\n"
@@ -123,8 +125,8 @@ def test_a_long_line_with_evidence_is_scanned_once(
     )
 
 
-def test_many_blank_lines_are_scanned_linearly() -> None:
-    """A blank-heavy stream is judged line by line without quadratic scans."""
+def test_many_blank_lines_do_not_report_exhaustion() -> None:
+    """A blank-heavy stream contains no exhaustion evidence."""
     blank = "\n" * 20000
 
     assert not disk_mod.shows_disk_exhaustion(blank)

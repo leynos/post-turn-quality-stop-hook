@@ -158,12 +158,15 @@ def _reports_exhaustion(stdout: str, stderr: str) -> bool:
     streams or colour the reason, and the errno line must not be accepted
     before that reason is seen.
     """
-    combined = f"{stdout}\n{stderr}"
-    normalized = strip_ansi(combined)
-    has_watch_limit = shows_watch_limit(combined, normalized)
-    return shows_disk_exhaustion(
-        combined, has_watch_limit=has_watch_limit
-    ) or shows_disk_exhaustion(normalized, has_watch_limit=has_watch_limit)
+    normalized_stdout = strip_ansi(stdout)
+    normalized_stderr = strip_ansi(stderr)
+    has_watch_limit = shows_watch_limit(
+        stdout, stderr, normalized_stdout, normalized_stderr
+    )
+    return any(
+        shows_disk_exhaustion(text, has_watch_limit=has_watch_limit)
+        for text in (stdout, stderr, normalized_stdout, normalized_stderr)
+    )
 
 
 def build_command(driver: BuildDriver, targets: list[str]) -> list[str]:

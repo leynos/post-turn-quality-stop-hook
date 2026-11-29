@@ -81,6 +81,14 @@ _ENOSPC_MENTION = re.compile(
     re.IGNORECASE,
 )
 
+#: A line that explicitly says a prerequisite recovered from a failure is
+#: reporting a handled condition, not the cause of the exit status. A line
+#: that also names a write or create operation still counts.
+_RECOVERY = re.compile(
+    r"\brecover(?:ed|ing|s)?\s+(?:from|after)\b",
+    re.IGNORECASE,
+)
+
 #: A line that states an expected value is evidence about a test, not about
 #: the disk. The syntax is restricted so that a path containing ``==`` or a
 #: word such as ``expected`` does not suppress a real report.
@@ -304,6 +312,10 @@ def _close_and_remove(descriptor: int, name: str) -> OSError | None:
         cleanup_error = exc
     try:
         Path(name).unlink()
+    except FileNotFoundError:
+        # Another cleaner removed the probe file first. The write itself
+        # succeeded, so the directory is not unknown because of this.
+        pass
     except OSError as exc:
         if cleanup_error is None:
             cleanup_error = exc
@@ -340,7 +352,7 @@ def select_conventional_temp_dir(
     """
     env = os.environ if environ is None else environ
     named = (
-        Path(value).expanduser()
+        Path(value)
         for value in (env.get(name, "") for name in ("TEMP", "TMP"))
         if value.strip()
     )
@@ -454,12 +466,16 @@ def _pytest_source_lines(lines: list[str]) -> frozenset[int]:
 
     Pytest prints a block of source lines before the ``>``-marked failing
     line. Those lines are code and may quote an exhaustion phrase, so they are
-    not evidence. The walk stops at the first non-indented line, which is
-    usually the enclosing ``def`` or a separator.
+    not evidence. A bare ``>`` line in arbitrary tool output is not a pytest
+    frame, so the block is recognised by a preceding test separator or a
+    following ``E `` error-detail line. The walk stops at the first
+    non-indented line.
     """
     marked: set[int] = set()
     for index, line in enumerate(lines):
         if not line.lstrip().startswith(">"):
+            continue
+        if not _is_pytest_frame(lines, index):
             continue
         marked.add(index)
         previous = index - 1
@@ -467,6 +483,21 @@ def _pytest_source_lines(lines: list[str]) -> frozenset[int]:
             marked.add(previous)
             previous -= 1
     return frozenset(marked)
+
+
+def _is_pytest_frame(lines: list[str], index: int) -> bool:
+    """Return whether the ``>`` line at ``index`` belongs to a pytest frame."""
+    if any(line.startswith("E ") for line in lines[index + 1 : index + 4]):
+        return True
+    return any(
+        re.fullmatch(r"_{3,}.*_{3,}", line.strip()) is not None
+        for line in lines[max(0, index - 6) : index]
+    )
+
+
+def _is_handled_recovery(line: str) -> bool:
+    """Return whether a line reports a recovered condition, not a failure."""
+    return _RECOVERY.search(line) is not None and _WRITE_CONTEXT.search(line) is None
 
 
 def _is_non_evidence(line: str) -> bool:
@@ -482,7 +513,7 @@ def _line_reports_exhaustion(line: str, *, has_watch_limit: bool) -> bool:
     """Return whether one output line reports disk exhaustion."""
     if _STANDALONE_ENOSPC.match(line):
         return not has_watch_limit
-    if _is_non_evidence(line):
+    if _is_non_evidence(line) or _is_handled_recovery(line):
         return False
     if _DISK_EXHAUSTION.search(line):
         return not has_watch_limit or _WRITE_CONTEXT.search(line) is not None
