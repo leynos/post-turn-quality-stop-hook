@@ -635,13 +635,6 @@ def _has_enospc_report(clause: str) -> bool:
     )
 
 
-def _is_write_failure_report(clause: str) -> bool:
-    """Return whether a clause reports a write failure with ENOSPC."""
-    if _WRITE_CONTEXT.search(clause) is None:
-        return False
-    return _has_enospc_report(clause)
-
-
 def _clause_reports_exhaustion(
     clauses: tuple[str, ...], *, has_watch_limit: bool
 ) -> bool:
