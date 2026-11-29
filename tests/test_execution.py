@@ -525,6 +525,22 @@ class TestRecoveryClassification(_ClassificationBase):
             f"expected the disk report to classify but got {result!r}"
         )
 
+    def test_an_unrelated_write_verb_does_not_make_a_watch_failure_disk(
+        self,
+    ) -> None:
+        """A write verb in another clause does not validate the watch phrase."""
+        result = self._run(
+            1,
+            stderr=(
+                "inotify_add_watch failed: No space left on device; "
+                "writing diagnostics to stderr\n"
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the watch failure to block but got {result!r}"
+        )
+
     def test_a_write_failure_beside_a_watch_warning_on_one_line_classifies(
         self,
     ) -> None:

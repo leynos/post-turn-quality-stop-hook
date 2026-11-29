@@ -96,6 +96,10 @@ def test_shows_disk_exhaustion_recognizes_known_messages(text: str) -> None:
         ),
         'assert message == "System limit for number of file watchers reached"',
         "compiler: write failed; ENOSPC is not defined",
+        (
+            "inotify_add_watch failed: No space left on device; "
+            "writing diagnostics to stderr"
+        ),
         ("inotify_add_watch failed\nNo space left on device"),
         (
             "npm ERR! code ENOSPC\n"

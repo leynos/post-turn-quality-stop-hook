@@ -300,9 +300,10 @@ evidence, so it cannot suppress a genuine disk report on another stream. A
 watch failure in an earlier or later clause around recovery wording still
 counts; only a watch phrase inside the recovered condition itself is handled. A
 watch-limit diagnostic attributes an errno-only line to the watch limit, even
-if an operating-system `No space left on device` line follows it. A phrase line
-that names a write or create operation still counts, so a recovered watch
-warning does not hide a genuine write failure; a bare `OSError: [Errno 28] ...`
+if an operating-system `No space left on device` line follows it. A phrase
+clause still counts when that same clause names a write or create operation; a
+write verb in an unrelated clause does not. A recovered watch warning therefore
+does not hide a genuine write failure, while a bare `OSError: [Errno 28] ...`
 line stays attributed to the watch. A line that says the process recovered from
 or after the phrase, such as a prerequisite that retried successfully,
 describes handled evidence for that condition only. The rest of the line is

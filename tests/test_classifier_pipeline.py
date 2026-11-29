@@ -169,6 +169,12 @@ class TestClassifierThroughPipeline:
             ),
             pytest.param(
                 "",
+                "inotify_add_watch failed: No space left on device; "
+                "writing diagnostics to stderr\n",
+                id="watch-failure-with-unrelated-write-verb",
+            ),
+            pytest.param(
+                "",
                 "prerequisite: recovered from write failure: "
                 "No space left on device; lint failed\n",
                 id="recovered-write-object-before-lint",

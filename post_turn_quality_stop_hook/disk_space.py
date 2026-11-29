@@ -566,22 +566,22 @@ def _is_excluded(line: str) -> bool:
     )
 
 
-def _evidence_segments(line: str) -> typ.Iterator[str]:
-    """Yield the text outside recovered conditions, joined across clauses."""
-    current = ""
+def _evidence_segments(line: str) -> typ.Iterator[tuple[str, ...]]:
+    """Yield clause groups outside recovered conditions."""
+    clauses: list[str] = []
     for clause in _CLAUSE_BREAK.split(line):
         match = _RECOVERY.search(clause)
         if match is None:
-            current = f"{current} {clause}" if current else clause
+            clauses.append(clause)
             continue
         before = clause[: match.start()]
         if before.strip():
-            current = f"{current} {before}" if current else before
-        if current.strip():
-            yield current
-        current = ""
-    if current.strip():
-        yield current
+            clauses.append(before)
+        if clauses:
+            yield tuple(clauses)
+        clauses = []
+    if clauses:
+        yield tuple(clauses)
 
 
 def _is_scannable(line: str, *, include_recovery: bool) -> bool:
@@ -642,21 +642,35 @@ def _is_write_failure_report(clause: str) -> bool:
     return _has_enospc_report(clause)
 
 
-def _clause_reports_exhaustion(clause: str, *, has_watch_limit: bool) -> bool:
-    """Return whether one segment reports disk exhaustion."""
-    if not clause.strip():
+def _clause_reports_exhaustion(
+    clauses: tuple[str, ...], *, has_watch_limit: bool
+) -> bool:
+    """Return whether one clause group reports disk exhaustion."""
+    segment = " ".join(clauses)
+    if not segment.strip():
         return False
-    if _STANDALONE_ENOSPC.match(clause):
+    if _STANDALONE_ENOSPC.match(segment):
         return not has_watch_limit
-    if _DISK_EXHAUSTION.search(clause):
-        return not has_watch_limit or _WRITE_CONTEXT.search(clause) is not None
+    if _DISK_EXHAUSTION.search(segment):
+        if not has_watch_limit:
+            return True
+        # Beside a watch limit, the write failure must be reported in the
+        # same clause as the phrase; a write verb elsewhere is unrelated.
+        return any(
+            _DISK_EXHAUSTION.search(clause) is not None
+            and _WRITE_CONTEXT.search(clause) is not None
+            for clause in clauses
+        )
     if has_watch_limit:
-        # An errno-only segment is attributed to the watch limit, but an
-        # explicit write or create report is still a disk failure.
-        return _is_write_failure_report(clause)
-    if _ENOSPC_CODE.search(clause) and _ENOSPC_MENTION.search(clause) is None:
+        return _is_write_failure_report(segment)
+    return _segment_code_report(segment)
+
+
+def _segment_code_report(segment: str) -> bool:
+    """Return whether a segment reports ENOSPC as an error value."""
+    if _ENOSPC_CODE.search(segment) and _ENOSPC_MENTION.search(segment) is None:
         return True
-    return _has_enospc_report(clause) and _ENOSPC_CONTEXT.search(clause) is not None
+    return _has_enospc_report(segment) and _ENOSPC_CONTEXT.search(segment) is not None
 
 
 def _line_reports_exhaustion(line: str, *, has_watch_limit: bool) -> bool:
