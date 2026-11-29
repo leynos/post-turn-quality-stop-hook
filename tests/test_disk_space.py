@@ -331,18 +331,25 @@ class TestSelectConventionalTempDirs:
             f"expected the full candidate's error to be reported but got {messages!r}"
         )
 
+    @pytest.mark.parametrize(
+        "cleanup",
+        [
+            pytest.param(PermissionError("unlink denied"), id="permission-error"),
+            pytest.param(FileNotFoundError("probe removed"), id="missing-probe"),
+        ],
+    )
     def test_a_cleanup_failure_is_measured_without_ending_the_search(
         self,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
         tmp_path: Path,
+        cleanup: OSError,
     ) -> None:
         """Tempfile rejects a failed cleanup, but its volume is still measured."""
         rejected = tmp_path / "tmp"
         selected_dir = tmp_path / "var-tmp"
         rejected.mkdir()
         selected_dir.mkdir()
-        cleanup = PermissionError("unlink denied")
         monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (rejected, selected_dir))
         monkeypatch.setattr(
             disk_mod,

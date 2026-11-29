@@ -256,9 +256,10 @@ class TempDirProbe:
     def selectable(self) -> bool:
         """Whether ``tempfile`` would select the directory as its default.
 
-        ``tempfile`` rejects a candidate when its close or unlink raises, so a
-        cleanup failure ends the search even though the write succeeded.
-        ``write_succeeded`` records that observation separately.
+        ``tempfile`` rejects a candidate when its close or unlink raises, even
+        though the write succeeded. The selector therefore continues to the
+        next candidate and still measures this one; ``write_succeeded``
+        records the observation separately.
         """
         return self.outcome == "usable"
 

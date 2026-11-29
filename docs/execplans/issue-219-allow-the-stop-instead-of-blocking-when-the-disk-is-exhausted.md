@@ -380,6 +380,10 @@ correctness is not verified here.
       failure, so a missing probe file is now a cleanup rejection; the named
       TMPDIR and conventional-candidate paths both continue to the low
       fallback, and tests cover both error types.
+- [x] 2026-11-29 Thirty-fourth assessment: one documentation defect, no
+      additional confirmed runtime defect. `TempDirProbe.selectable` now says
+      the selector continues past a cleanup rejection, and the conventional
+      selector test covers both `PermissionError` and `FileNotFoundError`.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
