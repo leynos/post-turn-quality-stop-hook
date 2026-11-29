@@ -28,9 +28,10 @@ if typ.TYPE_CHECKING:
     UpstreamSourceFactory = typ.Callable[[Path, "GitFacts | None"], UpstreamHeadSource]
 
 from post_turn_quality_stop_hook.disk_probe import (
+    SystemTempFilesystem,
+    TempFilesystem,
     check_free_space,
     probe_conventional_temp_dirs,
-    probe_temp_dir,
 )
 from post_turn_quality_stop_hook.disk_space import (
     FreeSpacePolicy,
@@ -178,6 +179,7 @@ def prepare_run_stop_checks(  # noqa: PLR0911, PLR0913 - one return per outcome
     always_fetch: bool,
     config: Config,
     free_space: FreeSpacePolicy | None = None,
+    filesystem: TempFilesystem | None = None,
 ) -> PreparationReady | PreparationStop | PreparationBlock:
     """Prepare repository state for ``run_stop_checks``.
 
@@ -194,6 +196,9 @@ def prepare_run_stop_checks(  # noqa: PLR0911, PLR0913 - one return per outcome
     free_space
         Free-space policy for the repository and temporary volumes, or
         ``None`` to skip the probe.
+    filesystem
+        Port used for volume measurements and write probes. Defaults to the
+        real filesystem.
 
     Returns
     -------
@@ -217,7 +222,9 @@ def prepare_run_stop_checks(  # noqa: PLR0911, PLR0913 - one return per outcome
         case repo:
             pass
 
-    low_space = _free_space_stop(repo, state, free_space)
+    low_space = _free_space_stop(
+        repo, state, free_space, filesystem or SystemTempFilesystem()
+    )
     if low_space is not None:
         return low_space
 
@@ -273,6 +280,7 @@ def _free_space_stop(
     repo: Path,
     state: HookState,
     free_space: FreeSpacePolicy | None,
+    filesystem: TempFilesystem,
 ) -> PreparationStop | None:
     """Stop before the gates when a volume they need is nearly full.
 
@@ -296,7 +304,7 @@ def _free_space_stop(
         if free_space.build_temp_dir is None
         else _anchored_temp_dirs(repo, (free_space.build_temp_dir,))[0]
     )
-    build_probe = None if build_temp is None else probe_temp_dir(build_temp)
+    build_probe = None if build_temp is None else filesystem.probe_temp_dir(build_temp)
     if build_probe is not None:
         for probe_error in build_probe.errors:
             logger.warning(
@@ -307,7 +315,7 @@ def _free_space_stop(
     # ``tempfile`` rejects a directory whose probe cleanup failed even though
     # the write succeeded, so the build falls back in that case too.
     if build_probe is None or not build_probe.selectable:
-        selection = probe_conventional_temp_dirs(base=repo)
+        selection = probe_conventional_temp_dirs(base=repo, filesystem=filesystem)
         for probe_error in selection.errors:
             logger.warning(
                 "Could not probe temporary directory %s: %s",
@@ -318,6 +326,7 @@ def _free_space_stop(
     space = check_free_space(
         tuple(dict.fromkeys(paths)),
         minimum_bytes=min_free_bytes(free_space.min_free_mb),
+        filesystem=filesystem,
     )
     for probe_error in space.errors:
         logger.warning(

@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from fs_support import FakeFilesystem
 from quality_support import GIT_FACTS, REPO, _unused_upstream_source
 
 from post_turn_quality_stop_hook import disk_probe as probe_mod
@@ -249,8 +250,6 @@ class TestPrepareRunStopChecks:
                 pipeline_mod, "_is_executable_available", return_value=True
             ),
             mock.patch.object(pipeline_mod, "repo_root", return_value=(repo, None)),
-            mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),
-            mock.patch.object(pipeline_mod, "probe_temp_dir", probe),
             mock.patch.object(
                 pipeline_mod,
                 "probe_conventional_temp_dirs",
@@ -274,6 +273,7 @@ class TestPrepareRunStopChecks:
                 free_space=policy_mod.FreeSpacePolicy(
                     100, (Path("scratch "),), Path("scratch ")
                 ),
+                filesystem=FakeFilesystem(usage=disk_usage, probe=probe),
             )
 
         match preparation:
@@ -411,12 +411,6 @@ class TestPrepareRunStopChecks:
                 pipeline_mod, "_is_executable_available", return_value=True
             ),
             mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),
-            mock.patch.object(
-                pipeline_mod,
-                "probe_temp_dir",
-                return_value=probe_mod.TempDirProbe("unusable", None, cleanup),
-            ),
             mock.patch.object(pipeline_mod, "probe_conventional_temp_dirs", select),
             mock.patch.object(pipeline_mod, "collect_git_facts", collect),
             mock.patch.object(
@@ -434,6 +428,12 @@ class TestPrepareRunStopChecks:
                 always_fetch=False,
                 config=Config(),
                 free_space=policy_mod.FreeSpacePolicy(100, (), Path("scratch")),
+                filesystem=FakeFilesystem(
+                    usage=disk_usage,
+                    probe=lambda _path: probe_mod.TempDirProbe(
+                        "unusable", None, cleanup
+                    ),
+                ),
             )
 
         match preparation:
@@ -516,16 +516,6 @@ class TestPrepareRunStopChecks:
     ) -> None:
         """A probe cleanup failure is visible even when preparation continues."""
         cleanup = PermissionError("unlink denied")
-        monkeypatch.setattr(
-            pipeline_mod,
-            "probe_temp_dir",
-            lambda _path: probe_mod.TempDirProbe("unusable", None, cleanup),
-        )
-        monkeypatch.setattr(
-            pipeline_mod,
-            "probe_conventional_temp_dirs",
-            lambda **_kwargs: probe_mod.TempDirSelection(),
-        )
         collect = mock.Mock(return_value=GIT_FACTS)
         patches = (
             mock.patch.object(
@@ -548,6 +538,11 @@ class TestPrepareRunStopChecks:
                 always_fetch=False,
                 config=Config(),
                 free_space=policy_mod.FreeSpacePolicy(100, (), Path("scratch")),
+                filesystem=FakeFilesystem(
+                    probe=lambda _path: probe_mod.TempDirProbe(
+                        "unusable", None, cleanup
+                    )
+                ),
             )
 
         match preparation:

@@ -118,6 +118,41 @@ class TempDirProbe:
         return self.outcome != "unusable" or self.cleanup_error is not None
 
 
+class DiskUsage(typ.Protocol):
+    """The free-space fields the policy reads from a volume measurement."""
+
+    @property
+    def free(self) -> int:
+        """Free bytes on the volume."""
+        ...
+
+
+class TempFilesystem(typ.Protocol):
+    """Filesystem operations the free-space guard needs."""
+
+    def disk_usage(self, path: Path) -> DiskUsage:
+        """Measure the volume holding ``path``."""
+        ...
+
+    def probe_temp_dir(self, path: Path) -> TempDirProbe:
+        """Write and remove a probe file in ``path``."""
+        ...
+
+
+class SystemTempFilesystem(TempFilesystem):
+    """Real filesystem implementation of :class:`TempFilesystem`."""
+
+    @typ.override
+    def disk_usage(self, path: Path) -> DiskUsage:
+        """Return ``shutil.disk_usage`` for the volume holding ``path``."""
+        return shutil.disk_usage(path)
+
+    @typ.override
+    def probe_temp_dir(self, path: Path) -> TempDirProbe:
+        """Probe ``path`` with the module's write probe."""
+        return probe_temp_dir(path)
+
+
 @dataclasses.dataclass(slots=True, frozen=True)
 class TempDirSelection:
     """Volumes to measure and the probe failures seen while selecting them.
@@ -229,6 +264,8 @@ def _close_and_remove(descriptor: int, name: str) -> OSError | None:
 def probe_conventional_temp_dirs(
     base: Path | None = None,
     environ: cabc.Mapping[str, str] | None = None,
+    *,
+    filesystem: TempFilesystem | None = None,
 ) -> TempDirSelection:
     """Probe the temporary volumes a build or gate can use.
 
@@ -250,6 +287,8 @@ def probe_conventional_temp_dirs(
         Build working directory used to resolve relative candidate values.
     environ
         Environment mapping to read. Defaults to ``os.environ``.
+    filesystem
+        Port used for write probes. Defaults to the real filesystem.
 
     Returns
     -------
@@ -261,6 +300,7 @@ def probe_conventional_temp_dirs(
 
     """
     env = os.environ if environ is None else environ
+    probe_filesystem = filesystem or SystemTempFilesystem()
     named = (
         Path(value)
         for value in (env.get(name, "") for name in ("TEMP", "TMP"))
@@ -274,7 +314,7 @@ def probe_conventional_temp_dirs(
         candidate = path if path.is_absolute() or base is None else base / path
         if not candidate.is_dir():
             continue
-        probe = probe_temp_dir(candidate)
+        probe = probe_filesystem.probe_temp_dir(candidate)
         errors.extend(ProbeError(candidate, error) for error in probe.errors)
         if probe.selectable:
             return TempDirSelection((*full, *rejected, candidate), tuple(errors))
@@ -287,7 +327,12 @@ def probe_conventional_temp_dirs(
     return TempDirSelection((*full, *rejected), tuple(errors))
 
 
-def check_free_space(paths: cabc.Iterable[Path], *, minimum_bytes: int) -> SpaceCheck:
+def check_free_space(
+    paths: cabc.Iterable[Path],
+    *,
+    minimum_bytes: int,
+    filesystem: TempFilesystem | None = None,
+) -> SpaceCheck:
     """Measure each path's volume and report those below the floor.
 
     Repeated paths are probed once, so the same volume is never reported
@@ -301,6 +346,8 @@ def check_free_space(paths: cabc.Iterable[Path], *, minimum_bytes: int) -> Space
     minimum_bytes
         Strict free-space floor. A volume with exactly this much free space is
         not low.
+    filesystem
+        Port used for volume measurements. Defaults to the real filesystem.
 
     Returns
     -------
@@ -308,6 +355,7 @@ def check_free_space(paths: cabc.Iterable[Path], *, minimum_bytes: int) -> Space
         Low volumes and probe failures.
 
     """
+    usage_filesystem = filesystem or SystemTempFilesystem()
     low: list[LowSpace] = []
     errors: list[ProbeError] = []
     seen: set[Path] = set()
@@ -316,7 +364,7 @@ def check_free_space(paths: cabc.Iterable[Path], *, minimum_bytes: int) -> Space
             continue
         seen.add(path)
         try:
-            free = shutil.disk_usage(path).free
+            free = usage_filesystem.disk_usage(path).free
         except OSError as exc:
             errors.append(ProbeError(path=path, error=exc))
             continue

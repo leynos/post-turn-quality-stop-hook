@@ -392,6 +392,11 @@ correctness is not verified here.
       `HookError` gained `disk_exhausted`, set by the adapters, and
       `failure_policy` reads only flags. The 0.2.0 migration note documents the
       disk-space guard, exhaustion allow, and per-target invocation.
+- [x] 2026-11-29 Pre-merge architecture follow-up: added the narrow
+      `TempFilesystem` port with `SystemTempFilesystem` as the real adapter and
+      `FakeFilesystem` in tests; `prepare_run_stop_checks` accepts an injected
+      port. This completes the dependency-injection item from the Unit
+      Architecture check.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -552,6 +557,8 @@ correctness is not verified here.
   the adapter's `disk_exhausted` classification, so `failure_policy` never
   imports the classifier. `probe_conventional_temp_dirs` returns its probe
   errors in `TempDirSelection`, matching `TempDirProbe` and `SpaceCheck`.
+  Volume measurements and write probes are reached through a narrow
+  `TempFilesystem` port, injected at `prepare_run_stop_checks`.
 - **Report cleanup failures beside a confirmed full outcome.**
   `TempDirProbe.cleanup_error` keeps the probe-file cleanup failure visible
   without replacing the `ENOSPC` write error or downgrading `full` to

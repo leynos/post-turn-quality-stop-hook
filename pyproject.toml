@@ -201,6 +201,39 @@ no static caller for this live chain. The runtime seam is exercised by
 `tests/test_upstream_adapter.py::TestGitUpstreamHeadSource`.
 """
 
+# The free-space guard reaches its filesystem operations through the
+# ``TempFilesystem`` Protocol declared in ``disk_probe``, so Skylos cannot
+# follow the call from ``pipeline`` into ``SystemTempFilesystem`` and its
+# helpers. These rules name the live adapter and the helpers reachable only
+# through it. The runtime seams are exercised by
+# ``tests/test_disk_space_pipeline.py`` and ``tests/test_disk_space.py``.
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+  "post_turn_quality_stop_hook.disk_probe.SystemTempFilesystem.disk_usage",
+  "post_turn_quality_stop_hook.disk_probe.SystemTempFilesystem.probe_temp_dir",
+]
+path = "post_turn_quality_stop_hook/disk_probe.py"
+reason = """
+``pipeline._free_space_stop`` receives a ``TempFilesystem`` and calls
+``disk_usage`` and ``probe_temp_dir`` on it; the default implementation is
+``SystemTempFilesystem``. Skylos does not model Protocol dispatch, so the
+adapter's methods have no static caller.
+"""
+
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
+full_name = [
+  "post_turn_quality_stop_hook.disk_probe.probe_temp_dir",
+  "post_turn_quality_stop_hook.disk_probe._close_and_remove",
+]
+path = "post_turn_quality_stop_hook/disk_probe.py"
+reason = """
+``SystemTempFilesystem.probe_temp_dir`` calls the module-level probe, which
+calls ``_close_and_remove``. Skylos cannot reach them through the Protocol
+dispatch into the adapter, so it sees no static caller.
+"""
+
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
 full_name = [

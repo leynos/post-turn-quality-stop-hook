@@ -596,7 +596,9 @@ class TestCheckFreeSpace:
         usage = mock.Mock(return_value=_usage(2000))
         with mock.patch.object(probe_mod.shutil, "disk_usage", usage):
             result = probe_mod.check_free_space(
-                [Path("/repo"), Path("/scratch")], minimum_bytes=1000
+                [Path("/repo"), Path("/scratch")],
+                minimum_bytes=1000,
+                filesystem=probe_mod.SystemTempFilesystem(),
             )
 
         assert result == probe_mod.SpaceCheck(), (
@@ -612,7 +614,11 @@ class TestCheckFreeSpace:
         with mock.patch.object(
             probe_mod.shutil, "disk_usage", return_value=_usage(1000)
         ):
-            result = probe_mod.check_free_space([Path("/repo")], minimum_bytes=1000)
+            result = probe_mod.check_free_space(
+                [Path("/repo")],
+                minimum_bytes=1000,
+                filesystem=probe_mod.SystemTempFilesystem(),
+            )
 
         assert result.low == (), f"expected no low space but got {result.low!r}"
 
@@ -621,7 +627,11 @@ class TestCheckFreeSpace:
         with mock.patch.object(
             probe_mod.shutil, "disk_usage", return_value=_usage(999)
         ):
-            result = probe_mod.check_free_space([Path("/repo")], minimum_bytes=1000)
+            result = probe_mod.check_free_space(
+                [Path("/repo")],
+                minimum_bytes=1000,
+                filesystem=probe_mod.SystemTempFilesystem(),
+            )
 
         assert result.low == (
             policy_mod.LowSpace(path=Path("/repo"), free_bytes=999),
@@ -632,7 +642,9 @@ class TestCheckFreeSpace:
         usage = mock.Mock(return_value=_usage(10))
         with mock.patch.object(probe_mod.shutil, "disk_usage", usage):
             result = probe_mod.check_free_space(
-                [Path("/repo"), Path("/repo"), Path("/repo")], minimum_bytes=1000
+                [Path("/repo"), Path("/repo"), Path("/repo")],
+                minimum_bytes=1000,
+                filesystem=probe_mod.SystemTempFilesystem(),
             )
 
         assert usage.call_count == 1, (
@@ -649,7 +661,9 @@ class TestCheckFreeSpace:
             probe_mod.shutil, "disk_usage", side_effect=[error, _usage(10)]
         ):
             result = probe_mod.check_free_space(
-                [Path("/missing"), Path("/scratch")], minimum_bytes=100
+                [Path("/missing"), Path("/scratch")],
+                minimum_bytes=100,
+                filesystem=probe_mod.SystemTempFilesystem(),
             )
 
         assert result.errors == (
@@ -668,7 +682,9 @@ class TestCheckFreeSpace:
             side_effect=[_usage(1), _usage(2)],
         ):
             result = probe_mod.check_free_space(
-                [Path("/first"), Path("/second")], minimum_bytes=10
+                [Path("/first"), Path("/second")],
+                minimum_bytes=10,
+                filesystem=probe_mod.SystemTempFilesystem(),
             )
 
         assert result.low == (
