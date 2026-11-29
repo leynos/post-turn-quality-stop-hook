@@ -403,6 +403,9 @@ correctness is not verified here.
       `HookError` from enumeration carries that flag. The migration note now
       separates disabling the pre-check from disk-exhaustion classification.
       Driver and pipeline regressions cover both cases.
+- [x] 2026-11-29 Thirty-eighth assessment: no additional confirmed runtime
+      defect. The only finding was a stale `reports_disk_exhaustion` docstring;
+      it now describes flags set by both adapters.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries

@@ -54,9 +54,10 @@ def failures[CommandT: CommandFailure](
 def reports_disk_exhaustion(failure: CommandFailure | HookError) -> bool:
     """Return whether one recorded failure reports disk exhaustion.
 
-    Command failures carry the adapter's classification, which was made before
-    output truncation could hide the evidence. Enumeration failures have no
-    captured stream, so their untruncated message is matched instead.
+    Every failure carries the adapter's classification. Command results set
+    the flag from the untruncated streams before capture; enumeration errors
+    set it from their captured streams, or from the message when no streams
+    were captured.
     """
     return failure.disk_exhausted
 
