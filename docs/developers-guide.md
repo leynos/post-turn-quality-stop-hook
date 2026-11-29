@@ -141,9 +141,11 @@ fallback a build would select, in `TEMP`, `TMP`, then platform order, anchoring
 relative values to the build working directory; it skips an inaccessible
 candidate and returns a usable or full one. A cleanup failure during the probe
 is reported as `unusable`, never as usable or low; a probe file another cleaner
-already removed is not a failure, because the write itself succeeded. The
-default threshold lives in `config.py` as `DEFAULT_MIN_FREE_MB`, so `state.py`
-does not import disk policy.
+already removed is not a failure, because the write itself succeeded. Probe
+outcomes carry both the write error and `cleanup_error`; the pipeline logs them
+for the build's temporary directory, and fallback selection logs them for each
+unusable candidate. The default threshold lives in `config.py` as
+`DEFAULT_MIN_FREE_MB`, so `state.py` does not import disk policy.
 
 `FreeSpacePolicy` groups the floor with the directories and the build's
 `TMPDIR` value, so "no probe" is a missing policy rather than a sentinel
@@ -192,11 +194,12 @@ recovered watch warning does not hide a genuine write failure; a bare
 `OSError: [Errno 28] ...` line does not. `max_user_watches` counts only with
 `reached`/`exceeded` context. A line stating that the process recovered from or
 after the phrase is handled evidence and is skipped unless a separate later
-clause reports its own write failure. Source excerpts are skipped: indented
-lines inside a Python traceback and pytest's source context, including the
-unmarked lines before a `>` marker; the unindented exception line is still
-judged. These rules keep a quoted phrase, a lint message naming the identifier,
-a source excerpt, and a watch limit from suppressing a real failure.
+clause, after a sentence or semicolon break, reports its own write failure.
+Source excerpts are skipped: indented lines inside a Python traceback and
+pytest's source context, including the unmarked lines before a `>` marker; the
+unindented exception line is still judged. These rules keep a quoted phrase, a
+lint message naming the identifier, a source excerpt, and a watch limit from
+suppressing a real failure.
 
 One case is an acknowledged exception to the no-masking rule: a single target
 invocation includes its prerequisites' output, and text cannot prove which line

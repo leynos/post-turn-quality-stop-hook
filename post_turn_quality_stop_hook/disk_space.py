@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import errno
+import logging
 import os
 import re
 import shutil
@@ -22,6 +23,8 @@ from pathlib import Path
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+logger = logging.getLogger(__name__)
 
 _BYTES_PER_KIB = 1024
 _BYTES_PER_MIB = _BYTES_PER_KIB * _BYTES_PER_KIB
@@ -240,6 +243,15 @@ class TempDirProbe:
     error: OSError | None = None
     cleanup_error: OSError | None = None
 
+    @property
+    def errors(self) -> tuple[OSError, ...]:
+        """The distinct errors the probe recorded, in field order."""
+        return tuple(
+            dict.fromkeys(
+                error for error in (self.error, self.cleanup_error) if error is not None
+            )
+        )
+
 
 def resolve_temp_dirs(
     environ: cabc.Mapping[str, str] | None = None,
@@ -372,6 +384,10 @@ def select_conventional_temp_dir(
             continue
         probe = probe_temp_dir(candidate)
         if probe.outcome == "unusable":
+            for error in probe.errors:
+                logger.warning(
+                    "Could not probe temporary directory %s: %s", candidate, error
+                )
             continue
         return candidate
     return None
@@ -536,16 +552,17 @@ def _is_handled_recovery(line: str) -> bool:
     match = _RECOVERY.search(line)
     if match is None:
         return False
-    remainder = line[match.end() :]
-    later_write_failure = (
-        _CLAUSE_BREAK.search(remainder) is not None
-        and _WRITE_CONTEXT.search(remainder) is not None
+    break_match = _CLAUSE_BREAK.search(line, match.end())
+    if break_match is None:
+        return True
+    later_clause = line[break_match.end() :]
+    return not (
+        _WRITE_CONTEXT.search(later_clause) is not None
         and (
-            _DISK_EXHAUSTION.search(remainder) is not None
-            or _ENOSPC_REPORT.search(remainder) is not None
+            _DISK_EXHAUSTION.search(later_clause) is not None
+            or _ENOSPC_REPORT.search(later_clause) is not None
         )
     )
-    return not later_write_failure
 
 
 def _is_non_evidence(line: str) -> bool:

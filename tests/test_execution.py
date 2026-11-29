@@ -574,6 +574,20 @@ class TestInotifyClassification:
             f"expected the recovered condition not to classify but got {result!r}"
         )
 
+    def test_a_later_lint_clause_does_not_make_recovery_evidence(self) -> None:
+        """The disk phrase belongs to the recovered condition, not the lint."""
+        result = self._run(
+            1,
+            stderr=(
+                "prerequisite: recovered from write failure: "
+                "No space left on device; lint failed\n"
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected only the later lint clause to remain but got {result!r}"
+        )
+
     def test_traceback_state_does_not_cross_streams(self) -> None:
         """A stdout traceback header must not swallow stderr evidence."""
         result = self._run(

@@ -145,6 +145,12 @@ class TestClassifierThroughPipeline:
                 "lint: unknown rule code ENOSPC\n",
                 id="unknown-rule-code",
             ),
+            pytest.param(
+                "",
+                "prerequisite: recovered from write failure: "
+                "No space left on device; lint failed\n",
+                id="recovered-write-object-before-lint",
+            ),
         ],
     )
     def test_captured_non_exhaustion_output_still_blocks(

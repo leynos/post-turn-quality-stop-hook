@@ -314,6 +314,61 @@ class TestPrepareRunStopChecks:
                 pytest.fail(f"expected preparation to proceed but got {preparation!r}")
         collect.assert_called_once()
 
+    def test_preparation_reports_a_build_temp_probe_error(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        tmp_path: Path,
+    ) -> None:
+        """A probe cleanup failure is visible even when preparation continues."""
+        cleanup = PermissionError("unlink denied")
+        monkeypatch.setattr(
+            pipeline_mod,
+            "probe_temp_dir",
+            lambda _path: disk_mod.TempDirProbe("unusable", None, cleanup),
+        )
+        monkeypatch.setattr(
+            pipeline_mod, "select_conventional_temp_dir", lambda **_kwargs: None
+        )
+        collect = mock.Mock(return_value=GIT_FACTS)
+        patches = (
+            mock.patch.object(
+                pipeline_mod, "_is_executable_available", return_value=True
+            ),
+            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
+            mock.patch.object(pipeline_mod, "collect_git_facts", collect),
+            mock.patch.object(
+                pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
+            ),
+            mock.patch.object(
+                pipeline_mod, "merge_base", return_value=("abc123", None)
+            ),
+            mock.patch.object(pipeline_mod, "changed_files", return_value=((), None)),
+        )
+        with _enter_patchers(patches):
+            preparation = pipeline_mod.prepare_run_stop_checks(
+                REPO,
+                "origin/main",
+                always_fetch=False,
+                config=Config(),
+                free_space=disk_mod.FreeSpacePolicy(100, (), Path("scratch")),
+            )
+
+        match preparation:
+            case state_mod.PreparationReady():
+                pass
+            case _:
+                pytest.fail(f"expected preparation to proceed but got {preparation!r}")
+        messages = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == pipeline_mod.__name__
+        ]
+        assert any(str(cleanup) in message for message in messages), (
+            f"expected the cleanup error in a warning but got {messages!r}"
+        )
+        collect.assert_called_once()
+
     def test_run_stop_checks_prints_the_notice_and_allows_the_stop(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:

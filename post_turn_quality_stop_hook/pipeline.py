@@ -294,7 +294,15 @@ def _free_space_stop(
         if free_space.build_temp_dir is None
         else _anchored_temp_dirs(repo, (free_space.build_temp_dir,))[0]
     )
-    if build_temp is None or probe_temp_dir(build_temp).outcome != "usable":
+    build_probe = None if build_temp is None else probe_temp_dir(build_temp)
+    if build_probe is not None:
+        for probe_error in build_probe.errors:
+            logger.warning(
+                "Could not probe temporary directory %s: %s",
+                build_temp,
+                probe_error,
+            )
+    if build_probe is None or build_probe.outcome != "usable":
         fallback = select_conventional_temp_dir(base=repo)
         if fallback is not None:
             paths.append(fallback)

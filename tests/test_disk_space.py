@@ -397,6 +397,46 @@ class TestSelectConventionalTempDir:
             == repo / "scratch"
         ), "expected the relative TEMP to resolve against the build directory"
 
+    def test_probe_errors_are_reported_for_unusable_candidates(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        tmp_path: Path,
+    ) -> None:
+        """A candidate that cannot be probed names the failure in a warning."""
+        unusable = tmp_path / "unusable"
+        usable = tmp_path / "usable"
+        unusable.mkdir()
+        usable.mkdir()
+        write_error = PermissionError("write denied")
+        cleanup_error = PermissionError("unlink denied")
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (unusable, usable))
+        monkeypatch.setattr(
+            disk_mod,
+            "probe_temp_dir",
+            lambda path: disk_mod.TempDirProbe(
+                "unusable" if path == unusable else "usable",
+                write_error if path == unusable else None,
+                cleanup_error if path == unusable else None,
+            ),
+        )
+
+        selected = disk_mod.select_conventional_temp_dir(environ={})
+
+        assert selected == usable, f"expected the usable candidate but got {selected!r}"
+        messages = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == disk_mod.__name__
+        ]
+        expected_errors = (str(write_error), str(cleanup_error))
+        assert all(
+            any(error in message for message in messages) for error in expected_errors
+        ), f"expected every recorded error in a warning but got {messages!r}"
+        assert all(str(unusable) in message for message in messages), (
+            f"expected the unusable candidate in every warning but got {messages!r}"
+        )
+
     def test_no_existing_candidate_returns_none(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:

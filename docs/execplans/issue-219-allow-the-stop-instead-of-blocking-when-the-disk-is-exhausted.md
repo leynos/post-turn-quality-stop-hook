@@ -287,6 +287,13 @@ correctness is not verified here.
       own write failure remains evidence; a `max_user_watches` path regression
       and the remaining assertion messages were added; public classifier
       helpers carry structured docstrings.
+- [x] 2026-11-29 Seventeenth assessment: `incomplete` with two findings,
+      both repaired. The later-write check now searches only the clause after
+      the first sentence or semicolon break, so a recovered write error cannot
+      validate a later lint-only clause. Probe outcomes expose both errors,
+      and preparation plus fallback selection log them. Regression tests cover
+      the classifier, the pipeline block decision, fallback selection and
+      preparation.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
