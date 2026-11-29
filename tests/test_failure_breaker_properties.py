@@ -15,7 +15,7 @@ import typing as typ
 
 from hypothesis import given
 from hypothesis import strategies as st
-from streak_support import OPERATIONS, STREAK, InMemoryStore
+from streak_support import STREAK, InMemoryStore
 
 from post_turn_quality_stop_hook import failure_breaker as fb
 from post_turn_quality_stop_hook.failure_breaker import (
@@ -156,14 +156,21 @@ def test_storage_failures_never_skip_the_checks(
 def test_a_disabled_limit_passes_every_result_through(
     limit: int, outcomes: list[CheckOutcome], exit_code: int
 ) -> None:
-    """With the breaker disabled, results pass through and no store is used."""
-    store = InMemoryStore(failing=OPERATIONS)
+    """With the breaker disabled, results pass through and no store is used.
+
+    The store is working and already holds a streak, so a missing disabled-limit
+    guard would either record a block or clear the seeded count and fail here.
+    """
+    store = InMemoryStore()
+    store.streaks[STREAK] = 3
 
     for outcome in outcomes:
         result = CheckResult(exit_code=exit_code, outcome=outcome)
         assert fb.run_with_failure_limit(STREAK, limit, lambda r=result: r, store) == (
             result
         )
+        assert store.operations == [], "a disabled breaker must not use the store"
+        assert store.streaks == {STREAK: 3}
 
 
 @given(limit=LIMITS, outcomes=OUTCOMES)

@@ -14,7 +14,6 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 STREAK = StreakId("streak-under-test")
-OPERATIONS = frozenset({"load", "increment", "clear", "reset"})
 
 
 class InMemoryStore:
@@ -23,10 +22,12 @@ class InMemoryStore:
     def __init__(self, *, failing: cabc.Iterable[str] = ()) -> None:
         """Start empty; each operation named in ``failing`` raises."""
         self.streaks: dict[StreakId, int] = {}
+        self.operations: list[str] = []
         self.failing = frozenset(failing)
 
     def _check(self, operation: str) -> None:
-        """Raise for an operation configured to fail."""
+        """Record the call, then raise for an operation configured to fail."""
+        self.operations.append(operation)
         if operation in self.failing:
             message = f"cannot {operation} streak: refused"
             raise StreakStoreError(message)

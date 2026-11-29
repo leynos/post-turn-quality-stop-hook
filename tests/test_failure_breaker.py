@@ -162,13 +162,16 @@ class TestRunWithFailureLimit:
 
     def test_zero_limit_disables_the_breaker(self) -> None:
         """A limit of zero never short-circuits and never touches the store."""
-        store = InMemoryStore(failing={"load", "increment", "clear", "reset"})
+        store = InMemoryStore()
+        store.streaks[STREAK] = LIMIT
         run = CountingRun(BLOCKED)
 
         results = _run_times(LIMIT, run, store, 0)
 
         assert results == [BLOCKED] * LIMIT
         assert run.calls == LIMIT
+        assert store.operations == [], "a disabled breaker must not use the store"
+        assert store.streaks == {STREAK: LIMIT}
 
     def test_passes_the_result_through(self) -> None:
         """The checks' exit code and outcome come back unchanged."""
