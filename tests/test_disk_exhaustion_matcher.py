@@ -6,7 +6,7 @@ from unittest import mock
 
 import pytest
 
-from post_turn_quality_stop_hook import disk_space as disk_mod
+from post_turn_quality_stop_hook import exhaustion as disk_mod
 
 
 @pytest.mark.parametrize(

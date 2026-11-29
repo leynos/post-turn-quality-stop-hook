@@ -235,7 +235,8 @@ of re-prompting the agent. Two independent checks apply.
 Before selecting or running any target, the hook measures free space on the
 repository's volume and on the temporary directory's volume. If either volume
 has fewer than `POST_TURN_MIN_FREE_MB` mebibytes free, the hook skips the
-quality gates, writes a notice to standard error, and allows the stop. The
+quality gates, writes a notice to standard error, and allows the stop. The See
+the [0.2.0 migration note](migrations/0.2.0.md) for the upgrade impact. The
 notice names each low volume and its measured free space, for example:
 
 ```text

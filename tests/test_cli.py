@@ -8,7 +8,7 @@ from unittest import mock
 
 import pytest
 
-from post_turn_quality_stop_hook import disk_space as disk_mod
+from post_turn_quality_stop_hook import disk_probe as probe_mod
 from post_turn_quality_stop_hook import hook
 from post_turn_quality_stop_hook import pipeline as pipeline_mod
 from post_turn_quality_stop_hook.config import DEFAULT_MIN_FREE_MB, Config
@@ -770,7 +770,7 @@ class TestMain:
             mock.patch.object(hook, "parse_hook_input", return_value=hook.HookInput()),
             mock.patch.object(hook, "resolve_start_cwd", return_value=repo),
             mock.patch.object(hook, "repo_root", return_value=(repo, None)),
-            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),
             mock.patch.object(
                 pipeline_mod, "_is_executable_available", return_value=True
             ),

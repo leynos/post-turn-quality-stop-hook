@@ -10,11 +10,10 @@ from __future__ import annotations
 
 import typing as typ
 
-from post_turn_quality_stop_hook.disk_space import shows_disk_exhaustion
-from post_turn_quality_stop_hook.errors import HookError
-
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+    from post_turn_quality_stop_hook.errors import HookError
 
 
 class CommandFailure(typ.Protocol):
@@ -59,8 +58,6 @@ def reports_disk_exhaustion(failure: CommandFailure | HookError) -> bool:
     output truncation could hide the evidence. Enumeration failures have no
     captured stream, so their untruncated message is matched instead.
     """
-    if isinstance(failure, HookError):
-        return shows_disk_exhaustion(failure.message)
     return failure.disk_exhausted
 
 

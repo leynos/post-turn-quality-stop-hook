@@ -27,12 +27,14 @@ if typ.TYPE_CHECKING:
     #: supplies it so the pipeline never constructs the Git adapter itself.
     UpstreamSourceFactory = typ.Callable[[Path, "GitFacts | None"], UpstreamHeadSource]
 
+from post_turn_quality_stop_hook.disk_probe import (
+    check_free_space,
+    probe_conventional_temp_dirs,
+    probe_temp_dir,
+)
 from post_turn_quality_stop_hook.disk_space import (
     FreeSpacePolicy,
-    check_free_space,
     min_free_bytes,
-    probe_temp_dir,
-    select_conventional_temp_dirs,
 )
 from post_turn_quality_stop_hook.driver import (
     BuildDriver,
@@ -305,7 +307,14 @@ def _free_space_stop(
     # ``tempfile`` rejects a directory whose probe cleanup failed even though
     # the write succeeded, so the build falls back in that case too.
     if build_probe is None or not build_probe.selectable:
-        paths.extend(select_conventional_temp_dirs(base=repo))
+        selection = probe_conventional_temp_dirs(base=repo)
+        for probe_error in selection.errors:
+            logger.warning(
+                "Could not probe temporary directory %s: %s",
+                probe_error.path,
+                probe_error.error,
+            )
+        paths.extend(selection.paths)
     space = check_free_space(
         tuple(dict.fromkeys(paths)),
         minimum_bytes=min_free_bytes(free_space.min_free_mb),

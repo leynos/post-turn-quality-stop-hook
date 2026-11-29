@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import typing as typ
 
-from post_turn_quality_stop_hook.disk_space import LowSpace, format_bytes
 from post_turn_quality_stop_hook.quality_policy import (
     MAX_CHANGED_FILES_IN_REASON,
     CommandResult,
@@ -20,6 +19,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     from pathlib import Path
 
+    from post_turn_quality_stop_hook.disk_space import LowSpace
     from post_turn_quality_stop_hook.state import HookState
 
 
@@ -191,3 +191,36 @@ def block_and_print(state: HookState) -> int:
     payload = {"decision": "block", "reason": format_reason(state)}
     print(json.dumps(payload))
     return 0
+
+
+_BYTES_PER_KIB = 1024
+_BINARY_UNITS = ("KiB", "MiB", "GiB", "TiB")
+
+
+def format_bytes(size: int) -> str:
+    """Render a byte count in binary units with one decimal place.
+
+    Whole bytes stay whole: ``0 B`` reads better than ``0.0 B``. Sizes above
+    the largest listed unit keep that unit, so the number stays readable
+    without inventing a unit name.
+
+    Parameters
+    ----------
+    size
+        Byte count to render. Negative values are rendered as a negative
+        number of bytes rather than being clamped.
+
+    Returns
+    -------
+    str
+        Human-readable size using binary units.
+
+    """
+    if size < _BYTES_PER_KIB:
+        return f"{size} B"
+    value = float(size)
+    for unit in _BINARY_UNITS:
+        value /= _BYTES_PER_KIB
+        if value < _BYTES_PER_KIB:
+            return f"{value:.1f} {unit}"
+    return f"{value:.1f} {_BINARY_UNITS[-1]}"

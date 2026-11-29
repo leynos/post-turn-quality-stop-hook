@@ -10,7 +10,9 @@ from unittest import mock
 
 import pytest
 
-from post_turn_quality_stop_hook import disk_space as disk_mod
+from post_turn_quality_stop_hook import disk_probe as probe_mod
+from post_turn_quality_stop_hook import disk_space as policy_mod
+from post_turn_quality_stop_hook import formatting as formatting_mod
 
 
 def unavailable_temp_dir() -> str:
@@ -39,19 +41,19 @@ class TestResolveTempDirs:
             "TMPDIR": "/configured/scratch",
         }
 
-        assert disk_mod.resolve_temp_dirs(environ) == (
+        assert probe_mod.resolve_temp_dirs(environ) == (
             Path("/claude/tmp"),
             Path("/configured/scratch"),
         ), (
             "expected both named directories but got "
-            f"{disk_mod.resolve_temp_dirs(environ)!r}"
+            f"{probe_mod.resolve_temp_dirs(environ)!r}"
         )
 
     def test_significant_spaces_in_a_directory_are_preserved(self) -> None:
         """A trailing space is legal in a path and must not be stripped."""
         environ = {"TMPDIR": "/mnt/build-tmp "}
 
-        assert disk_mod.resolve_temp_dirs(environ) == (Path("/mnt/build-tmp "),), (
+        assert probe_mod.resolve_temp_dirs(environ) == (Path("/mnt/build-tmp "),), (
             "expected the trailing space to survive"
         )
 
@@ -62,7 +64,7 @@ class TestResolveTempDirs:
             "TMPDIR": "/same/tmp",
         }
 
-        assert disk_mod.resolve_temp_dirs(environ) == (Path("/same/tmp"),), (
+        assert probe_mod.resolve_temp_dirs(environ) == (Path("/same/tmp"),), (
             "expected one deduplicated directory"
         )
 
@@ -70,13 +72,13 @@ class TestResolveTempDirs:
         """A whitespace-only Claude Code value falls through to TMPDIR."""
         environ = {"CLAUDE_CODE_TMPDIR": "   ", "TMPDIR": "/configured/runtime"}
 
-        assert disk_mod.resolve_temp_dirs(environ) == (Path("/configured/runtime"),), (
+        assert probe_mod.resolve_temp_dirs(environ) == (Path("/configured/runtime"),), (
             "expected TMPDIR when the Claude value is blank"
         )
 
     def test_empty_mapping_returns_no_named_directories(self) -> None:
         """An isolated empty mapping yields no candidates and reads no process."""
-        assert disk_mod.resolve_temp_dirs({}) == (), (
+        assert probe_mod.resolve_temp_dirs({}) == (), (
             "expected no named directories for an isolated mapping"
         )
 
@@ -87,7 +89,7 @@ class TestResolveTempDirs:
         monkeypatch.setenv("CLAUDE_CODE_TMPDIR", "/from/process")
         monkeypatch.delenv("TMPDIR", raising=False)
 
-        assert disk_mod.resolve_temp_dirs() == (Path("/from/process"),), (
+        assert probe_mod.resolve_temp_dirs() == (Path("/from/process"),), (
             "expected the process environment value"
         )
 
@@ -99,7 +101,7 @@ class TestResolveTempDirs:
         monkeypatch.setenv("TMPDIR", str(actual))
         monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
 
-        assert disk_mod.resolve_temp_dirs() == (actual,), (
+        assert probe_mod.resolve_temp_dirs() == (actual,), (
             "expected the value to be returned byte for byte"
         )
 
@@ -109,7 +111,7 @@ class TestProbeTempDir:
 
     def test_a_usable_directory_is_reported(self, tmp_path: Path) -> None:
         """A writable directory yields a usable probe with no error."""
-        probe = disk_mod.probe_temp_dir(tmp_path)
+        probe = probe_mod.probe_temp_dir(tmp_path)
 
         assert probe.outcome == "usable", f"expected usable but got {probe!r}"
         assert probe.error is None, f"expected no error but got {probe.error!r}"
@@ -119,7 +121,7 @@ class TestProbeTempDir:
     ) -> None:
         """Creating an empty file is not proof; the probe must write data."""
         created: list[Path] = []
-        real_mkstemp = disk_mod.tempfile.mkstemp
+        real_mkstemp = probe_mod.tempfile.mkstemp
 
         def mkstemp(**_kwargs: object) -> tuple[int, str]:
             """Create a real probe file so cleanup can be observed."""
@@ -132,10 +134,10 @@ class TestProbeTempDir:
             message = "No space left on device"
             raise OSError(errno.ENOSPC, message)
 
-        monkeypatch.setattr(disk_mod.tempfile, "mkstemp", mkstemp)
-        monkeypatch.setattr(disk_mod.os, "write", failing_write)
+        monkeypatch.setattr(probe_mod.tempfile, "mkstemp", mkstemp)
+        monkeypatch.setattr(probe_mod.os, "write", failing_write)
 
-        probe = disk_mod.probe_temp_dir(tmp_path)
+        probe = probe_mod.probe_temp_dir(tmp_path)
 
         assert probe.outcome == "full", f"expected full but got {probe!r}"
         assert probe.error is not None, "expected the probe error to be reported"
@@ -153,7 +155,7 @@ class TestProbeCleanup:
         descriptors: list[int],
     ) -> None:
         """Create real probe files and record their descriptors for cleanup."""
-        real_mkstemp = disk_mod.tempfile.mkstemp
+        real_mkstemp = probe_mod.tempfile.mkstemp
 
         def mkstemp(**_kwargs: object) -> tuple[int, str]:
             """Create a real probe file and remember its descriptor."""
@@ -161,7 +163,7 @@ class TestProbeCleanup:
             descriptors.append(descriptor)
             return descriptor, name
 
-        monkeypatch.setattr(disk_mod.tempfile, "mkstemp", mkstemp)
+        monkeypatch.setattr(probe_mod.tempfile, "mkstemp", mkstemp)
 
     def test_a_close_failure_is_reported(self, tmp_path: Path) -> None:
         """The unlink still runs and the close error is returned."""
@@ -170,8 +172,8 @@ class TestProbeCleanup:
         real_close = os.close
         error = PermissionError("close denied")
         try:
-            with mock.patch.object(disk_mod.os, "close", side_effect=error):
-                returned = disk_mod._close_and_remove(descriptor, str(probe_path))
+            with mock.patch.object(probe_mod.os, "close", side_effect=error):
+                returned = probe_mod._close_and_remove(descriptor, str(probe_path))
         finally:
             # The injected failure leaves the descriptor open, so release the
             # real one without going through the patched module attribute.
@@ -185,7 +187,7 @@ class TestProbeCleanup:
         probe_path = tmp_path / "probe"
         descriptor = os.open(probe_path, os.O_CREAT | os.O_WRONLY)
 
-        returned = disk_mod._close_and_remove(descriptor, str(probe_path) + ".gone")
+        returned = probe_mod._close_and_remove(descriptor, str(probe_path) + ".gone")
 
         assert isinstance(returned, FileNotFoundError), (
             f"expected the missing file to be a cleanup failure but got {returned!r}"
@@ -197,8 +199,8 @@ class TestProbeCleanup:
         descriptor = os.open(probe_path, os.O_CREAT | os.O_WRONLY)
         unlink_error = PermissionError("unlink denied")
 
-        with mock.patch.object(disk_mod.Path, "unlink", side_effect=unlink_error):
-            returned = disk_mod._close_and_remove(descriptor, str(probe_path))
+        with mock.patch.object(probe_mod.Path, "unlink", side_effect=unlink_error):
+            returned = probe_mod._close_and_remove(descriptor, str(probe_path))
         probe_path.unlink()
 
         assert returned is unlink_error, (
@@ -213,11 +215,11 @@ class TestProbeCleanup:
         descriptors: list[int] = []
         self._patch_mkstemp(monkeypatch, tmp_path, descriptors)
         monkeypatch.setattr(
-            disk_mod, "_close_and_remove", lambda _descriptor, _name: cleanup
+            probe_mod, "_close_and_remove", lambda _descriptor, _name: cleanup
         )
 
         try:
-            probe = disk_mod.probe_temp_dir(tmp_path)
+            probe = probe_mod.probe_temp_dir(tmp_path)
         finally:
             # The replaced cleanup never closes what the probe created.
             for descriptor in descriptors:
@@ -243,7 +245,7 @@ class TestProbeCleanup:
         descriptors: list[int] = []
         self._patch_mkstemp(monkeypatch, tmp_path, descriptors)
         monkeypatch.setattr(
-            disk_mod, "_close_and_remove", lambda _descriptor, _name: cleanup
+            probe_mod, "_close_and_remove", lambda _descriptor, _name: cleanup
         )
 
         write_error = OSError(errno.ENOSPC, "No space left on device")
@@ -252,10 +254,10 @@ class TestProbeCleanup:
             """Fail the data write the way a full filesystem does."""
             raise write_error
 
-        monkeypatch.setattr(disk_mod.os, "write", failing_write)
+        monkeypatch.setattr(probe_mod.os, "write", failing_write)
 
         try:
-            probe = disk_mod.probe_temp_dir(tmp_path)
+            probe = probe_mod.probe_temp_dir(tmp_path)
         finally:
             # The replaced cleanup never closes what the probe created.
             for descriptor in descriptors:
@@ -282,23 +284,22 @@ class TestSelectConventionalTempDirs:
         usable = tmp_path / "var-tmp"
         inaccessible.mkdir()
         usable.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (inaccessible, usable))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (inaccessible, usable))
         monkeypatch.setattr(
-            disk_mod,
+            probe_mod,
             "probe_temp_dir",
-            lambda path: disk_mod.TempDirProbe(
+            lambda path: probe_mod.TempDirProbe(
                 "unusable" if path == inaccessible else "usable"
             ),
         )
 
-        assert disk_mod.select_conventional_temp_dirs(environ={}) == (usable,), (
+        assert probe_mod.probe_conventional_temp_dirs(environ={}).paths == (usable,), (
             "expected the usable candidate to be the only volume"
         )
 
     def test_a_full_candidate_is_skipped_for_a_writable_one(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
         tmp_path: Path,
     ) -> None:
         """The build skips a full /tmp and uses the writable /var/tmp."""
@@ -307,28 +308,23 @@ class TestSelectConventionalTempDirs:
         full.mkdir()
         writable.mkdir()
         write_error = OSError(errno.ENOSPC, "No space left on device")
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (full, writable))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (full, writable))
         monkeypatch.setattr(
-            disk_mod,
+            probe_mod,
             "probe_temp_dir",
-            lambda path: disk_mod.TempDirProbe(
+            lambda path: probe_mod.TempDirProbe(
                 "full" if path == full else "usable",
                 write_error if path == full else None,
             ),
         )
 
-        selected = disk_mod.select_conventional_temp_dirs(environ={})
+        selected = probe_mod.probe_conventional_temp_dirs(environ={})
 
-        assert selected == (full, writable), (
+        assert selected.paths == (full, writable), (
             f"expected the full and writable volumes but got {selected!r}"
         )
-        messages = [
-            record.getMessage()
-            for record in caplog.records
-            if record.name == disk_mod.__name__
-        ]
-        assert any(str(write_error) in message for message in messages), (
-            f"expected the full candidate's error to be reported but got {messages!r}"
+        assert [error.error for error in selected.errors] == [write_error], (
+            f"expected the full candidate's error but got {selected.errors!r}"
         )
 
     @pytest.mark.parametrize(
@@ -341,7 +337,6 @@ class TestSelectConventionalTempDirs:
     def test_a_cleanup_failure_is_measured_without_ending_the_search(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
         tmp_path: Path,
         cleanup: OSError,
     ) -> None:
@@ -350,35 +345,29 @@ class TestSelectConventionalTempDirs:
         selected_dir = tmp_path / "var-tmp"
         rejected.mkdir()
         selected_dir.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (rejected, selected_dir))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (rejected, selected_dir))
         monkeypatch.setattr(
-            disk_mod,
+            probe_mod,
             "probe_temp_dir",
-            lambda path: disk_mod.TempDirProbe(
+            lambda path: probe_mod.TempDirProbe(
                 "unusable" if path == rejected else "usable",
                 None,
                 cleanup if path == rejected else None,
             ),
         )
 
-        selected = disk_mod.select_conventional_temp_dirs(environ={})
+        selected = probe_mod.probe_conventional_temp_dirs(environ={})
 
-        assert selected == (rejected, selected_dir), (
+        assert selected.paths == (rejected, selected_dir), (
             f"expected the rejected and selected volumes but got {selected!r}"
         )
-        messages = [
-            record.getMessage()
-            for record in caplog.records
-            if record.name == disk_mod.__name__
-        ]
-        assert any(str(cleanup) in message for message in messages), (
-            f"expected the cleanup error in a warning but got {messages!r}"
+        assert [error.error for error in selected.errors] == [cleanup], (
+            f"expected the cleanup error but got {selected.errors!r}"
         )
 
     def test_a_full_candidate_with_a_cleanup_error_is_reported(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
         tmp_path: Path,
     ) -> None:
         """A full candidate's cleanup failure is logged, not discarded."""
@@ -386,26 +375,22 @@ class TestSelectConventionalTempDirs:
         candidate.mkdir()
         write_error = OSError(errno.ENOSPC, "No space left on device")
         cleanup = PermissionError("unlink denied")
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (candidate,))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (candidate,))
         monkeypatch.setattr(
-            disk_mod,
+            probe_mod,
             "probe_temp_dir",
-            lambda _path: disk_mod.TempDirProbe("full", write_error, cleanup),
+            lambda _path: probe_mod.TempDirProbe("full", write_error, cleanup),
         )
 
-        selected = disk_mod.select_conventional_temp_dirs(environ={})
+        selected = probe_mod.probe_conventional_temp_dirs(environ={})
 
-        assert selected == (candidate,), (
+        assert selected.paths == (candidate,), (
             f"expected the full candidate to be returned but got {selected!r}"
         )
-        messages = [
-            record.getMessage()
-            for record in caplog.records
-            if record.name == disk_mod.__name__
-        ]
-        assert any(str(cleanup) in message for message in messages), (
-            f"expected the cleanup error in a warning but got {messages!r}"
-        )
+        assert [error.error for error in selected.errors] == [
+            write_error,
+            cleanup,
+        ], f"expected both probe errors but got {selected.errors!r}"
 
     def test_a_full_directory_is_still_selected(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -413,14 +398,14 @@ class TestSelectConventionalTempDirs:
         """A full conventional directory is relevant even if the build skips it."""
         full = tmp_path / "tmp"
         full.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (full,))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (full,))
         monkeypatch.setattr(
-            disk_mod,
+            probe_mod,
             "probe_temp_dir",
-            lambda _path: disk_mod.TempDirProbe("full"),
+            lambda _path: probe_mod.TempDirProbe("full"),
         )
 
-        assert disk_mod.select_conventional_temp_dirs(environ={}) == (full,), (
+        assert probe_mod.probe_conventional_temp_dirs(environ={}).paths == (full,), (
             "expected the full candidate to be selected"
         )
 
@@ -432,14 +417,14 @@ class TestSelectConventionalTempDirs:
         full = tmp_path / "var-tmp"
         inaccessible.mkdir()
         full.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (inaccessible, full))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (inaccessible, full))
         monkeypatch.setattr(
-            disk_mod,
+            probe_mod,
             "probe_temp_dir",
-            lambda path: disk_mod.TempDirProbe("full" if path == full else "unusable"),
+            lambda path: probe_mod.TempDirProbe("full" if path == full else "unusable"),
         )
 
-        assert disk_mod.select_conventional_temp_dirs(environ={}) == (full,), (
+        assert probe_mod.probe_conventional_temp_dirs(environ={}).paths == (full,), (
             "expected the later full candidate to be selected"
         )
 
@@ -451,11 +436,11 @@ class TestSelectConventionalTempDirs:
         platform = tmp_path / "platform"
         temp.mkdir()
         platform.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (platform,))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (platform,))
 
-        assert disk_mod.select_conventional_temp_dirs(environ={"TEMP": str(temp)}) == (
-            temp,
-        ), "expected TEMP to be selected before platform directories"
+        assert probe_mod.probe_conventional_temp_dirs(
+            environ={"TEMP": str(temp)}
+        ).paths == (temp,), "expected TEMP to be selected before platform directories"
 
     def test_tmp_is_used_when_temp_is_inaccessible(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -467,18 +452,18 @@ class TestSelectConventionalTempDirs:
         temp.mkdir()
         tmp.mkdir()
         platform.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (platform,))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (platform,))
         monkeypatch.setattr(
-            disk_mod,
+            probe_mod,
             "probe_temp_dir",
-            lambda path: disk_mod.TempDirProbe(
+            lambda path: probe_mod.TempDirProbe(
                 "unusable" if path == temp else "usable"
             ),
         )
 
-        assert disk_mod.select_conventional_temp_dirs(
+        assert probe_mod.probe_conventional_temp_dirs(
             environ={"TEMP": str(temp), "TMP": str(tmp)}
-        ) == (tmp,), "expected TMP to be selected after an inaccessible TEMP"
+        ).paths == (tmp,), "expected TMP to be selected after an inaccessible TEMP"
 
     def test_a_tilde_temp_value_is_not_expanded(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -488,11 +473,11 @@ class TestSelectConventionalTempDirs:
         (repo / "~" / "scratch").mkdir(parents=True)
         platform = tmp_path / "platform"
         platform.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (platform,))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (platform,))
 
-        assert disk_mod.select_conventional_temp_dirs(
+        assert probe_mod.probe_conventional_temp_dirs(
             base=repo, environ={"TEMP": "~/scratch"}
-        ) == (repo / "~/scratch",), "expected a literal tilde component"
+        ).paths == (repo / "~/scratch",), "expected a literal tilde component"
 
     def test_a_relative_temp_value_is_anchored_to_the_build_directory(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -503,18 +488,17 @@ class TestSelectConventionalTempDirs:
         (repo / "scratch").mkdir()
         platform = tmp_path / "platform"
         platform.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (platform,))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (platform,))
 
-        assert disk_mod.select_conventional_temp_dirs(
+        assert probe_mod.probe_conventional_temp_dirs(
             base=repo, environ={"TEMP": "scratch"}
-        ) == (repo / "scratch",), (
+        ).paths == (repo / "scratch",), (
             "expected the relative TEMP to resolve against the build directory"
         )
 
     def test_probe_errors_are_reported_for_unusable_candidates(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
         tmp_path: Path,
     ) -> None:
         """A candidate that cannot be probed names the failure in a warning."""
@@ -524,42 +508,38 @@ class TestSelectConventionalTempDirs:
         usable.mkdir()
         write_error = PermissionError("write denied")
         cleanup_error = PermissionError("unlink denied")
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (unusable, usable))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (unusable, usable))
         monkeypatch.setattr(
-            disk_mod,
+            probe_mod,
             "probe_temp_dir",
-            lambda path: disk_mod.TempDirProbe(
+            lambda path: probe_mod.TempDirProbe(
                 "unusable" if path == unusable else "usable",
                 write_error if path == unusable else None,
                 cleanup_error if path == unusable else None,
             ),
         )
 
-        selected = disk_mod.select_conventional_temp_dirs(environ={})
+        selected = probe_mod.probe_conventional_temp_dirs(environ={})
 
-        assert selected == (usable,), (
+        assert selected.paths == (usable,), (
             f"expected the usable candidate but got {selected!r}"
         )
-        messages = [
-            record.getMessage()
-            for record in caplog.records
-            if record.name == disk_mod.__name__
-        ]
-        expected_errors = (str(write_error), str(cleanup_error))
-        assert all(
-            any(error in message for message in messages) for error in expected_errors
-        ), f"expected every recorded error in a warning but got {messages!r}"
-        assert all(str(unusable) in message for message in messages), (
-            f"expected the unusable candidate in every warning but got {messages!r}"
+        assert [error.path for error in selected.errors] == [unusable, unusable], (
+            "expected both errors on the unusable candidate but got "
+            f"{selected.errors!r}"
         )
+        assert [error.error for error in selected.errors] == [
+            write_error,
+            cleanup_error,
+        ], f"expected both recorded errors but got {selected.errors!r}"
 
     def test_no_existing_candidate_returns_empty(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """No conventional directory at all yields no fallback."""
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (tmp_path / "missing",))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (tmp_path / "missing",))
 
-        assert disk_mod.select_conventional_temp_dirs(environ={}) == (), (
+        assert probe_mod.probe_conventional_temp_dirs(environ={}).paths == (), (
             "expected no fallback candidate"
         )
 
@@ -571,14 +551,14 @@ class TestSelectConventionalTempDirs:
         second = tmp_path / "var-tmp"
         first.mkdir()
         second.mkdir()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (first, second))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (first, second))
         monkeypatch.setattr(
-            disk_mod,
+            probe_mod,
             "probe_temp_dir",
-            lambda _path: disk_mod.TempDirProbe("unusable"),
+            lambda _path: probe_mod.TempDirProbe("unusable"),
         )
 
-        assert disk_mod.select_conventional_temp_dirs(environ={}) == (), (
+        assert probe_mod.probe_conventional_temp_dirs(environ={}).paths == (), (
             "expected no fallback when every candidate is inaccessible"
         )
 
@@ -598,7 +578,7 @@ class TestSelectConventionalTempDirs:
 )
 def test_min_free_bytes_converts_mebibytes(megabytes: int, expected: int) -> None:
     """The configured threshold is a mebibyte count converted to bytes."""
-    assert disk_mod.min_free_bytes(megabytes) == expected, (
+    assert policy_mod.min_free_bytes(megabytes) == expected, (
         f"expected {expected} bytes for {megabytes} MiB"
     )
 
@@ -614,12 +594,12 @@ class TestCheckFreeSpace:
     def test_paths_above_the_threshold_report_no_low_space(self) -> None:
         """Ample volumes produce neither low-space findings nor errors."""
         usage = mock.Mock(return_value=_usage(2000))
-        with mock.patch.object(disk_mod.shutil, "disk_usage", usage):
-            result = disk_mod.check_free_space(
+        with mock.patch.object(probe_mod.shutil, "disk_usage", usage):
+            result = probe_mod.check_free_space(
                 [Path("/repo"), Path("/scratch")], minimum_bytes=1000
             )
 
-        assert result == disk_mod.SpaceCheck(), (
+        assert result == probe_mod.SpaceCheck(), (
             f"expected a clear space check but got {result!r}"
         )
         assert [call.args for call in usage.call_args_list] == [
@@ -630,50 +610,52 @@ class TestCheckFreeSpace:
     def test_free_space_equal_to_the_threshold_is_not_low(self) -> None:
         """The threshold is a strict lower bound, not an inclusive one."""
         with mock.patch.object(
-            disk_mod.shutil, "disk_usage", return_value=_usage(1000)
+            probe_mod.shutil, "disk_usage", return_value=_usage(1000)
         ):
-            result = disk_mod.check_free_space([Path("/repo")], minimum_bytes=1000)
+            result = probe_mod.check_free_space([Path("/repo")], minimum_bytes=1000)
 
         assert result.low == (), f"expected no low space but got {result.low!r}"
 
     def test_free_space_below_the_threshold_is_low(self) -> None:
         """One byte below the threshold is reported with its measurement."""
-        with mock.patch.object(disk_mod.shutil, "disk_usage", return_value=_usage(999)):
-            result = disk_mod.check_free_space([Path("/repo")], minimum_bytes=1000)
+        with mock.patch.object(
+            probe_mod.shutil, "disk_usage", return_value=_usage(999)
+        ):
+            result = probe_mod.check_free_space([Path("/repo")], minimum_bytes=1000)
 
-        assert result.low == (disk_mod.LowSpace(path=Path("/repo"), free_bytes=999),), (
-            f"expected the volume to be low but got {result.low!r}"
-        )
+        assert result.low == (
+            policy_mod.LowSpace(path=Path("/repo"), free_bytes=999),
+        ), f"expected the volume to be low but got {result.low!r}"
 
     def test_duplicate_paths_are_probed_once(self) -> None:
         """A repeated path does not produce a second probe or finding."""
         usage = mock.Mock(return_value=_usage(10))
-        with mock.patch.object(disk_mod.shutil, "disk_usage", usage):
-            result = disk_mod.check_free_space(
+        with mock.patch.object(probe_mod.shutil, "disk_usage", usage):
+            result = probe_mod.check_free_space(
                 [Path("/repo"), Path("/repo"), Path("/repo")], minimum_bytes=1000
             )
 
         assert usage.call_count == 1, (
             f"expected one probe for the repeated path but got {usage.call_count}"
         )
-        assert result.low == (disk_mod.LowSpace(path=Path("/repo"), free_bytes=10),), (
-            f"expected one low-space finding but got {result.low!r}"
-        )
+        assert result.low == (
+            policy_mod.LowSpace(path=Path("/repo"), free_bytes=10),
+        ), f"expected one low-space finding but got {result.low!r}"
 
     def test_probe_errors_are_returned_separately(self) -> None:
         """A failed probe is reported with its path and never raised."""
         error = OSError("No such file or directory")
         with mock.patch.object(
-            disk_mod.shutil, "disk_usage", side_effect=[error, _usage(10)]
+            probe_mod.shutil, "disk_usage", side_effect=[error, _usage(10)]
         ):
-            result = disk_mod.check_free_space(
+            result = probe_mod.check_free_space(
                 [Path("/missing"), Path("/scratch")], minimum_bytes=100
             )
 
         assert result.errors == (
-            disk_mod.ProbeError(path=Path("/missing"), error=error),
+            probe_mod.ProbeError(path=Path("/missing"), error=error),
         ), f"expected the probe error to be returned but got {result.errors!r}"
-        expected = (disk_mod.LowSpace(path=Path("/scratch"), free_bytes=10),)
+        expected = (policy_mod.LowSpace(path=Path("/scratch"), free_bytes=10),)
         assert result.low == expected, (
             f"expected the remaining path to be measured but got {result.low!r}"
         )
@@ -681,17 +663,17 @@ class TestCheckFreeSpace:
     def test_low_space_findings_keep_probe_order(self) -> None:
         """Every low volume is reported in the order it was probed."""
         with mock.patch.object(
-            disk_mod.shutil,
+            probe_mod.shutil,
             "disk_usage",
             side_effect=[_usage(1), _usage(2)],
         ):
-            result = disk_mod.check_free_space(
+            result = probe_mod.check_free_space(
                 [Path("/first"), Path("/second")], minimum_bytes=10
             )
 
         assert result.low == (
-            disk_mod.LowSpace(path=Path("/first"), free_bytes=1),
-            disk_mod.LowSpace(path=Path("/second"), free_bytes=2),
+            policy_mod.LowSpace(path=Path("/first"), free_bytes=1),
+            policy_mod.LowSpace(path=Path("/second"), free_bytes=2),
         ), f"expected both volumes in probe order but got {result.low!r}"
 
 
@@ -716,6 +698,6 @@ class TestCheckFreeSpace:
 )
 def test_format_bytes_uses_binary_units(size: int, expected: str) -> None:
     """Byte counts are readable without losing the binary scale."""
-    assert disk_mod.format_bytes(size) == expected, (
+    assert formatting_mod.format_bytes(size) == expected, (
         f"expected {expected!r} for {size} bytes"
     )

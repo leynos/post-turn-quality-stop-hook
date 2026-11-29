@@ -11,7 +11,8 @@ from unittest import mock
 import pytest
 from quality_support import GIT_FACTS, REPO
 
-from post_turn_quality_stop_hook import disk_space as disk_mod
+from post_turn_quality_stop_hook import disk_probe as probe_mod
+from post_turn_quality_stop_hook import disk_space as policy_mod
 from post_turn_quality_stop_hook import pipeline as pipeline_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook.config import Config
@@ -71,7 +72,7 @@ class TestFreeSpaceProbe:
             "origin/main",
             always_fetch=False,
             config=Config(),
-            free_space=disk_mod.FreeSpacePolicy(100, (Path("/scratch/tmp"),)),
+            free_space=policy_mod.FreeSpacePolicy(100, (Path("/scratch/tmp"),)),
         )
 
         match preparation:
@@ -85,18 +86,18 @@ class TestFreeSpaceProbe:
         "free_space",
         [
             None,
-            disk_mod.FreeSpacePolicy(0, (Path("/scratch/tmp"),)),
+            policy_mod.FreeSpacePolicy(0, (Path("/scratch/tmp"),)),
         ],
         ids=["no-policy", "zero-threshold"],
     )
     def test_probe_is_skipped_without_a_threshold(
         self,
         git_preparation: mock.Mock,
-        free_space: disk_mod.FreeSpacePolicy | None,
+        free_space: policy_mod.FreeSpacePolicy | None,
     ) -> None:
         """Omitting the policy, or setting a zero floor, never probes."""
         probe = mock.Mock()
-        with mock.patch.object(disk_mod.shutil, "disk_usage", probe):
+        with mock.patch.object(probe_mod.shutil, "disk_usage", probe):
             preparation = pipeline_mod.prepare_run_stop_checks(
                 REPO,
                 "origin/main",
@@ -121,13 +122,13 @@ class TestFreeSpaceProbe:
         """An unreadable volume cannot be judged full, so the hook continues."""
         error = OSError("No such file or directory")
         probe = mock.Mock(side_effect=error)
-        with mock.patch.object(disk_mod.shutil, "disk_usage", probe):
+        with mock.patch.object(probe_mod.shutil, "disk_usage", probe):
             preparation = pipeline_mod.prepare_run_stop_checks(
                 REPO,
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                free_space=disk_mod.FreeSpacePolicy(100, (tmp_path,), tmp_path),
+                free_space=policy_mod.FreeSpacePolicy(100, (tmp_path,), tmp_path),
             )
 
         match preparation:

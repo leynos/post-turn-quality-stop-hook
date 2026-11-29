@@ -384,6 +384,14 @@ correctness is not verified here.
       additional confirmed runtime defect. `TempDirProbe.selectable` now says
       the selector continues past a cleanup rejection, and the conventional
       selector test covers both `PermissionError` and `FileNotFoundError`.
+- [x] 2026-11-29 Pre-merge architecture refresh: `disk_space.py` is now pure
+      policy, the probes and measurements moved to `disk_probe.py`, the output
+      classifier moved to `exhaustion.py`, and byte rendering moved to
+      `formatting.py`. `probe_conventional_temp_dirs` returns a
+      `TempDirSelection` with its errors instead of logging internally.
+      `HookError` gained `disk_exhausted`, set by the adapters, and
+      `failure_policy` reads only flags. The 0.2.0 migration note documents the
+      disk-space guard, exhaustion allow, and per-target invocation.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -538,6 +546,12 @@ correctness is not verified here.
   raises, including a probe file another cleaner removed, so a cleanup failure
   does not end the search; the candidate's volume is still measured and the
   cleanup error is logged.
+- **Keep domain policy free of infrastructure and text parsing.**
+  `disk_space.py` holds only pure values and the threshold; probes live in
+  `disk_probe.py`; the classifier lives in `exhaustion.py`. `HookError` carries
+  the adapter's `disk_exhausted` classification, so `failure_policy` never
+  imports the classifier. `probe_conventional_temp_dirs` returns its probe
+  errors in `TempDirSelection`, matching `TempDirProbe` and `SpaceCheck`.
 - **Report cleanup failures beside a confirmed full outcome.**
   `TempDirProbe.cleanup_error` keeps the probe-file cleanup failure visible
   without replacing the `ENOSPC` write error or downgrading `full` to

@@ -126,31 +126,35 @@ The two upstream kinds then behave differently:
 
 A full disk makes every gate fail identically, and no agent action can free
 space, so the hook must allow the stop rather than re-prompt the agent. The
-work splits across `disk_space.py`, `execution.py`, `failure_policy.py`, and
-`pipeline.py`.
+work splits across `disk_space.py`, `disk_probe.py`, `exhaustion.py`,
+`execution.py`, `failure_policy.py`, and `pipeline.py`.
 
-`disk_space.py` owns the policy: the free-space floor, mebibyte-to-byte
-conversion, the exhaustion pattern, and byte formatting. `resolve_temp_dirs` is
-a pure environment query: it returns the directories named by
-`CLAUDE_CODE_TMPDIR` and `TMPDIR`, deduplicated and kept byte for byte, and
-touches no filesystem. The write probe is a separate, explicitly fallible
-function: `probe_temp_dir` creates and writes a one-byte file and returns a
-`TempDirProbe` whose outcome is `usable`, `full` (`ENOSPC`), or `unusable` with
-the error. `select_conventional_temp_dirs` uses that probe to choose the
-fallback a build would select, in `TEMP`, `TMP`, then platform order, anchoring
-relative values to the build working directory; it skips an inaccessible
+`disk_space.py` is pure policy: `LowSpace`, `FreeSpacePolicy`, and
+mebibyte-to-byte conversion. It performs no filesystem access, environment
+reads, or output parsing. Byte rendering lives in `formatting.py`, and the
+output classifier lives in `exhaustion.py`.
+
+`disk_probe.py` is the adapter side. `resolve_temp_dirs` is a pure environment
+query: it returns the directories named by `CLAUDE_CODE_TMPDIR` and `TMPDIR`,
+deduplicated and kept byte for byte, and touches no filesystem. The write probe
+is a separate, explicitly fallible function: `probe_temp_dir` creates and
+writes a one-byte file and returns a `TempDirProbe` whose outcome is `usable`,
+`full` (`ENOSPC`), or `unusable` with the error. `probe_conventional_temp_dirs`
+uses that probe to choose the fallback a build would select, in `TEMP`, `TMP`,
+then platform order, anchoring relative values to the build working directory.
+It returns a `TempDirSelection` with both the volumes to measure and every
+probe error, rather than logging them internally. It skips an inaccessible
 candidate, returns every full candidate it meets together with the first
 selectable one (the build's effective fallback), and returns the full and
 cleanup-rejected candidates alone when none is selectable. A candidate whose
 write succeeded but whose probe file could not be cleaned up is rejected by
 `tempfile`, so it does not end the search; its volume is still returned for
-measurement, its outcome stays `unusable`, and its cleanup error is logged. A
+measurement, its outcome stays `unusable`, and its cleanup error is reported. A
 probe file another cleaner already removed is also a cleanup rejection, because
 `tempfile` rejects any unlink failure. Probe outcomes carry the write error and
-`cleanup_error`; the pipeline logs them for the build's temporary directory,
-and fallback selection logs them for every candidate it probes. The default
-threshold lives in `config.py` as `DEFAULT_MIN_FREE_MB`, so `state.py` does not
-import disk policy.
+`cleanup_error`; the pipeline logs them for the build's temporary directory and
+for every candidate the selector probes. The default threshold lives in
+`config.py` as `DEFAULT_MIN_FREE_MB`, so `state.py` does not import disk policy.
 
 `FreeSpacePolicy` groups the floor with the directories and the build's
 `TMPDIR` value, so "no probe" is a missing policy rather than a sentinel
@@ -233,6 +237,9 @@ repeated prerequisites are accepted for the cross-target attribution guarantee.
 
 The blocking decision lives in `failure_policy.py`, a pure domain module:
 `failures`, `reports_disk_exhaustion`, `is_indeterminate`, and `is_blocked`.
+`reports_disk_exhaustion` reads `HookError.disk_exhausted` and
+`CommandResult.disk_exhausted`; adapters set both flags with the classifier in
+`exhaustion.py`, so the domain module imports no text classifier.
 `QualityEvaluation` delegates its `indeterminate` and `blocked` properties to
 it, so `state.py` holds data and imports no disk policy or text classifier.
 `is_indeterminate` is true only when failures exist and all of them report
@@ -246,7 +253,7 @@ The stdout contract is unchanged: blocking JSON is the only stdout output.
 Notices use standard error so a runner that logs that stream cannot mistake a
 notice for a decision.
 
-Tests stub `disk_space.shutil.disk_usage` through the module attribute. The
+Tests stub `disk_probe.shutil.disk_usage` through the module attribute. The
 autouse fixture in `tests/conftest.py` reports an ample volume so no test
 depends on the host's free space, and low-space tests override it. The tests
 are split by responsibility: `tests/test_disk_space.py` covers the space check,
@@ -280,8 +287,9 @@ group is signalled wherever the platform supports it.
 
 `process.py` also owns the enriched subprocess `PATH`; `redaction.py` owns URL
 credential removal; `git.py` keeps the Git queries and configuration reads;
-`disk_space.py` owns the free-space floor, the temporary-directory rule, and
-the disk-exhaustion pattern. Keep transport work out of gate decision functions.
+`disk_space.py` owns the pure free-space floor; `disk_probe.py` owns the
+temporary-directory probe and volume measurement; `exhaustion.py` owns the
+disk-exhaustion classifier. Keep transport work out of gate decision functions.
 
 The main state carrier is `HookState`, a frozen reporting snapshot that keeps
 user-facing failure output consistent by collecting the diff base, changed

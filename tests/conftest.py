@@ -20,7 +20,7 @@ import pytest
 from hypothesis import HealthCheck, settings
 from workflow_support import Documents, fresh_documents
 
-from post_turn_quality_stop_hook import disk_space as disk_space_mod
+from post_turn_quality_stop_hook import disk_probe as disk_probe_mod
 
 #: Free space the default fixture reports: one tebibyte, far above any sane
 #: threshold.
@@ -60,7 +60,7 @@ def _ample_free_space(monkeypatch: pytest.MonkeyPatch) -> None:
             total=TESTING_FREE_BYTES, used=0, free=TESTING_FREE_BYTES
         )
 
-    monkeypatch.setattr(disk_space_mod.shutil, "disk_usage", ample)
+    monkeypatch.setattr(disk_probe_mod.shutil, "disk_usage", ample)
 
 
 @pytest.fixture(autouse=True)

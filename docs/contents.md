@@ -16,7 +16,7 @@ This index lists the long-lived documentation for post-turn-quality-stop-hook.
 ## Migration notes
 
 - [Migrating to 0.2.0](migrations/0.2.0.md) - quality-gate configuration,
-  plain captured output, and escape-sequence removal.
+  disk-space guard, plain captured output, and escape-sequence removal.
 
 ## Design and decisions
 

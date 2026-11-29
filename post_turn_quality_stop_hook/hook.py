@@ -44,7 +44,7 @@ from post_turn_quality_stop_hook.config import (
     ConfigError,
     load_config,
 )
-from post_turn_quality_stop_hook.disk_space import resolve_temp_dirs
+from post_turn_quality_stop_hook.disk_probe import resolve_temp_dirs
 from post_turn_quality_stop_hook.git import repo_root
 from post_turn_quality_stop_hook.pipeline import run_stop_checks
 from post_turn_quality_stop_hook.state import StopCheckOptions

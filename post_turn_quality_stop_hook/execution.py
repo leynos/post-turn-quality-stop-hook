@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import typing as typ
 
-from post_turn_quality_stop_hook.disk_space import (
+from post_turn_quality_stop_hook.exhaustion import (
     shows_disk_exhaustion,
     shows_watch_limit,
 )

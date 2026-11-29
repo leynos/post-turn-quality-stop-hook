@@ -11,7 +11,8 @@ from unittest import mock
 import pytest
 from quality_support import GIT_FACTS, REPO, _unused_upstream_source
 
-from post_turn_quality_stop_hook import disk_space as disk_mod
+from post_turn_quality_stop_hook import disk_probe as probe_mod
+from post_turn_quality_stop_hook import disk_space as policy_mod
 from post_turn_quality_stop_hook import pipeline as pipeline_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook.config import Config
@@ -62,7 +63,7 @@ class TestPrepareRunStopChecks:
                 pipeline_mod, "_is_executable_available", return_value=True
             ),
             mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),
             mock.patch.object(pipeline_mod, "collect_git_facts", collect),
         )
         with _enter_patchers(patches):
@@ -71,7 +72,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                free_space=disk_mod.FreeSpacePolicy(100, (temp_dir,)),
+                free_space=policy_mod.FreeSpacePolicy(100, (temp_dir,)),
             )
 
         match preparation:
@@ -107,7 +108,7 @@ class TestPrepareRunStopChecks:
                 pipeline_mod, "_is_executable_available", return_value=True
             ),
             mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),
             mock.patch.object(pipeline_mod, "collect_git_facts", collect),
         )
         with _enter_patchers(patches):
@@ -116,7 +117,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                free_space=disk_mod.FreeSpacePolicy(100, (Path("/scratch/tmp"),)),
+                free_space=policy_mod.FreeSpacePolicy(100, (Path("/scratch/tmp"),)),
             )
 
         match preparation:
@@ -149,7 +150,7 @@ class TestPrepareRunStopChecks:
                 pipeline_mod, "_is_executable_available", return_value=True
             ),
             mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),
             mock.patch.object(pipeline_mod, "collect_git_facts", collect),
         )
         with _enter_patchers(patches):
@@ -158,7 +159,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                free_space=disk_mod.FreeSpacePolicy(100, (Path("scratch"),)),
+                free_space=policy_mod.FreeSpacePolicy(100, (Path("scratch"),)),
             )
 
         match preparation:
@@ -186,15 +187,15 @@ class TestPrepareRunStopChecks:
             """Report only the platform fallback as full."""
             return _usage(0 if path == fallback else TESTING_FREE_BYTES)
 
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (fallback,))
-        monkeypatch.setattr(disk_mod.tempfile, "gettempdir", lambda: str(fallback))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (fallback,))
+        monkeypatch.setattr(probe_mod.tempfile, "gettempdir", lambda: str(fallback))
         collect = mock.Mock()
         patches = (
             mock.patch.object(
                 pipeline_mod, "_is_executable_available", return_value=True
             ),
             mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),
             mock.patch.object(pipeline_mod, "collect_git_facts", collect),
         )
         with _enter_patchers(patches):
@@ -203,7 +204,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                free_space=disk_mod.FreeSpacePolicy(
+                free_space=policy_mod.FreeSpacePolicy(
                     100, (Path("scratch"),), Path("scratch")
                 ),
             )
@@ -235,25 +236,25 @@ class TestPrepareRunStopChecks:
 
         probed: list[Path] = []
 
-        def probe(path: Path) -> disk_mod.TempDirProbe:
+        def probe(path: Path) -> probe_mod.TempDirProbe:
             """Judge only the space-preserving path as writable."""
             probed.append(path)
             outcome = "usable" if path == repo / "scratch " else "unusable"
-            return disk_mod.TempDirProbe(outcome)
+            return probe_mod.TempDirProbe(outcome)
 
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional,))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (conventional,))
         collect = mock.Mock(return_value=GIT_FACTS)
         patches = (
             mock.patch.object(
                 pipeline_mod, "_is_executable_available", return_value=True
             ),
             mock.patch.object(pipeline_mod, "repo_root", return_value=(repo, None)),
-            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),
             mock.patch.object(pipeline_mod, "probe_temp_dir", probe),
             mock.patch.object(
                 pipeline_mod,
-                "select_conventional_temp_dirs",
-                mock.Mock(return_value=(conventional,)),
+                "probe_conventional_temp_dirs",
+                mock.Mock(return_value=probe_mod.TempDirSelection((conventional,))),
             ),
             mock.patch.object(pipeline_mod, "collect_git_facts", collect),
             mock.patch.object(
@@ -270,7 +271,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                free_space=disk_mod.FreeSpacePolicy(
+                free_space=policy_mod.FreeSpacePolicy(
                     100, (Path("scratch "),), Path("scratch ")
                 ),
             )
@@ -294,23 +295,23 @@ class TestPrepareRunStopChecks:
         full.mkdir()
         fallback.mkdir()
 
-        def probe(path: Path) -> disk_mod.TempDirProbe:
+        def probe(path: Path) -> probe_mod.TempDirProbe:
             """Report the first conventional directory as full."""
-            return disk_mod.TempDirProbe("full" if path == full else "usable")
+            return probe_mod.TempDirProbe("full" if path == full else "usable")
 
         def disk_usage(path: Path) -> types.SimpleNamespace:
             """Report only the writable fallback as low."""
             return _usage(0 if path == fallback else TESTING_FREE_BYTES)
 
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (full, fallback))
-        monkeypatch.setattr(disk_mod, "probe_temp_dir", probe)
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (full, fallback))
+        monkeypatch.setattr(probe_mod, "probe_temp_dir", probe)
         collect = mock.Mock(return_value=GIT_FACTS)
         patches = (
             mock.patch.object(
                 pipeline_mod, "_is_executable_available", return_value=True
             ),
             mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),
             mock.patch.object(pipeline_mod, "collect_git_facts", collect),
         )
         with _enter_patchers(patches):
@@ -319,7 +320,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                free_space=disk_mod.FreeSpacePolicy(100),
+                free_space=policy_mod.FreeSpacePolicy(100),
             )
 
         match preparation:
@@ -342,23 +343,23 @@ class TestPrepareRunStopChecks:
         low_full.mkdir()
         healthy.mkdir()
 
-        def probe(path: Path) -> disk_mod.TempDirProbe:
+        def probe(path: Path) -> probe_mod.TempDirProbe:
             """Report the first conventional directory as full."""
-            return disk_mod.TempDirProbe("full" if path == low_full else "usable")
+            return probe_mod.TempDirProbe("full" if path == low_full else "usable")
 
         def disk_usage(path: Path) -> types.SimpleNamespace:
             """Report only the full candidate as low."""
             return _usage(0 if path == low_full else TESTING_FREE_BYTES)
 
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (low_full, healthy))
-        monkeypatch.setattr(disk_mod, "probe_temp_dir", probe)
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (low_full, healthy))
+        monkeypatch.setattr(probe_mod, "probe_temp_dir", probe)
         collect = mock.Mock(return_value=GIT_FACTS)
         patches = (
             mock.patch.object(
                 pipeline_mod, "_is_executable_available", return_value=True
             ),
             mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),
             mock.patch.object(pipeline_mod, "collect_git_facts", collect),
         )
         with _enter_patchers(patches):
@@ -367,7 +368,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                free_space=disk_mod.FreeSpacePolicy(100),
+                free_space=policy_mod.FreeSpacePolicy(100),
             )
 
         match preparation:
@@ -403,20 +404,20 @@ class TestPrepareRunStopChecks:
             """Report only the fallback as low."""
             return _usage(0 if path == fallback else TESTING_FREE_BYTES)
 
-        select = mock.Mock(return_value=(fallback,))
+        select = mock.Mock(return_value=probe_mod.TempDirSelection((fallback,)))
         collect = mock.Mock(return_value=GIT_FACTS)
         patches = (
             mock.patch.object(
                 pipeline_mod, "_is_executable_available", return_value=True
             ),
             mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),
             mock.patch.object(
                 pipeline_mod,
                 "probe_temp_dir",
-                return_value=disk_mod.TempDirProbe("unusable", None, cleanup),
+                return_value=probe_mod.TempDirProbe("unusable", None, cleanup),
             ),
-            mock.patch.object(pipeline_mod, "select_conventional_temp_dirs", select),
+            mock.patch.object(pipeline_mod, "probe_conventional_temp_dirs", select),
             mock.patch.object(pipeline_mod, "collect_git_facts", collect),
             mock.patch.object(
                 pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
@@ -432,7 +433,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                free_space=disk_mod.FreeSpacePolicy(100, (), Path("scratch")),
+                free_space=policy_mod.FreeSpacePolicy(100, (), Path("scratch")),
             )
 
         match preparation:
@@ -472,15 +473,15 @@ class TestPrepareRunStopChecks:
             return _usage(TESTING_FREE_BYTES)
 
         select = mock.Mock()
-        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (conventional,))
+        monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (conventional,))
         collect = mock.Mock(return_value=GIT_FACTS)
         patches = (
             mock.patch.object(
                 pipeline_mod, "_is_executable_available", return_value=True
             ),
             mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
-            mock.patch.object(pipeline_mod, "select_conventional_temp_dirs", select),
+            mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),
+            mock.patch.object(pipeline_mod, "probe_conventional_temp_dirs", select),
             mock.patch.object(pipeline_mod, "collect_git_facts", collect),
             mock.patch.object(
                 pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
@@ -496,7 +497,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                free_space=disk_mod.FreeSpacePolicy(100, (missing, healthy), healthy),
+                free_space=policy_mod.FreeSpacePolicy(100, (missing, healthy), healthy),
             )
 
         match preparation:
@@ -518,10 +519,12 @@ class TestPrepareRunStopChecks:
         monkeypatch.setattr(
             pipeline_mod,
             "probe_temp_dir",
-            lambda _path: disk_mod.TempDirProbe("unusable", None, cleanup),
+            lambda _path: probe_mod.TempDirProbe("unusable", None, cleanup),
         )
         monkeypatch.setattr(
-            pipeline_mod, "select_conventional_temp_dirs", lambda **_kwargs: ()
+            pipeline_mod,
+            "probe_conventional_temp_dirs",
+            lambda **_kwargs: probe_mod.TempDirSelection(),
         )
         collect = mock.Mock(return_value=GIT_FACTS)
         patches = (
@@ -544,7 +547,7 @@ class TestPrepareRunStopChecks:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                free_space=disk_mod.FreeSpacePolicy(100, (), Path("scratch")),
+                free_space=policy_mod.FreeSpacePolicy(100, (), Path("scratch")),
             )
 
         match preparation:
@@ -577,7 +580,7 @@ class TestPrepareRunStopChecks:
                 pipeline_mod, "_is_executable_available", return_value=True
             ),
             mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(disk_mod.shutil, "disk_usage", return_value=_usage(0)),
+            mock.patch.object(probe_mod.shutil, "disk_usage", return_value=_usage(0)),
         ):
             rc = pipeline_mod.run_stop_checks(
                 REPO, "origin/main", options, _unused_upstream_source

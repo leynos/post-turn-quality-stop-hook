@@ -98,7 +98,9 @@ class TestQualityEvaluationDiskExhaustion:
     def test_enumeration_error_showing_disk_exhaustion_is_indeterminate(self) -> None:
         """A target read that failed for lack of space allows the stop."""
         evaluation = _evaluation_with(
-            error=HookError("get_make_targets", "write failed: ENOSPC")
+            error=HookError(
+                "get_make_targets", "write failed: ENOSPC", disk_exhausted=True
+            )
         )
 
         assert evaluation.indeterminate is True, (
@@ -175,6 +177,7 @@ class TestQualityEvaluationProperties:
             HookError(
                 "test",
                 "No space left on device" if error_is_exhaustion else "boom",
+                disk_exhausted=error_is_exhaustion,
             )
             if has_error
             else None

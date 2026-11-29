@@ -11,12 +11,15 @@ import dataclasses
 import shutil
 import typing as typ
 
-from post_turn_quality_stop_hook.errors import HookError
+from post_turn_quality_stop_hook.exhaustion import (
+    classified_error as hook_error,
+)
 from post_turn_quality_stop_hook.process import _subprocess_env, run
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
 
+    from post_turn_quality_stop_hook.errors import HookError
     from post_turn_quality_stop_hook.state import StopCheckOptions
 
 SUPPORTED_BUILD_DRIVERS = {"auto", "netsuke", "make"}
@@ -202,7 +205,7 @@ def get_make_targets(repo: Path) -> set[str] | HookError:
     try:
         return parse_makefile(makefile)
     except (OSError, UnicodeError) as exc:
-        return HookError("get_make_targets", f"could not read {makefile}: {exc}")
+        return hook_error("get_make_targets", f"could not read {makefile}: {exc}")
 
 
 def get_netsuke_targets(
@@ -226,11 +229,11 @@ def get_netsuke_targets(
     try:
         p = run([executable, "generate"], repo)
     except FileNotFoundError:
-        return HookError("get_netsuke_targets", f"{executable} not found on PATH")
+        return hook_error("get_netsuke_targets", f"{executable} not found on PATH")
 
     if p.returncode != 0:
         combined = f"{p.stderr.strip()}\n{p.stdout.strip()}".strip()
-        return HookError(
+        return hook_error(
             "get_netsuke_targets", combined or f"{executable} generate failed"
         )
 
@@ -265,7 +268,7 @@ def _is_executable_available(executable: str) -> bool:
 
 def _driver_error(driver: BuildDriver, *, reason: str) -> HookError:
     """Format a build-driver selection error."""
-    return HookError("select_build_driver", f"Cannot use {driver.name}: {reason}")
+    return hook_error("select_build_driver", f"Cannot use {driver.name}: {reason}")
 
 
 def select_build_driver(
@@ -291,7 +294,7 @@ def select_build_driver(
     requested_driver = options.build_driver.strip().lower()
     if requested_driver not in SUPPORTED_BUILD_DRIVERS:
         supported = ", ".join(sorted(SUPPORTED_BUILD_DRIVERS))
-        return HookError(
+        return hook_error(
             "select_build_driver",
             f"Unsupported build driver '{options.build_driver}'. Use {supported}.",
         )
@@ -350,7 +353,7 @@ def _select_auto_driver(
             reason=f"{availability.netsuke.executable} not found",
         )
     else:
-        error = HookError(
+        error = hook_error(
             "select_build_driver",
             "No supported build driver available. Add a Netsukefile with netsuke "
             "on PATH, or add a Makefile with make on PATH.",
