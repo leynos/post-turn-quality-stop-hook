@@ -1,0 +1,158 @@
+# serializer version: 1
+# name: TestActiveBranchGateOutput.test_uncommitted_gate_renders_the_template[reason]
+  '''
+  Please commit outstanding changes before ending this turn.
+  
+  The working tree has uncommitted changes. Commit the completed work after the required quality gates pass, then rerun the stop hook.
+  '''
+# ---
+# name: TestActiveBranchGateOutput.test_uncommitted_gate_renders_the_template[stdout]
+  '''
+  {"decision": "block", "reason": "Please commit outstanding changes before ending this turn.\n\nThe working tree has uncommitted changes. Commit the completed work after the required quality gates pass, then rerun the stop hook."}
+  
+  '''
+# ---
+# name: TestActiveBranchGateOutput.test_unpushed_gate_renders_the_template[reason]
+  '''
+  Please push committed changes to `origin/feature` before ending this turn.
+  
+  The current branch has local commits that are not present on its tracked upstream branch.
+  '''
+# ---
+# name: TestActiveBranchGateOutput.test_unpushed_gate_renders_the_template[stdout]
+  '''
+  {"decision": "block", "reason": "Please push committed changes to `origin/feature` before ending this turn.\n\nThe current branch has local commits that are not present on its tracked upstream branch."}
+  
+  '''
+# ---
+# name: TestBuildFailureOutput.test_block_and_print_emits_one_block_payload[reason]
+  '''
+  Post-turn checks failed.
+  
+  Diff base: origin/main (abc1234)
+  
+  Changed files vs origin/main: 3
+  - docs/users-guide.md
+  - post_turn_quality_stop_hook/formatting.py
+  - tests/test_formatting.py
+  
+  Detected change types: Code, Markdown
+  
+  Build driver: make
+  
+  Requested build targets: check-fmt lint typecheck
+  Targets present: check-fmt lint typecheck
+  Targets run: check-fmt lint typecheck
+  Targets skipped (missing): spelling
+  
+  Command failed (exit 2): make --no-print-directory check-fmt lint typecheck
+  ```
+  ruff format --check
+  1 file would be reformatted
+  
+  make: *** [Makefile:111: check-fmt] Error 1
+  ```
+  
+  Command failed (exit 1): make --no-print-directory markdownlint
+  ```
+  (no output captured)
+  ```
+  
+  Fix the failures above. The checks will re-run at the end of the next turn.
+  '''
+# ---
+# name: TestBuildFailureOutput.test_block_and_print_emits_one_block_payload[stdout]
+  '''
+  {"decision": "block", "reason": "Post-turn checks failed.\n\nDiff base: origin/main (abc1234)\n\nChanged files vs origin/main: 3\n- docs/users-guide.md\n- post_turn_quality_stop_hook/formatting.py\n- tests/test_formatting.py\n\nDetected change types: Code, Markdown\n\nBuild driver: make\n\nRequested build targets: check-fmt lint typecheck\nTargets present: check-fmt lint typecheck\nTargets run: check-fmt lint typecheck\nTargets skipped (missing): spelling\n\nCommand failed (exit 2): make --no-print-directory check-fmt lint typecheck\n```\nruff format --check\n1 file would be reformatted\n\nmake: *** [Makefile:111: check-fmt] Error 1\n```\n\nCommand failed (exit 1): make --no-print-directory markdownlint\n```\n(no output captured)\n```\n\nFix the failures above. The checks will re-run at the end of the next turn."}
+  
+  '''
+# ---
+# name: TestBuildFailureOutput.test_reason_renders_every_section[reason]
+  '''
+  Post-turn checks failed.
+  
+  Diff base: origin/main (abc1234)
+  
+  Changed files vs origin/main: 3
+  - docs/users-guide.md
+  - post_turn_quality_stop_hook/formatting.py
+  - tests/test_formatting.py
+  
+  Detected change types: Code, Markdown
+  
+  Build driver: make
+  
+  Requested build targets: check-fmt lint typecheck
+  Targets present: check-fmt lint typecheck
+  Targets run: check-fmt lint typecheck
+  Targets skipped (missing): spelling
+  
+  Command failed (exit 2): make --no-print-directory check-fmt lint typecheck
+  ```
+  ruff format --check
+  1 file would be reformatted
+  
+  make: *** [Makefile:111: check-fmt] Error 1
+  ```
+  
+  Command failed (exit 1): make --no-print-directory markdownlint
+  ```
+  (no output captured)
+  ```
+  
+  Fix the failures above. The checks will re-run at the end of the next turn.
+  '''
+# ---
+# name: TestEnumerationErrorOutput.test_unreadable_makefile_blocks_without_running_targets[reason]
+  '''
+  Post-turn checks failed.
+  
+  Error: could not read <tmp_path>/repo/Makefile: 'utf-8' codec can't decode byte 0xff in position 12: invalid start byte
+  
+  Diff base: origin/main (?)
+  
+  Changed files vs origin/main: 1
+  - app.py
+  
+  Detected change types: Code
+  
+  Build driver: make
+  
+  Requested build targets: check-fmt lint typecheck
+  
+  Fix the failures above. The checks will re-run at the end of the next turn.
+  '''
+# ---
+# name: TestEnumerationErrorOutput.test_unreadable_makefile_blocks_without_running_targets[stdout]
+  '''
+  {"decision": "block", "reason": "Post-turn checks failed.\n\nError: could not read <tmp_path>/repo/Makefile: 'utf-8' codec can't decode byte 0xff in position 12: invalid start byte\n\nDiff base: origin/main (?)\n\nChanged files vs origin/main: 1\n- app.py\n\nDetected change types: Code\n\nBuild driver: make\n\nRequested build targets: check-fmt lint typecheck\n\nFix the failures above. The checks will re-run at the end of the next turn."}
+  
+  '''
+# ---
+# name: TestLegacyCompushOutput.test_legacy_reminder_payload[ahead][reason]
+  'Please push committed changes to origin/feature'
+# ---
+# name: TestLegacyCompushOutput.test_legacy_reminder_payload[ahead][stdout]
+  '''
+  {"decision": "block", "reason": "Please push committed changes to origin/feature"}
+  
+  '''
+# ---
+# name: TestLegacyCompushOutput.test_legacy_reminder_payload[dirty-no-upstream][reason]
+  'Please commit and push to origin (upstream not configured)'
+# ---
+# name: TestLegacyCompushOutput.test_legacy_reminder_payload[dirty-no-upstream][stdout]
+  '''
+  {"decision": "block", "reason": "Please commit and push to origin (upstream not configured)"}
+  
+  '''
+# ---
+# name: TestLegacyCompushOutput.test_legacy_reminder_payload[dirty][reason]
+  'Please commit and push to origin/feature'
+# ---
+# name: TestLegacyCompushOutput.test_legacy_reminder_payload[dirty][stdout]
+  '''
+  {"decision": "block", "reason": "Please commit and push to origin/feature"}
+  
+  '''
+# ---
