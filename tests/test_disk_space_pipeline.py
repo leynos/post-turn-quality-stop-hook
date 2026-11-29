@@ -233,8 +233,11 @@ class TestPrepareRunStopChecks:
             """Report the unrelated conventional directory as full."""
             return _usage(0 if path == conventional else TESTING_FREE_BYTES)
 
+        probed: list[Path] = []
+
         def probe(path: Path) -> disk_mod.TempDirProbe:
             """Judge only the space-preserving path as writable."""
+            probed.append(path)
             outcome = "usable" if path == repo / "scratch " else "unusable"
             return disk_mod.TempDirProbe(outcome)
 
@@ -247,6 +250,11 @@ class TestPrepareRunStopChecks:
             mock.patch.object(pipeline_mod, "repo_root", return_value=(repo, None)),
             mock.patch.object(disk_mod.shutil, "disk_usage", disk_usage),
             mock.patch.object(pipeline_mod, "probe_temp_dir", probe),
+            mock.patch.object(
+                pipeline_mod,
+                "select_conventional_temp_dirs",
+                mock.Mock(return_value=(conventional,)),
+            ),
             mock.patch.object(pipeline_mod, "collect_git_facts", collect),
             mock.patch.object(
                 pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
@@ -272,6 +280,9 @@ class TestPrepareRunStopChecks:
                 pass
             case _:
                 pytest.fail(f"expected preparation to proceed but got {preparation!r}")
+        assert probed == [repo / "scratch "], (
+            f"expected the untrimmed path to be probed but got {probed!r}"
+        )
         collect.assert_called_once()
 
     def test_a_full_first_candidate_does_not_hide_the_low_fallback(
