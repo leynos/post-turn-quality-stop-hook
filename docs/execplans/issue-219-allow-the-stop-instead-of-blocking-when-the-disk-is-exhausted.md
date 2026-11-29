@@ -358,6 +358,11 @@ correctness is not verified here.
       watch limit, an ENOSPC report now needs the write report in the same
       clause. Regressions cover the watch-only ENOSPC case; the genuine
       same-clause write case still allows the stop.
+- [x] 2026-11-29 Twenty-ninth assessment: `incomplete` because a write error
+      and its code in adjacent clauses were split beside a watch warning.
+      Beside a watch limit, an ENOSPC report outside the watch clause now
+      accepts a write context in its own or immediately preceding clause,
+      while a report inside the watch clause stays excluded.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -485,11 +490,12 @@ correctness is not verified here.
   same exclusion now applies before watch evidence is collected, while the
   correlation across streams is kept. The exclusion suppresses errno-only
   evidence, not an explicit write failure that shares the line with a warning;
-  a disk phrase or `ENOSPC` report counts only when its own clause reports the
-  write failure, so a write verb in another clause cannot validate a watch
-  failure. A recovery line is the exception: each of its clauses is scanned up
-  to its recovery phrase, so a watch failure before or after the recovered
-  condition counts, while a watch phrase inside that condition stays handled.
+  a disk phrase or `ENOSPC` report counts only when its own or immediately
+  preceding clause reports the write failure, so a write verb elsewhere cannot
+  validate a watch failure while a code in the next clause stays connected. A
+  recovery line is the exception: each of its clauses is scanned up to its
+  recovery phrase, so a watch failure before or after the recovered condition
+  counts, while a watch phrase inside that condition stays handled.
 - **Judge each clause on its own, excluding only the recovered condition.**
   A write word in one clause and an `ENOSPC` identifier mention in another must
   not combine into a write failure. Conversely, a genuine disk failure before

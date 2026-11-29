@@ -192,9 +192,10 @@ spaced comparisons) are rejected first. Watch-limit evidence is gathered across
 both command streams and both the raw and ANSI-stripped forms before
 classification, so an errno-only line is attributed to a watch limit split
 across streams or coloured inside its reason. A phrase clause naming a write or
-create operation still counts, as does an explicit `ENOSPC` write report in the
-same clause, so a recovered watch warning does not hide a genuine write
-failure; a write verb in an unrelated clause does not count, and a bare
+create operation still counts, as does an explicit `ENOSPC` write report
+outside the watch clause when its own or immediately preceding clause reports
+the write, so a recovered watch warning does not hide a genuine write failure;
+a write verb in an unrelated clause does not count, and a bare
 `OSError: [Errno 28] ...` line does not. `max_user_watches` counts only with
 `reached`/`exceeded` context. Watch-limit evidence is collected from lines that
 survive the source and expectation exclusions, so a quoted phrase cannot

@@ -111,6 +111,12 @@ class TestClassifierThroughPipeline:
                 "compiler: error writing /repo/output: No space left on device\n",
                 id="write-failure-beside-same-line-watch-warning",
             ),
+            pytest.param(
+                "",
+                "warning: watch limit reached; using polling; "
+                "compiler: error writing /repo/output; code: ENOSPC\n",
+                id="write-code-beside-same-line-watch-warning",
+            ),
         ],
     )
     def test_captured_exhaustion_output_allows_the_stop(

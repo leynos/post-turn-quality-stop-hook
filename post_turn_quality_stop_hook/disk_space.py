@@ -662,10 +662,23 @@ def _clause_reports_exhaustion(
             for clause in clauses
         )
     if has_watch_limit:
-        # The report and its write failure must share a clause; a write verb
-        # elsewhere in the segment does not explain this errno.
-        return any(_is_write_failure_report(clause) for clause in clauses)
+        # A report inside the watch clause is the watch's errno. Outside it,
+        # the report needs its write context in the same or preceding clause;
+        # a write verb elsewhere in the segment does not explain it.
+        return _watch_side_report(clauses)
     return _segment_code_report(segment)
+
+
+def _watch_side_report(clauses: tuple[str, ...]) -> bool:
+    """Return whether a clause outside the watch report needs its write."""
+    for index, clause in enumerate(clauses):
+        if _WATCH_LIMIT.search(clause) or not _has_enospc_report(clause):
+            continue
+        if _WRITE_CONTEXT.search(clause) is not None:
+            return True
+        if index and _WRITE_CONTEXT.search(clauses[index - 1]) is not None:
+            return True
+    return False
 
 
 def _segment_code_report(segment: str) -> bool:
