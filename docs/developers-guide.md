@@ -486,6 +486,28 @@ cover the split helpers directly, while integration tests through
 `run_stop_checks` verify that the orchestrator emits the expected blocking
 response.
 
+### Snapshot tests
+
+`tests/test_blocking_output_snapshots.py` pins the hook's user-facing blocking
+output with [Syrupy](https://github.com/syrupy-project/syrupy). The tests
+assert the outer JSON contract directly and then compare the raw standard
+output and the decoded reason with committed Amber snapshots in
+`tests/__snapshots__/`.
+
+`make test` verifies those snapshots. Both a missing snapshot and an unused
+snapshot fail the suite. Update them with:
+
+```bash
+uv run pytest tests/test_blocking_output_snapshots.py --snapshot-update
+```
+
+Do not add `-n auto` to a snapshot update: Syrupy 6.1.1 writes a shared `.ambr`
+file, and it locks concurrent writes only when `--snapshot-file-lock` is
+passed. Ordinary test runs may still use `-n auto`.
+
+Review an `.ambr` diff as a user-facing output change, not as incidental test
+churn. Commit `tests/__snapshots__/` with the test change that produced it.
+
 ### Workflow pins and Dependabot
 
 Dependabot owns the upgrade of GitHub Actions and reusable workflows, including
