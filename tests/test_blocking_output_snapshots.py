@@ -28,6 +28,7 @@ import pytest
 from syrupy.assertion import SnapshotAssertion
 
 from post_turn_quality_stop_hook import driver as driver_mod
+from post_turn_quality_stop_hook import execution as exec_mod
 from post_turn_quality_stop_hook import formatting as formatting_mod
 from post_turn_quality_stop_hook import pipeline as pipeline_mod
 from post_turn_quality_stop_hook import state as state_mod
@@ -263,6 +264,7 @@ class TestEnumerationErrorOutput:
             caplog.at_level("WARNING"),
             mock.patch.object(pipeline_mod, "select_build_driver", return_value=driver),
             mock.patch.object(pipeline_mod, "run_build_targets") as run_targets,
+            mock.patch.object(exec_mod, "run") as run_command,
         ):
             report = pipeline_mod.run_quality_checks_if_needed(state, repo, options)
 
@@ -270,6 +272,7 @@ class TestEnumerationErrorOutput:
             f"expected a blocking report but got {report!r}"
         )
         run_targets.assert_not_called()
+        run_command.assert_not_called()
         assert "Could not enumerate build targets:" in caplog.text, (
             f"enumeration failure must be logged once: {caplog.text!r}"
         )
