@@ -224,7 +224,13 @@ class TestProbeCleanup:
                 os.close(descriptor)
 
         assert probe.outcome == "unusable", f"expected unusable but got {probe!r}"
-        assert probe.error is cleanup, f"expected the cleanup error but got {probe!r}"
+        assert probe.error is None, f"expected no write error but got {probe.error!r}"
+        assert probe.cleanup_error is cleanup, (
+            f"expected the cleanup error but got {probe.cleanup_error!r}"
+        )
+        assert probe.writable is True, (
+            "expected the successful write to keep the directory usable"
+        )
 
     def test_cleanup_error_does_not_mask_a_full_probe(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -284,6 +290,105 @@ class TestSelectConventionalTempDir:
 
         assert disk_mod.select_conventional_temp_dir(environ={}) == usable, (
             "expected the usable candidate to be selected"
+        )
+
+    def test_a_full_candidate_is_skipped_for_a_writable_one(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        tmp_path: Path,
+    ) -> None:
+        """The build skips a full /tmp and uses the writable /var/tmp."""
+        full = tmp_path / "tmp"
+        writable = tmp_path / "var-tmp"
+        full.mkdir()
+        writable.mkdir()
+        write_error = OSError(errno.ENOSPC, "No space left on device")
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (full, writable))
+        monkeypatch.setattr(
+            disk_mod,
+            "probe_temp_dir",
+            lambda path: disk_mod.TempDirProbe(
+                "full" if path == full else "usable",
+                write_error if path == full else None,
+            ),
+        )
+
+        selected = disk_mod.select_conventional_temp_dir(environ={})
+
+        assert selected == writable, (
+            f"expected the effective writable fallback but got {selected!r}"
+        )
+        messages = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == disk_mod.__name__
+        ]
+        assert any(str(write_error) in message for message in messages), (
+            f"expected the full candidate's error to be reported but got {messages!r}"
+        )
+
+    def test_a_writable_candidate_with_a_cleanup_error_is_selected(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        tmp_path: Path,
+    ) -> None:
+        """A failed unlink does not make a writable candidate unusable."""
+        candidate = tmp_path / "tmp"
+        candidate.mkdir()
+        cleanup = PermissionError("unlink denied")
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (candidate,))
+        monkeypatch.setattr(
+            disk_mod,
+            "probe_temp_dir",
+            lambda _path: disk_mod.TempDirProbe("unusable", None, cleanup),
+        )
+
+        selected = disk_mod.select_conventional_temp_dir(environ={})
+
+        assert selected == candidate, (
+            f"expected the writable candidate but got {selected!r}"
+        )
+        messages = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == disk_mod.__name__
+        ]
+        assert any(str(cleanup) in message for message in messages), (
+            f"expected the cleanup error in a warning but got {messages!r}"
+        )
+
+    def test_a_full_candidate_with_a_cleanup_error_is_reported(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        tmp_path: Path,
+    ) -> None:
+        """A full candidate's cleanup failure is logged, not discarded."""
+        candidate = tmp_path / "tmp"
+        candidate.mkdir()
+        write_error = OSError(errno.ENOSPC, "No space left on device")
+        cleanup = PermissionError("unlink denied")
+        monkeypatch.setattr(disk_mod, "_STANDARD_TEMP_DIRS", (candidate,))
+        monkeypatch.setattr(
+            disk_mod,
+            "probe_temp_dir",
+            lambda _path: disk_mod.TempDirProbe("full", write_error, cleanup),
+        )
+
+        selected = disk_mod.select_conventional_temp_dir(environ={})
+
+        assert selected == candidate, (
+            f"expected the full candidate to be returned but got {selected!r}"
+        )
+        messages = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == disk_mod.__name__
+        ]
+        assert any(str(cleanup) in message for message in messages), (
+            f"expected the cleanup error in a warning but got {messages!r}"
         )
 
     def test_a_full_directory_is_still_selected(

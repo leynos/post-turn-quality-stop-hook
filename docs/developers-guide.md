@@ -138,14 +138,16 @@ function: `probe_temp_dir` creates and writes a one-byte file and returns a
 `TempDirProbe` whose outcome is `usable`, `full` (`ENOSPC`), or `unusable` with
 the error. `select_conventional_temp_dir` uses that probe to choose the
 fallback a build would select, in `TEMP`, `TMP`, then platform order, anchoring
-relative values to the build working directory; it skips an inaccessible
-candidate and returns a usable or full one. A cleanup failure during the probe
-is reported as `unusable`, never as usable or low; a probe file another cleaner
-already removed is not a failure, because the write itself succeeded. Probe
-outcomes carry both the write error and `cleanup_error`; the pipeline logs them
-for the build's temporary directory, and fallback selection logs them for each
-unusable candidate. The default threshold lives in `config.py` as
-`DEFAULT_MIN_FREE_MB`, so `state.py` does not import disk policy.
+relative values to the build working directory; it skips an inaccessible or
+full candidate and returns the first writable one, falling back to the first
+full candidate only when none is writable. A successful write keeps a candidate
+usable when only cleanup failed. A cleanup failure during the probe is reported
+as `unusable`, never as usable or low; a probe file another cleaner already
+removed is not a failure, because the write itself succeeded. Probe outcomes
+carry both the write error and `cleanup_error`; the pipeline logs them for the
+build's temporary directory, and fallback selection logs them for each unusable
+candidate. The default threshold lives in `config.py` as `DEFAULT_MIN_FREE_MB`,
+so `state.py` does not import disk policy.
 
 `FreeSpacePolicy` groups the floor with the directories and the build's
 `TMPDIR` value, so "no probe" is a missing policy rather than a sentinel

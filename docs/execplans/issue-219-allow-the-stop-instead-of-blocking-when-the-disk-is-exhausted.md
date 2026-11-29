@@ -294,6 +294,13 @@ correctness is not verified here.
       and preparation plus fallback selection log them. Regression tests cover
       the classifier, the pipeline block decision, fallback selection and
       preparation.
+- [x] 2026-11-29 Eighteenth assessment: `incomplete` with two selection
+      findings, both repaired. A full conventional candidate is skipped like
+      the build skips it, so the next writable candidate is measured; the
+      first full candidate is returned only when none is writable. A
+      successful write with a failed cleanup keeps the candidate usable, and
+      every probe error is logged, including a full candidate's cleanup
+      failure. Unit and preparation tests cover both directions.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -414,6 +421,13 @@ correctness is not verified here.
   inside the recovered condition (`recovered from write failure: ...`) still
   describes that handled condition; only a separate later clause reporting its
   own write failure is evidence.
+- **Measure the build's effective fallback, not the first full candidate.**
+  `tempfile` skips a candidate whose write probe fails, so returning that
+  candidate measured a volume the build would not use and could miss a low
+  writable fallback. Selection now returns the first writable candidate and
+  keeps the first full candidate only as a last resort. A successful write with
+  a failed cleanup remains usable, because the build can still write there; the
+  cleanup error is logged instead of changing selection.
 - **Report cleanup failures beside a confirmed full outcome.**
   `TempDirProbe.cleanup_error` keeps the probe-file cleanup failure visible
   without replacing the `ENOSPC` write error or downgrading `full` to

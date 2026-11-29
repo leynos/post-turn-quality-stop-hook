@@ -252,6 +252,15 @@ class TempDirProbe:
             )
         )
 
+    @property
+    def writable(self) -> bool:
+        """Whether the build can use the directory despite a cleanup failure."""
+        return self.outcome == "usable" or (
+            self.outcome == "unusable"
+            and self.error is None
+            and self.cleanup_error is not None
+        )
+
 
 def resolve_temp_dirs(
     environ: cabc.Mapping[str, str] | None = None,
@@ -318,9 +327,11 @@ def probe_temp_dir(path: Path) -> TempDirProbe:
         error = exc
     cleanup_error = _close_and_remove(descriptor, name)
     if error is None and cleanup_error is not None:
-        # The probe file could not be removed. The directory is unknown, not
-        # low on space, so report the cleanup failure rather than "usable".
-        return TempDirProbe("unusable", cleanup_error)
+        # The probe file could not be removed. The outcome stays ``unusable``
+        # so callers do not mistake a dirty probe for a clean one, but the
+        # successful write is kept in ``error``'s absence and the cleanup
+        # failure has its own field.
+        return TempDirProbe("unusable", None, cleanup_error)
     return TempDirProbe(outcome, error, cleanup_error)
 
 
@@ -352,10 +363,12 @@ def select_conventional_temp_dir(
     A build whose ``TMPDIR`` is unusable falls back in the order ``TEMP``,
     ``TMP``, then the conventional platform directories. The candidates are
     probed by writing a one-byte file, so this function is fallible in the same
-    way that decision is. An inaccessible candidate is skipped, because the
-    build skips it too. A usable candidate is returned. A full candidate is
-    returned as well: a tool writing to it directly still fails, so its volume
-    must not go unnoticed.
+    way that decision is. An inaccessible or full candidate is skipped, because
+    the build skips it too; the first writable candidate is the build's
+    effective fallback. A candidate whose write succeeded but whose probe file
+    could not be cleaned up is still writable, and its cleanup error is logged.
+    When no candidate is writable, the first full one is returned so its volume
+    is not ignored.
 
     Parameters
     ----------
@@ -378,19 +391,24 @@ def select_conventional_temp_dir(
         if value.strip()
     )
     candidates = tuple(dict.fromkeys((*named, *_STANDARD_TEMP_DIRS)))
+    first_full: Path | None = None
     for path in candidates:
         candidate = path if path.is_absolute() or base is None else base / path
         if not candidate.is_dir():
             continue
         probe = probe_temp_dir(candidate)
-        if probe.outcome == "unusable":
-            for error in probe.errors:
-                logger.warning(
-                    "Could not probe temporary directory %s: %s", candidate, error
-                )
-            continue
-        return candidate
-    return None
+        _report_probe_errors(candidate, probe)
+        if probe.writable:
+            return candidate
+        if probe.outcome == "full" and first_full is None:
+            first_full = candidate
+    return first_full
+
+
+def _report_probe_errors(candidate: Path, probe: TempDirProbe) -> None:
+    """Log every error a temporary-directory probe recorded."""
+    for error in probe.errors:
+        logger.warning("Could not probe temporary directory %s: %s", candidate, error)
 
 
 def min_free_bytes(megabytes: int) -> int:
