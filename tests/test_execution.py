@@ -541,6 +541,33 @@ class TestRecoveryClassification(_ClassificationBase):
             f"expected the watch failure to block but got {result!r}"
         )
 
+    def test_a_watch_creation_clause_does_not_validate_an_enospc(
+        self,
+    ) -> None:
+        """A create verb describing the watch operation is not a disk write."""
+        result = self._run(
+            1,
+            stderr="inotify_add_watch failed while creating a watch; error: ENOSPC\n",
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the watch failure to block but got {result!r}"
+        )
+
+    def test_a_watch_creation_clause_does_not_validate_a_phrase(self) -> None:
+        """A create verb in the watch clause does not validate the phrase."""
+        result = self._run(
+            1,
+            stderr=(
+                "inotify_add_watch failed while creating a watch: "
+                "No space left on device\n"
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            f"expected the watch failure to block but got {result!r}"
+        )
+
     def test_a_watch_enospc_with_an_unrelated_write_verb_does_not_classify(
         self,
     ) -> None:

@@ -363,6 +363,11 @@ correctness is not verified here.
       Beside a watch limit, an ENOSPC report outside the watch clause now
       accepts a write context in its own or immediately preceding clause,
       while a report inside the watch clause stays excluded.
+- [x] 2026-11-29 Thirtieth assessment: `incomplete` because a create verb
+      describing the watch operation validated its own errno. A clause that
+      matches a watch-limit report is now excluded from both the same-clause
+      phrase rule and the preceding-clause association. Matcher, execution,
+      and pipeline regressions cover the watch-creation case.
 - [ ] Hosted CI green, readiness, formal review, merge.
 
 ## Surprises & discoveries
@@ -491,11 +496,12 @@ correctness is not verified here.
   correlation across streams is kept. The exclusion suppresses errno-only
   evidence, not an explicit write failure that shares the line with a warning;
   a disk phrase or `ENOSPC` report counts only when its own or immediately
-  preceding clause reports the write failure, so a write verb elsewhere cannot
-  validate a watch failure while a code in the next clause stays connected. A
-  recovery line is the exception: each of its clauses is scanned up to its
-  recovery phrase, so a watch failure before or after the recovered condition
-  counts, while a watch phrase inside that condition stays handled.
+  preceding clause reports the write failure, and never when that clause is
+  itself the watch report. That keeps a code in the next clause connected
+  without letting a watch operation's own verb validate its errno. A recovery
+  line is the exception: each of its clauses is scanned up to its recovery
+  phrase, so a watch failure before or after the recovered condition counts,
+  while a watch phrase inside that condition stays handled.
 - **Judge each clause on its own, excluding only the recovered condition.**
   A write word in one clause and an `ENOSPC` identifier mention in another must
   not combine into a write failure. Conversely, a genuine disk failure before

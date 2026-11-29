@@ -195,23 +195,23 @@ across streams or coloured inside its reason. A phrase clause naming a write or
 create operation still counts, as does an explicit `ENOSPC` write report
 outside the watch clause when its own or immediately preceding clause reports
 the write, so a recovered watch warning does not hide a genuine write failure;
-a write verb in an unrelated clause does not count, and a bare
-`OSError: [Errno 28] ...` line does not. `max_user_watches` counts only with
-`reached`/`exceeded` context. Watch-limit evidence is collected from lines that
-survive the source and expectation exclusions, so a quoted phrase cannot
-suppress a disk report on another stream. Each clause of a recovery line is
-scanned with the recovered condition itself excluded, so a watch failure before
-or after that condition is still seen. A clause stating that the process
-recovered from or after the phrase is handled evidence for that condition only;
-the rest of the line is still judged. A write failure before or after the
-recovery counts, and a phrase inside the recovered condition does not. The
-remaining clauses are joined before judging, so a write error and its reported
-code stay connected across a clause break; identifier mentions remain excluded.
-Source excerpts are skipped: indented lines inside a Python traceback and
-pytest's source context, including the unmarked lines before a `>` marker; the
-unindented exception line is still judged. These rules keep a quoted phrase, a
-lint message naming the identifier, a source excerpt, and a watch limit from
-suppressing a real failure.
+a write verb in an unrelated clause or in the watch clause itself does not
+count, and a bare `OSError: [Errno 28] ...` line does not. `max_user_watches`
+counts only with `reached`/`exceeded` context. Watch-limit evidence is
+collected from lines that survive the source and expectation exclusions, so a
+quoted phrase cannot suppress a disk report on another stream. Each clause of a
+recovery line is scanned with the recovered condition itself excluded, so a
+watch failure before or after that condition is still seen. A clause stating
+that the process recovered from or after the phrase is handled evidence for
+that condition only; the rest of the line is still judged. A write failure
+before or after the recovery counts, and a phrase inside the recovered
+condition does not. The remaining clauses are joined before judging, so a write
+error and its reported code stay connected across a clause break; identifier
+mentions remain excluded. Source excerpts are skipped: indented lines inside a
+Python traceback and pytest's source context, including the unmarked lines
+before a `>` marker; the unindented exception line is still judged. These rules
+keep a quoted phrase, a lint message naming the identifier, a source excerpt,
+and a watch limit from suppressing a real failure.
 
 One case is an acknowledged exception to the no-masking rule: a single target
 invocation includes its prerequisites' output, and text cannot prove which line

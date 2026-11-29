@@ -650,7 +650,8 @@ def _clause_reports_exhaustion(
         # Beside a watch limit, the write failure must be reported in the
         # same clause as the phrase; a write verb elsewhere is unrelated.
         return any(
-            _DISK_EXHAUSTION.search(clause) is not None
+            _WATCH_LIMIT.search(clause) is None
+            and _DISK_EXHAUSTION.search(clause) is not None
             and _WRITE_CONTEXT.search(clause) is not None
             for clause in clauses
         )
@@ -662,6 +663,17 @@ def _clause_reports_exhaustion(
     return _segment_code_report(segment)
 
 
+def _preceding_write(clauses: tuple[str, ...], index: int) -> bool:
+    """Return whether the clause before ``index`` reports a disk write."""
+    if not index:
+        return False
+    previous = clauses[index - 1]
+    return (
+        _WATCH_LIMIT.search(previous) is None
+        and _WRITE_CONTEXT.search(previous) is not None
+    )
+
+
 def _watch_side_report(clauses: tuple[str, ...]) -> bool:
     """Return whether a clause outside the watch report needs its write."""
     for index, clause in enumerate(clauses):
@@ -669,7 +681,7 @@ def _watch_side_report(clauses: tuple[str, ...]) -> bool:
             continue
         if _WRITE_CONTEXT.search(clause) is not None:
             return True
-        if index and _WRITE_CONTEXT.search(clauses[index - 1]) is not None:
+        if _preceding_write(clauses, index):
             return True
     return False
 

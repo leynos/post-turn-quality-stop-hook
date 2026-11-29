@@ -105,6 +105,8 @@ def test_shows_disk_exhaustion_recognizes_known_messages(text: str) -> None:
             "writing diagnostics to stderr"
         ),
         "inotify_add_watch failed: ENOSPC; writing diagnostics to stderr",
+        "inotify_add_watch failed while creating a watch; error: ENOSPC",
+        ("inotify_add_watch failed while creating a watch: No space left on device"),
         ("inotify_add_watch failed\nNo space left on device"),
         (
             "npm ERR! code ENOSPC\n"

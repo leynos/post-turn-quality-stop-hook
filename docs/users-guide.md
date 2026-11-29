@@ -304,11 +304,12 @@ if an operating-system `No space left on device` line follows it. A phrase
 clause still counts when that same clause names a write or create operation; a
 write verb in an unrelated clause does not. Beside a watch limit, an `ENOSPC`
 report outside the watch clause needs its write report in the same or
-immediately preceding clause; a report inside the watch clause does not count.
-A recovered watch warning therefore does not hide a genuine write failure,
-while a bare `OSError: [Errno 28] ...` line stays attributed to the watch. A
-line that says the process recovered from or after the phrase, such as a
-prerequisite that retried successfully, describes handled evidence for that
+immediately preceding clause; a report inside the watch clause does not count,
+and a create or write verb describing the watch operation itself is not a disk
+write. A recovered watch warning therefore does not hide a genuine write
+failure, while a bare `OSError: [Errno 28] ...` line stays attributed to the
+watch. A line that says the process recovered from or after the phrase, such as
+a prerequisite that retried successfully, describes handled evidence for that
 condition only. The rest of the line is still judged, so a write failure before
 or after the recovery counts while a phrase inside the recovered condition does
 not. Clauses outside a recovered condition are judged together, so a write

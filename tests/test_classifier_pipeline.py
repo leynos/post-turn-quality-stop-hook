@@ -186,6 +186,17 @@ class TestClassifierThroughPipeline:
             ),
             pytest.param(
                 "",
+                "inotify_add_watch failed while creating a watch; error: ENOSPC\n",
+                id="watch-creation-clause-with-enospc",
+            ),
+            pytest.param(
+                "",
+                "inotify_add_watch failed while creating a watch: "
+                "No space left on device\n",
+                id="watch-creation-clause-with-phrase",
+            ),
+            pytest.param(
+                "",
                 "prerequisite: recovered from write failure: "
                 "No space left on device; lint failed\n",
                 id="recovered-write-object-before-lint",
