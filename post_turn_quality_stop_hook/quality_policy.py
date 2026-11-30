@@ -57,6 +57,12 @@ class CommandResult:
         reported for a command that never ran, so a caller never has to infer
         a launch failure from ``exit_code``: a child that did start and exit
         with ``127`` is still ``True``.
+    targets
+        The targets this one invocation ran. Each target is its own command, so
+        a result names exactly one target in a composed run; the empty tuple
+        marks a synthetic result that started nothing. Naming them here is what
+        lets a record report the targets that actually ran rather than every
+        target in the group.
 
     """
 
@@ -67,6 +73,7 @@ class CommandResult:
     stderr: str
     disk_exhausted: bool = False
     launched: bool = True
+    targets: tuple[str, ...] = ()
 
     @property
     def recorded_exit_status(self) -> int:

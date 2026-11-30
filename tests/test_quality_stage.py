@@ -375,11 +375,45 @@ class TestTargetsRun:
             exit_code=127,
             stdout="",
             stderr="recipe failed",
+            targets=("check-fmt",),
         )
 
         assert observation_mod.quality_targets_run(targets, (code_127,)) == [
             "check-fmt"
         ], "a child that started and exited 127 must count as having run"
+
+    def test_only_the_target_that_started_is_reported_as_run(self) -> None:
+        """One target launching must not mark its whole group as run.
+
+        Each target is its own invocation, so a group can hold one command that
+        started and one whose executable did not launch. Attributing by group
+        would report the unstarted target as run, which the record must never
+        claim.
+        """
+        targets = state_mod.TargetSelection(
+            code_targets=("check-fmt", "lint"),
+        )
+        started = exec_mod.CommandResult(
+            kind="code",
+            cmd="make --no-print-directory lint",
+            exit_code=1,
+            stdout="",
+            stderr="lint failed",
+            targets=("lint",),
+        )
+        unstarted = exec_mod.CommandResult(
+            kind="code",
+            cmd="",
+            exit_code=0,
+            stdout="",
+            stderr="",
+            launched=False,
+            targets=("check-fmt",),
+        )
+
+        assert observation_mod.quality_targets_run(targets, (unstarted, started)) == [
+            "lint"
+        ], "only the target whose command started may be reported as run"
 
     def test_targets_available_reports_the_full_enumeration(self) -> None:
         """A declared target the categories did not select is still available.
@@ -514,10 +548,14 @@ class TestTargetsRun:
         def _run(
             _repo: Path, request: exec_mod.BuildTargetRequest, _max_out: int
         ) -> exec_mod.CommandResult:
-            """Record the published facts when the Markdown group starts."""
+            """Record the published facts when the Markdown group starts.
+
+            The result names the request's targets, exactly as
+            ``run_build_targets`` does, because attribution is per command.
+            """
             if request.kind == "markdown":
                 before_markdown.append(observer.selections[-1])
-            return _command(kind=request.kind)
+            return _command(kind=request.kind, targets=tuple(request.targets))
 
         stage = quality_mod.QualityStage(
             repo=REPO,

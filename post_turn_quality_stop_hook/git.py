@@ -284,7 +284,8 @@ def ensure_remote_branch_ref[TokenT](  # ruff:ignore[too-many-arguments]  # repo
     branch
         Branch name whose tracking ref should exist.
     always_fetch
-        Whether to fetch before checking the ref.
+        Whether to fetch before checking the ref. A fetch that is requested but
+        fails is not reported as one that completed.
     observer
         Optional observer notified only when a fetch actually runs.
 
@@ -304,7 +305,7 @@ def ensure_remote_branch_ref[TokenT](  # ruff:ignore[too-many-arguments]  # repo
     and ``fetch_remote_branch`` when fetching is required.
 
     """
-    fetched = always_fetch
+    fetched = False
     ref = f"refs/remotes/{remote}/{branch}"
     if not always_fetch:
         exists, err = ref_exists(repo, ref)
@@ -315,6 +316,9 @@ def ensure_remote_branch_ref[TokenT](  # ruff:ignore[too-many-arguments]  # repo
 
     ok, err = fetch_remote_branch(repo, remote, branch, observer=observer)
     if not ok:
+        # ``always_fetch`` asked for a fetch; it did not get one that
+        # completed. Reporting the request as a completed fetch would tell a
+        # caller the tracking ref was refreshed when it may not exist at all.
         return False, err, fetched
     fetched = True
 

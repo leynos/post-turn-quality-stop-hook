@@ -10,8 +10,10 @@ from unittest import mock
 
 import pytest
 from branch_support import gate_ports
+from decision_log_support import _make_log, _settings
 from fs_support import FakeFilesystem
 from observer_support import no_warnings
+from pipeline_logging_support import finish_record
 from preparation_support import FakePreparation, preparation_factory
 from quality_support import (
     GIT_FACTS,
@@ -28,6 +30,7 @@ from post_turn_quality_stop_hook import pipeline as pipeline_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook.config import Config
 from post_turn_quality_stop_hook.errors import HookError
+from post_turn_quality_stop_hook.recording import InvocationLog
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -62,7 +65,6 @@ class TestPrepareRunStopChecks:
     def test_low_temporary_space_stops_before_git_facts(self) -> None:
         """A full temporary volume stops preparation with a notice."""
         temp_dir = Path("/small/tmp")
-        collect = mock.Mock()
 
         def disk_usage(path: Path) -> types.SimpleNamespace:
             """Report a nearly full volume for the temporary directory."""
@@ -71,12 +73,13 @@ class TestPrepareRunStopChecks:
 
         patches = (mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),)
         with _enter_patchers(patches):
+            prepared = FakePreparation(root=REPO, facts=GIT_FACTS)
             preparation = pipeline_mod.prepare_run_stop_checks(
                 REPO,
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                preparation=FakePreparation(root=REPO, facts=GIT_FACTS),
+                preparation=prepared,
                 repository_operations_for=repository_factory(
                     FakeRepositoryOperations(changed=())
                 ),
@@ -98,7 +101,10 @@ class TestPrepareRunStopChecks:
         assert "quality gates skipped" in notice, (
             f"expected the notice to say the gates were skipped but got {notice!r}"
         )
-        collect.assert_not_called()
+        assert "collect_facts" not in prepared.calls, (
+            "a short-circuit must stop before Git facts are collected, got "
+            f"{prepared.calls!r}"
+        )
 
     def test_low_repository_space_stops_before_git_facts(self) -> None:
         """A full repository volume stops preparation with a notice."""
@@ -110,15 +116,15 @@ class TestPrepareRunStopChecks:
             free = 1024 * 1024 if path == REPO else TESTING_FREE_BYTES
             return _usage(free)
 
-        collect = mock.Mock()
         patches = (mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),)
         with _enter_patchers(patches):
+            prepared = FakePreparation(root=REPO, facts=GIT_FACTS)
             preparation = pipeline_mod.prepare_run_stop_checks(
                 REPO,
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                preparation=FakePreparation(root=REPO, facts=GIT_FACTS),
+                preparation=prepared,
                 repository_operations_for=repository_factory(
                     FakeRepositoryOperations(changed=())
                 ),
@@ -137,7 +143,10 @@ class TestPrepareRunStopChecks:
         assert str(REPO) in notice, (
             f"expected the filled volume in the notice but got {notice!r}"
         )
-        collect.assert_not_called()
+        assert "collect_facts" not in prepared.calls, (
+            "a short-circuit must stop before Git facts are collected, got "
+            f"{prepared.calls!r}"
+        )
 
     def test_relative_temporary_paths_are_anchored_to_the_repository(self) -> None:
         """A relative TMPDIR is measured where the build commands run."""
@@ -149,15 +158,15 @@ class TestPrepareRunStopChecks:
             free = 0 if path == REPO / "scratch" else TESTING_FREE_BYTES
             return _usage(free)
 
-        collect = mock.Mock()
         patches = (mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),)
         with _enter_patchers(patches):
+            prepared = FakePreparation(root=REPO, facts=GIT_FACTS)
             preparation = pipeline_mod.prepare_run_stop_checks(
                 REPO,
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                preparation=FakePreparation(root=REPO, facts=GIT_FACTS),
+                preparation=prepared,
                 repository_operations_for=repository_factory(
                     FakeRepositoryOperations(changed=())
                 ),
@@ -176,7 +185,10 @@ class TestPrepareRunStopChecks:
         assert str(REPO / "scratch") in notice, (
             f"expected the anchored path in the notice but got {notice!r}"
         )
-        collect.assert_not_called()
+        assert "collect_facts" not in prepared.calls, (
+            "a short-circuit must stop before Git facts are collected, got "
+            f"{prepared.calls!r}"
+        )
 
     def test_a_missing_anchored_temporary_directory_measures_the_fallback(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -191,15 +203,15 @@ class TestPrepareRunStopChecks:
 
         monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (fallback,))
         monkeypatch.setattr(probe_mod.tempfile, "gettempdir", lambda: str(fallback))
-        collect = mock.Mock()
         patches = (mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),)
         with _enter_patchers(patches):
+            prepared = FakePreparation(root=REPO, facts=GIT_FACTS)
             preparation = pipeline_mod.prepare_run_stop_checks(
                 REPO,
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                preparation=FakePreparation(root=REPO, facts=GIT_FACTS),
+                preparation=prepared,
                 repository_operations_for=repository_factory(
                     FakeRepositoryOperations(changed=())
                 ),
@@ -217,7 +229,10 @@ class TestPrepareRunStopChecks:
         assert str(fallback) in notice, (
             f"expected the fallback volume in the notice but got {notice!r}"
         )
-        collect.assert_not_called()
+        assert "collect_facts" not in prepared.calls, (
+            "a short-circuit must stop before Git facts are collected, got "
+            f"{prepared.calls!r}"
+        )
 
     def test_a_trailing_space_build_temp_dir_avoids_an_unrelated_fallback(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -298,15 +313,15 @@ class TestPrepareRunStopChecks:
 
         monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (full, fallback))
         monkeypatch.setattr(probe_mod, "probe_temp_dir", probe)
-        collect = mock.Mock(return_value=GIT_FACTS)
         patches = (mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),)
         with _enter_patchers(patches):
+            prepared = FakePreparation(root=REPO, facts=GIT_FACTS)
             preparation = pipeline_mod.prepare_run_stop_checks(
                 REPO,
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                preparation=FakePreparation(root=REPO, facts=GIT_FACTS),
+                preparation=prepared,
                 repository_operations_for=repository_factory(
                     FakeRepositoryOperations(changed=())
                 ),
@@ -322,7 +337,10 @@ class TestPrepareRunStopChecks:
         assert str(fallback) in notice, (
             f"expected the writable fallback in the notice but got {notice!r}"
         )
-        collect.assert_not_called()
+        assert "collect_facts" not in prepared.calls, (
+            "a short-circuit must stop before Git facts are collected, got "
+            f"{prepared.calls!r}"
+        )
 
     def test_a_low_full_candidate_is_measured_beside_a_healthy_fallback(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -343,15 +361,15 @@ class TestPrepareRunStopChecks:
 
         monkeypatch.setattr(probe_mod, "_STANDARD_TEMP_DIRS", (low_full, healthy))
         monkeypatch.setattr(probe_mod, "probe_temp_dir", probe)
-        collect = mock.Mock(return_value=GIT_FACTS)
         patches = (mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),)
         with _enter_patchers(patches):
+            prepared = FakePreparation(root=REPO, facts=GIT_FACTS)
             preparation = pipeline_mod.prepare_run_stop_checks(
                 REPO,
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
-                preparation=FakePreparation(root=REPO, facts=GIT_FACTS),
+                preparation=prepared,
                 repository_operations_for=repository_factory(
                     FakeRepositoryOperations(changed=())
                 ),
@@ -367,7 +385,10 @@ class TestPrepareRunStopChecks:
         assert str(low_full) in notice, (
             f"expected the full candidate in the notice but got {notice!r}"
         )
-        collect.assert_not_called()
+        assert "collect_facts" not in prepared.calls, (
+            "a short-circuit must stop before Git facts are collected, got "
+            f"{prepared.calls!r}"
+        )
 
     @pytest.mark.parametrize(
         "cleanup",
@@ -493,6 +514,7 @@ class TestPrepareRunStopChecks:
         """A probe cleanup failure is visible even when preparation continues."""
         cleanup = PermissionError("unlink denied")
         prepared = FakePreparation(root=REPO, facts=GIT_FACTS)
+        prepared = FakePreparation(root=REPO, facts=GIT_FACTS)
         preparation = pipeline_mod.prepare_run_stop_checks(
             REPO,
             "origin/main",
@@ -557,6 +579,52 @@ class TestPrepareRunStopChecks:
         assert "quality gates skipped" in captured.err, (
             f"expected the skip notice on stderr but got {captured.err!r}"
         )
+
+    def test_a_low_space_stop_records_its_fixed_reason(self, tmp_path: Path) -> None:
+        """The durable record names why the stop was allowed.
+
+        Without a reason, an allowed stop with every gate ``not_reached`` reads
+        exactly like a run outside a repository, so the operator cannot tell
+        why the quality gates never ran.
+        """
+        log = _make_log(_settings(tmp_path))
+        options = state_mod.StopCheckOptions(
+            always_fetch=False,
+            max_out=12000,
+            min_free_mb=100,
+            temp_dirs=(Path("/small/tmp"),),
+        )
+        with mock.patch.object(probe_mod.shutil, "disk_usage", return_value=_usage(0)):
+            rc = pipeline_mod.run_stop_checks(
+                REPO,
+                "origin/main",
+                options,
+                _unused_upstream_source,
+                branch_gate_ports_for=lambda _repo: gate_ports(),
+                preparation_for=preparation_factory(FakePreparation(root=REPO)),
+                repository_facts_source=UnusedRepositoryFacts(),
+                repository_operations_for=repository_factory(
+                    FakeRepositoryOperations(changed=())
+                ),
+                warn=no_warnings,
+                invocation=InvocationLog(recorder=log),
+            )
+        log.finish()
+
+        assert rc == 0
+        finish = finish_record(tmp_path / "state")
+        gates = typ.cast("list[dict[str, object]]", finish["gates"])
+        recorded = {
+            entry["gate"]: (entry["outcome"], entry.get("reason")) for entry in gates
+        }
+        # The quality gate is the one the low-space probe kept from running, so
+        # it carries the fixed reason. Without it, an allowed stop with every
+        # other gate ``not_reached`` reads like a run outside a repository.
+        assert recorded["quality_checks"] == (
+            "skip",
+            "free space below the configured floor",
+        ), f"the low-space stop must name its reason, got {recorded!r}"
+        assert recorded["uncommitted_changes"] == ("not_reached", None)
 
     def test_quiet_stop_writes_no_notice(
         self, capsys: pytest.CaptureFixture[str]

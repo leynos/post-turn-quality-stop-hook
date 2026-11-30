@@ -98,7 +98,7 @@ def test_a_reentrant_finish_during_the_commit_writes_one_terminal_record() -> No
 
     def reenter() -> None:
         """Finish from inside the append, as a dispatched handler would."""
-        assert log is not None
+        assert log is not None, "the log must exist before the handler runs"
         log.finish(decision="interrupted", exit_code=143, signal_name="SIGTERM")
 
     sink = _InterleavingSink(reenter)
@@ -142,30 +142,44 @@ def test_sigterm_from_a_worker_thread_during_commit_writes_one_terminal_record(
 
     A worker thread accepts the signal while the main thread is committing the
     terminal record. The mask is per thread, so it cannot stop that dispatch;
-    only claiming the run before the append keeps the record unique. The
-    previous SIGTERM disposition is restored in ``finally`` so the handler
-    cannot leak into a later test. The sink's append is what lets the worker
-    deliver, which makes the interleaving deterministic.
+    only claiming the run before the append keeps the record unique.
+
+    The interleaving is forced rather than hoped for. The sink blocks the main
+    thread inside the terminal append until the worker has raised its signal,
+    so the worker cannot send it before the claim, after the append, or after
+    ``finish`` returns: all three would leave the test passing without
+    exercising the regression.
+
+    Cleanup order matters as much as the interleaving. The worker is released
+    and joined before the handler is restored, so a worker that fails to send
+    its signal sends it while the test handler is still installed; restoring
+    first would let a late ``SIGTERM`` reach ``SIG_DFL`` and kill the runner.
+    The mask is restored to the state saved at the start rather than
+    unconditionally unblocked.
     """
     del tmp_path
     original = signal.getsignal(signal.SIGTERM)
+    blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     worker: threading.Thread | None = None
-    release = threading.Event()
     appended = threading.Event()
+    released = threading.Event()
     log: DecisionLog | None = None
 
     class _CoordinatingSink:
-        """Record writes and release the worker once the finish is appended."""
+        """Hold the terminal append until the worker's signal is delivered."""
 
         def __init__(self) -> None:
             """Start with no records."""
             self.records: list[dict[str, object]] = []
 
         def write(self, record: cabc.Mapping[str, object]) -> None:
-            """Append the record and let the worker deliver its signal."""
-            self.records.append(dict(record))
+            """Signal the worker, then wait inside the append for its signal."""
             if record["record_type"] == "finish":
                 appended.set()
+                assert released.wait(timeout=5), (
+                    "the worker never delivered its signal into the commit"
+                )
+            self.records.append(dict(record))
 
         def prune(self, today: object, retention_days: int) -> None:
             """Succeed without pruning."""
@@ -173,38 +187,39 @@ def test_sigterm_from_a_worker_thread_during_commit_writes_one_terminal_record(
 
     def on_signal(_signum: int, _frame: object) -> None:
         """Record the interruption the way the run's guard does."""
-        assert log is not None
+        assert log is not None, "the log must exist before the handler runs"
         log.record_signal(signal.SIGTERM)
 
     def accept_and_send() -> None:
-        """Accept the process-directed signal from a non-main thread."""
-        release.wait(timeout=5)
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
-        os.kill(os.getpid(), signal.SIGTERM)
+        """Accept the process-directed signal once the append is under way."""
+        try:
+            appended.wait(timeout=5)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+            os.kill(os.getpid(), signal.SIGTERM)
+        finally:
+            # Release the main thread on every path, so a failure here reports
+            # an assertion instead of hanging the test.
+            released.set()
 
     try:
         signal.signal(signal.SIGTERM, on_signal)
-        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
         sink = _CoordinatingSink()
         log = _log(sink)
         log.write_start()
         worker = threading.Thread(target=accept_and_send, daemon=True)
         worker.start()
-        release.set()
 
         log.finish(exit_code=0)
         assert appended.wait(timeout=5), "the finish record was never appended"
-        worker.join(timeout=5)
-
-        terminal = [
-            record for record in sink.records if record["record_type"] == "finish"
-        ]
-        assert len(terminal) == 1, (
-            f"one invocation must hold one terminal record, got {terminal!r}"
-        )
     finally:
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
-        signal.signal(signal.SIGTERM, original)
-        release.set()
+        # Release and join before restoring the handler; see the docstring.
+        released.set()
         if worker is not None:
             worker.join(timeout=5)
+        signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+        signal.signal(signal.SIGTERM, original)
+
+    terminal = [record for record in sink.records if record["record_type"] == "finish"]
+    assert len(terminal) == 1, (
+        f"one invocation must hold one terminal record, got {terminal!r}"
+    )

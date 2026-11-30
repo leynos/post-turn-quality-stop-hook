@@ -65,12 +65,14 @@ def command(  # ruff:ignore[too-many-arguments]  # each field a test may vary is
     *,
     launched: bool = True,
     disk_exhausted: bool = False,
+    targets: tuple[str, ...] = (),
 ) -> exec_mod.CommandResult:
     """Build a command result for a quality evaluation.
 
     ``launched`` distinguishes a command that returned its own status from one
     whose executable never started. ``disk_exhausted`` marks a failure the
-    adapter classified as disk exhaustion.
+    adapter classified as disk exhaustion. ``targets`` names what the one
+    invocation ran, which is what a record reports as run.
     """
     return exec_mod.CommandResult(
         kind=kind,
@@ -79,6 +81,7 @@ def command(  # ruff:ignore[too-many-arguments]  # each field a test may vary is
         stdout="" if exit_code == 0 else "boom",
         stderr="",
         launched=launched,
+        targets=targets,
         disk_exhausted=disk_exhausted,
     )
 

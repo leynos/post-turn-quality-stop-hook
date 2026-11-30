@@ -114,6 +114,7 @@ def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its li
             stdout="",
             stderr=f"{request.driver.executable} not found on PATH: {exc}",
             launched=False,
+            targets=tuple(request.targets),
         )
     exit_code = int(p.returncode)
     return CommandResult(
@@ -125,6 +126,9 @@ def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its li
         # The classification reads the untruncated streams, so the capture
         # limit cannot hide a disk-exhaustion report.
         disk_exhausted=exit_code != 0 and streams_report_exhaustion(p.stdout, p.stderr),
+        # The invocation names the targets it ran, so a record can report the
+        # ones that started instead of every target in the group.
+        targets=tuple(request.targets),
         # ``run`` answers a launch failure with a synthetic result as well, so
         # the flag is carried through rather than assumed. Anything that is not
         # one of those results started.

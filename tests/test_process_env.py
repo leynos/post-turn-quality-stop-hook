@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import typing as typ
 from pathlib import Path
 from unittest import mock
@@ -92,22 +93,53 @@ class TestIsExecutableAvailable:
     def test_an_environment_without_path_uses_the_standard_search_path(
         self,
     ) -> None:
-        """No PATH and no home must fall back to os.defpath, not raise."""
-        with (
-            mock.patch.object(
-                process_mod,
-                "_subprocess_env",
-                return_value={"NO_COLOR": "1"},
-            ),
-            mock.patch.object(
-                process_mod.shutil, "which", return_value="/usr/bin/git"
-            ) as which,
-        ):
-            assert process_mod.is_executable_available("git") is True
+        """No PATH and no home must fall back to os.defpath, not raise.
+
+        The real environment builder runs; only ``shutil.which`` is stubbed.
+        A stubbed builder returning ``{"NO_COLOR": "1"}`` would also pass if
+        the builder actually inserted ``PATH=""``, because the empty string
+        would never reach the fallback this test exists to guard.
+        """
+        with mock.patch.object(
+            process_mod.shutil, "which", return_value="/usr/bin/git"
+        ) as which:
+            assert process_mod.is_executable_available("git", environ={}) is True
 
         (
             which.assert_called_once_with("git", path=os.defpath),
             ("a missing PATH must fall back to the search path shutil.which uses"),
+        )
+
+    def test_a_direct_probe_searches_the_live_home(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A probe with no snapshot looks where a direct launch will look.
+
+        ``run`` keeps the live home for this caller, so the probe must too; a
+        probe that answered ``False`` would reject a driver that the launch
+        which follows it can start.
+        """
+        live_home = tmp_path / "live"
+        tool_dir = live_home / ".local" / "bin"
+        tool_dir.mkdir(parents=True)
+        monkeypatch.setattr(process_mod, "_live_home", lambda: live_home)
+        monkeypatch.setattr(process_mod.os, "environ", {"PATH": "/usr/bin"})
+
+        recorded: dict[str, str | None] = {}
+
+        def which(executable: str, *, path: str | None = None) -> str | None:
+            """Record the search path and claim the tool was found."""
+            recorded.update(executable=executable, path=path)
+            return "/found"
+
+        monkeypatch.setattr(process_mod.shutil, "which", which)
+
+        assert process_mod.is_executable_available("netsuke") is True
+
+        entries = (recorded["path"] or "").split(os.pathsep)
+        assert str(tool_dir) in entries, (
+            "a direct probe must search the live home's tool directory, got "
+            f"{entries!r}"
         )
 
     def test_a_resolved_path_decides_availability(self) -> None:
@@ -313,7 +345,9 @@ class TestSubprocessEnv:
         # ``HOME``, whose absence is what lets the live home answer.
         monkeypatch.setattr(process_mod.os, "environ", {"PATH": "/usr/bin"})
 
-        result = process_mod.run(["sh", "-c", 'printf "%s" "$PATH"'], tmp_path)
+        result = process_mod.run(
+            [sys.executable, "-c", "import os; print(os.environ['PATH'])"], tmp_path
+        )
 
         assert result.returncode == 0, result.stderr
         entries = result.stdout.split(os.pathsep)
@@ -336,7 +370,7 @@ class TestSubprocessEnv:
         monkeypatch.setattr(process_mod, "_live_home", lambda: live_home)
 
         result = process_mod.run(
-            ["sh", "-c", 'printf "%s" "$PATH"'],
+            [sys.executable, "-c", "import os; print(os.environ['PATH'])"],
             tmp_path,
             environ={"PATH": "/usr/bin"},
         )

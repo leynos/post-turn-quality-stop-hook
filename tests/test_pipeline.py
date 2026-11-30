@@ -207,6 +207,19 @@ class TestCompushCheckCompatibility:
             "The downstream compush_check compatibility helper must remain importable."
         )
 
+    def test_the_helper_is_exported_for_a_star_import(self) -> None:
+        """A star-import still receives the helper it received before the split."""
+        namespace: dict[str, object] = {}
+
+        exec(  # noqa: S102 - the import surface is the subject of the test
+            "from post_turn_quality_stop_hook.pipeline import *", namespace
+        )
+
+        assert "compush_check" in namespace, (
+            "listing the helper in __all__ keeps the historical star-import surface"
+        )
+        assert callable(namespace["compush_check"])
+
     def test_dirty_tree_emits_commit_and_push_block(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:

@@ -121,6 +121,39 @@ class TestQualityRecording:
             ("quality_checks", "pass", "quality checks passed", None)
         ]
 
+    def test_disk_exhaustion_is_recorded_as_a_skip(self) -> None:
+        """An indeterminate run is not a pass and not a block.
+
+        The stop is allowed because the agent cannot free space for itself, so
+        recording "quality checks passed" would claim a verdict the run never
+        reached, and recording a block would contradict the allowance.
+        """
+        observer = _RecordingObserver()
+        state = state_mod.HookState(changed_files=("src/app.py",))
+        options = state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
+        exhausted = _command(kind="code", exit_code=1, cmd="lint", disk_exhausted=True)
+        with (
+            mock.patch.object(
+                pipeline_mod, "select_build_driver", return_value=make_driver()
+            ),
+            mock.patch.object(
+                pipeline_mod, "get_build_targets", return_value=enumerated({"lint"})
+            ),
+            mock.patch.object(
+                pipeline_mod, "run_build_targets", return_value=exhausted
+            ),
+        ):
+            result = pipeline_mod.run_quality_checks_if_needed(
+                state, REPO, options, observer=observer
+            )
+
+        assert isinstance(result, state_mod.QualityStop), (
+            "disk exhaustion must allow the stop"
+        )
+        assert events_of(observer, "gate_decided") == [
+            ("quality_checks", "skip", "disk exhausted during the quality checks", None)
+        ]
+
     def test_quality_selection_facts_reach_the_observer(self) -> None:
         """The selection the stage made is published as bounded fields."""
         observer = _RecordingObserver()

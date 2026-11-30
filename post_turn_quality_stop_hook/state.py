@@ -256,11 +256,18 @@ class PreparationStop:
     notice
         Operator-facing explanation written to stderr, or ``None`` for a
         quiet exit.
+    reason
+        Fixed, output-free explanation recorded in the decision log, or
+        ``None`` when the stop has nothing to record. A quiet non-repository
+        exit records nothing; a free-space short-circuit records its own fixed
+        reason, so the durable record does not read as an unexplained
+        ``allow`` with every gate ``not_reached``.
 
     """
 
     state: HookState
     notice: str | None = None
+    reason: str | None = None
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -271,10 +278,13 @@ class QualityStop:
     ----------
     notice
         Operator-facing explanation written to stderr.
+    reason
+        Fixed, output-free explanation recorded in the decision log.
 
     """
 
     notice: str
+    reason: str = "disk exhausted during the quality checks"
 
 
 @dataclasses.dataclass(slots=True, frozen=True)

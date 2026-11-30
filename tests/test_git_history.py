@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
+import typing as typ
 from pathlib import Path
 from unittest import mock
 
@@ -269,3 +270,61 @@ class TestIsAncestor:
         assert ancestor is None
         assert err is not None, "another status must explain itself"
         assert "fatal: bad revision" in str(err)
+
+
+class TestEnsureRemoteBranchRef:
+    """Tests for ensure_remote_branch_ref().
+
+    The third result reports a fetch that completed, never one that was merely
+    requested. ``always_fetch`` asks for a fetch; a request that fails or
+    cannot start must not be reported as a refresh of the tracking ref.
+    """
+
+    def _with_refs(
+        self,
+        *,
+        present: list[bool],
+        fetch_ok: bool,
+    ) -> typ.Any:  # noqa: ANN401 - a patched context manager
+        """Patch the ref check and the fetch, returning the four answers."""
+        answers = iter(present)
+        return mock.patch.multiple(
+            git_mod,
+            ref_exists=mock.Mock(side_effect=lambda *_: (next(answers), None)),
+            fetch_remote_branch=mock.Mock(
+                return_value=(fetch_ok, None if fetch_ok else _error())
+            ),
+        )
+
+    def test_a_forced_fetch_that_succeeds_reports_true(self) -> None:
+        """A completed fetch sets the third value."""
+        with self._with_refs(present=[True], fetch_ok=True):
+            ok, err, fetched = git_mod.ensure_remote_branch_ref(
+                REPO, "origin", "main", always_fetch=True
+            )
+        assert (ok, err, fetched) == (True, None, True)
+
+    def test_a_forced_fetch_that_fails_reports_false(self) -> None:
+        """A requested fetch that failed is not reported as completed."""
+        with self._with_refs(present=[], fetch_ok=False):
+            ok, err, fetched = git_mod.ensure_remote_branch_ref(
+                REPO, "origin", "main", always_fetch=True
+            )
+        assert ok is False
+        assert err is not None
+        assert fetched is False, (
+            "the request was not a completed fetch, so it must not be reported"
+        )
+
+    def test_an_already_present_ref_without_a_fetch_reports_false(self) -> None:
+        """An on-demand check that finds the ref fetches nothing."""
+        with self._with_refs(present=[True], fetch_ok=True):
+            ok, _err, fetched = git_mod.ensure_remote_branch_ref(
+                REPO, "origin", "main", always_fetch=False
+            )
+        assert (ok, fetched) == (True, False)
+
+
+def _error() -> object:
+    """Return the failure a rejected fetch would report."""
+    return git_mod.hook_error("fetch_remote_branch", "the fetch failed")

@@ -693,8 +693,8 @@ protected_branches = ["main", "stable"]
 | `POST_TURN_BASE_REF`           | `origin/main` | Base ref used for merge-base and changed-file detection.   |
 | `POST_TURN_BUILD_DRIVER`       | `auto`        | Select `auto`, `netsuke`, or `make`.                       |
 | `POST_TURN_COMPUSH`            | ignored       | Legacy no-op; use configuration gate toggles.              |
-| `POST_TURN_LOG`                | `1`           | Enable or disable the decision log.                        |
-| `POST_TURN_LOG_RETENTION_DAYS` | `14`          | Days of daily decision-log files to keep.                  |
+| `POST_TURN_LOG`                | unset         | Override `log_enabled`; when unset, configuration decides. |
+| `POST_TURN_LOG_RETENTION_DAYS` | unset         | Override `log_retention_days`; when unset, configuration decides. |
 | `POST_TURN_MAKE_BIN`           | `make`        | Make executable name or path.                              |
 | `POST_TURN_MAX_OUTPUT_CHARS`   | `12000`       | Per-command output capture limit.                          |
 | `POST_TURN_MIN_FREE_MB`        | `100`         | Free-space floor in MiB; `0` disables the pre-check.       |

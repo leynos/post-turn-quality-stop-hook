@@ -490,8 +490,12 @@ class GitUpstreamHeadSource:
         """Read remote names once, reporting a failed read without failing."""
         names, err = remote_names(self.repo)
         if err is not None:
+            # Git's own diagnostic is not passed on. ``git remote`` can run a
+            # hook or read configuration whose output the warning channel must
+            # not carry, and a URL label is still produced, so the operator only
+            # needs to know the label is a fallback.
             self.on_warning(
-                f"unpushed gate could not read remote names; using a URL label: {err}"
+                "unpushed gate could not read remote names; using a URL label"
             )
             return None
         return tuple(names) if names is not None else None

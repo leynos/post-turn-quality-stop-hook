@@ -139,10 +139,22 @@ def is_executable_available(
     The environment builder adds no tool directories and returns no ``PATH``
     when the environment names no home; the standard search path is then used,
     as :func:`shutil.which` does by default, rather than the lookup failing
-    with a missing key.
+    with a missing key. A direct caller that supplies no environment keeps the
+    live home, exactly as :func:`run` does for the same caller, so a probe and
+    the launch it authorises search the same directories.
     """
     resolved = os.environ if environ is None else environ
-    path = _subprocess_env(environ=resolved, home=home).get("PATH", os.defpath)
+    available_home = home
+    is_direct_call = environ is None and not resolved.get("HOME")
+    if available_home is None and is_direct_call:
+        # Match what :func:`run` will do for the same caller. The probe must
+        # not reject an executable the launch that follows it can start, or a
+        # direct selection would skip the quality checks that command would
+        # have run.
+        available_home = _live_home()
+    path = _subprocess_env(environ=resolved, home=available_home).get(
+        "PATH", os.defpath
+    )
     return shutil.which(executable, path=path) is not None
 
 

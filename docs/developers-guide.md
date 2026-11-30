@@ -33,25 +33,27 @@ small pipeline:
 3. Read hook input and load the configuration, then apply the configured log
    opt-out or retention window and resolve the remaining environment values.
 4. Ask the preparation port to resolve the repository root from the hook
-   working directory, and to collect best-effort Git facts: the primary remote,
-   upstream ref, configured upstream remote and fully qualified merge ref, and
-   merge-conflict style.
+   working directory.
 5. Ask the same port to measure free space on the repository and temporary
    volumes, and allow the stop without blocking when either is below the
-   configured floor. The probe runs after root discovery because a relative
-   `TMPDIR` is anchored to the repository.
-6. Ask the same port to ensure the configured base ref is resolvable and to
+   configured floor. The probe runs immediately after root discovery because a
+   relative `TMPDIR` is anchored to the repository, and it runs before Git
+   facts are collected so a full disk costs one probe rather than a fetch.
+6. Ask the same port to collect best-effort Git facts: the primary remote,
+   upstream ref, configured upstream remote and fully qualified merge ref, and
+   merge-conflict style.
+7. Ask the same port to ensure the configured base ref is resolvable and to
    compute the merge base with `HEAD`. A fetch the port runs is reported to the
    run's observer by the adapter the entry point bound.
-7. Ask the repository-operations port which paths changed from that merge
+8. Ask the repository-operations port which paths changed from that merge
    base.
-8. Select a build driver.
-9. In automatic driver mode, skip repository quality targets when neither
-   `Netsukefile` nor `Makefile` exists.
-10. Map file categories to Make or Netsuke targets that are actually declared.
-11. Run available quality targets and emit a Claude Code blocking response on
+9. Select a build driver.
+10. In automatic driver mode, skip repository quality targets when neither
+    `Netsukefile` nor `Makefile` exists.
+11. Map file categories to Make or Netsuke targets that are actually declared.
+12. Run available quality targets and emit a Claude Code blocking response on
     failure, or allow the stop when every failure is disk exhaustion.
-12. Run branch-state gates for uncommitted changes, unpushed commits, protected
+13. Run branch-state gates for uncommitted changes, unpushed commits, protected
     branch commit and push avoidance, and PR rebase requirements.
 
 `pipeline.py` orchestrates these modules; none of them holds the decision log

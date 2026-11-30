@@ -124,6 +124,11 @@ logger = logging.getLogger(__name__)
 # The gate decisions a caller may import for their own reporting.
 __all__ = [
     "BranchStateGateDecision",
+    # A star-import received this helper before it moved to ``compush``, so it
+    # stays listed. ``__getattr__`` below resolves it lazily; listing it keeps
+    # the historical ``from post_turn_quality_stop_hook.pipeline import *``
+    # surface without an eager Git adapter import.
+    "compush_check",
     "pr_rebase_check",
     "prepare_run_stop_checks",
     "refresh_upstream_head",
@@ -377,7 +382,11 @@ def _free_space_stop(
         )
     if not space.low:
         return None
-    return PreparationStop(state=state, notice=low_space_notice(space.low))
+    return PreparationStop(
+        state=state,
+        notice=low_space_notice(space.low),
+        reason="free space below the configured floor",
+    )
 
 
 def pr_rebase_check(  # ruff:ignore[too-many-arguments]  # state, options, observer and gate ports are distinct inputs.
@@ -619,7 +628,21 @@ def _record_quality_outcome(
     targets, no command ran, so the gate is recorded as a skip stating that.
     The fixed "quality checks passed" text would otherwise claim checks that
     never executed. Blocking decisions and output are unaffected.
+
+    An indeterminate evaluation is recorded as a skip before anything else:
+    disk exhaustion is not a verdict on the change, so neither a ``block`` nor
+    a ``pass`` would describe what happened. The stop is allowed with a
+    notice, and the record must say why rather than claim a gate that never
+    reached a verdict.
     """
+    if evaluation.indeterminate:
+        observation.record_quality_decision(
+            observer,
+            "quality_checks",
+            "skip",
+            "disk exhausted during the quality checks",
+        )
+        return
     if evaluation.error is not None:
         observation.record_quality_decision(
             observer,
@@ -725,12 +748,29 @@ def run_branch_state_gates(  # ruff:ignore[too-many-arguments]  # repo, state, o
         return pr_rebase_check(repo, state, options, observer=observer, ports=ports)
 
 
-def _allow_stop(notice: str | None) -> int:
-    """Write a non-blocking stop notice, when present, and allow the stop.
+def _allow_stop(
+    observer: PipelineObserver, notice: str | None, reason: str | None
+) -> int:
+    """Record the stop's reason, write its notice, and allow the stop.
 
     Standard output stays reserved for the blocking JSON contract, so notices
-    go to standard error. A ``None`` notice keeps a quiet stop quiet.
+    go to standard error. A ``None`` notice keeps a quiet stop quiet. The
+    reason is what the durable record keeps: an allowed stop with every gate
+    ``not_reached`` would otherwise be indistinguishable from a run that
+    reached no gate because a directory was not a repository.
     """
+    if reason is not None:
+        # A stop that names a reason is always the quality gate not running, so
+        # the reason belongs on ``quality_checks``: that gate is in the record's
+        # fixed order, and a gate outside it would be dropped from the finish
+        # record. The disk-exhaustion stop records the same fixed reason on the
+        # same gate before returning, so this is a no-op change for that path.
+        observation.record_gate_decision(
+            observer,
+            BranchStateGateDecision(
+                gate="quality_checks", outcome="skip", reason=reason
+            ),
+        )
     if notice is not None:
         print(notice, file=sys.stderr)
     return 0
@@ -817,8 +857,8 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
                 options.min_free_mb, options.temp_dirs, options.build_temp_dir
             ),
         ):
-            case PreparationStop(notice=notice):
-                return _allow_stop(notice)
+            case PreparationStop(notice=notice, reason=reason):
+                return _allow_stop(observer, notice, reason)
             case PreparationBlock() as blocked:
                 observation.mark_blocked(
                     observer, blocked.reason or "preparation failed"
@@ -839,8 +879,8 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
             state, repo, options, observer=observer
         )
     match quality_report:
-        case QualityStop(notice=notice):
-            return _allow_stop(notice)
+        case QualityStop(notice=notice, reason=reason):
+            return _allow_stop(observer, notice, reason)
         case HookState():
             return block_and_print(quality_report)
         case None:

@@ -154,20 +154,20 @@ def quality_targets_run(
 ) -> list[str]:
     """Return the present targets whose group actually started its executable.
 
-    A group that never started contributes no command, so its targets are not
-    reported as run. ``kind`` names the group, which is how a result is mapped
-    back to the targets it executed. A result whose executable did not launch
-    is excluded as well: ``run_build_targets`` reports one with exit code 127
-    when the executable is missing, which would otherwise record targets that
-    never ran. A child that started and returned 127 itself stays included,
-    because its ``launched`` flag is true.
+    Each command runs one target, so attribution is per command rather than
+    per group. A child that started and returned 127 itself stays included,
+    because its ``launched`` flag is true, while ``run_build_targets`` reports a
+    missing executable as not launched. Attributing by group instead would mark
+    every target in a group as run as soon as any one of them started, which is
+    what a record must not claim.
+
+    A synthetic result names no targets, so it contributes nothing even if a
+    caller supplied one with ``launched`` set.
     """
-    ran = {command.kind for command in commands if command.launched}
     executed: list[str] = []
-    if "code" in ran:
-        executed.extend(targets.code_targets)
-    if "markdown" in ran:
-        executed.extend(targets.markdown_targets)
+    for command in commands:
+        if command.launched:
+            executed.extend(command.targets)
     return executed
 
 

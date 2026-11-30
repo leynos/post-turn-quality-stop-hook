@@ -175,6 +175,10 @@ class TestGitUpstreamHeadSource:
         assert any("could not read remote names" in warning for warning in warnings), (
             f"a failed remote-name read must be reported, got {warnings!r}"
         )
+        assert not any("offline" in warning for warning in warnings), (
+            "Git's own diagnostic must stay out of the operator warning, got "
+            f"{warnings!r}"
+        )
 
     def test_refuses_to_compare_after_the_checkout_moves(self) -> None:
         """A branch change after fact collection must not count as unpushed."""
