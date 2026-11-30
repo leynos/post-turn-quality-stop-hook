@@ -7,9 +7,12 @@ module is the adapter that turns subprocess results into those types.
 
 from __future__ import annotations
 
-import re
 import typing as typ
 
+from post_turn_quality_stop_hook.exhaustion import (
+    streams_report_exhaustion,
+    strip_ansi,
+)
 from post_turn_quality_stop_hook.process import run
 from post_turn_quality_stop_hook.quality_policy import (
     BuildTargetRequest,
@@ -20,20 +23,6 @@ if typ.TYPE_CHECKING:
     from pathlib import Path
 
     from post_turn_quality_stop_hook.driver import BuildDriver
-
-# Matches ANSI CSI sequences, OSC strings (BEL or ST terminated), DCS/SOS/PM/
-# APC strings (ST terminated), and other short ESC sequences such as charset
-# designations. Bodies exclude ESC so a match stops at its first terminator
-# rather than swallowing visible text up to a later one; BEL terminates only
-# OSC, so it may appear inside other control strings.
-ANSI_ESCAPE = re.compile(
-    r"\x1B(?:"
-    r"\[[0-?]*[ -/]*(?:[@-~]|\Z)"  # CSI: colour, cursor, erase
-    r"|\][^\x07\x1B]*(?:\x07|\x1B\\|\Z)"  # OSC: title, hyperlink
-    r"|[PX^_][^\x1B]*(?:\x1B\\|\Z)"  # DCS, SOS, PM, APC
-    r"|[ -/]*[0-~]"  # other ESC sequences, e.g. ESC ( B
-    r")"
-)
 
 
 def truncate(text: str, max_chars: int) -> str:
@@ -63,27 +52,6 @@ def truncate(text: str, max_chars: int) -> str:
     head = remaining // 2
     tail = remaining - head
     return text[:head] + marker + text[-tail:]
-
-
-def strip_ansi(text: str) -> str:
-    """Remove ANSI escape sequences from captured command output.
-
-    ``NO_COLOR`` only asks a tool to avoid colour; a recipe can still emit
-    escapes. Stripping at capture keeps the blocking reason readable and stops
-    escape bytes from consuming the output budget.
-
-    Parameters
-    ----------
-    text
-        Captured standard output or standard error.
-
-    Returns
-    -------
-    str
-        Text with CSI, OSC, DCS/SOS/PM/APC, and short ESC sequences removed.
-
-    """
-    return ANSI_ESCAPE.sub("", text)
 
 
 def run_build_targets(
@@ -128,12 +96,14 @@ def run_build_targets(
             stdout="",
             stderr=f"{request.driver.executable} not found on PATH: {exc}",
         )
+    exit_code = int(p.returncode)
     return CommandResult(
         kind=request.kind,
         cmd=" ".join(cmd),
-        exit_code=int(p.returncode),
+        exit_code=exit_code,
         stdout=truncate(strip_ansi(p.stdout), max_out),
         stderr=truncate(strip_ansi(p.stderr), max_out),
+        disk_exhausted=exit_code != 0 and streams_report_exhaustion(p.stdout, p.stderr),
     )
 
 

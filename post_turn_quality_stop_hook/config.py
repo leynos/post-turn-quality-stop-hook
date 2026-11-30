@@ -12,6 +12,10 @@ from pathlib import Path
 CONFIG_FILENAME = ".post-turn-quality.toml"
 XDG_CONFIG_SUBPATH = Path("post-turn-quality-stop-hook") / "config.toml"
 DEFAULT_PROTECTED_BRANCHES = ("trunk", "main", "release", "master")
+#: Conservative default free-space floor, in mebibytes. Quality gates that
+#: write caches and build output fail well below this, and the value is small
+#: enough that a healthy machine never trips it.
+DEFAULT_MIN_FREE_MB = 100
 #: Longest accepted fetch timeout in seconds. ``subprocess`` waits with
 #: ``select.poll`` on POSIX, whose timeout is an integer number of
 #: milliseconds, so very large values overflow. One day is far beyond any

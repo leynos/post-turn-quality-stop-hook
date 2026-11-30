@@ -19,18 +19,20 @@ small pipeline:
 1. Parse CLI arguments, hook input, environment values, and configuration
    files.
 2. Resolve the repository root from the hook working directory.
-3. Collect best-effort Git facts, including primary remote, upstream ref,
+3. Measure free space on the repository and temporary volumes, and allow the
+   stop without blocking when either is below the configured floor.
+4. Collect best-effort Git facts, including primary remote, upstream ref,
    configured upstream remote and fully qualified merge ref, and merge-conflict
    style.
-4. Ensure the configured base ref is resolvable.
-5. Compute changed files from the merge-base with `HEAD`.
-6. Select a build driver.
-7. In automatic driver mode, skip repository quality targets when neither
+5. Ensure the configured base ref is resolvable.
+6. Compute changed files from the merge-base with `HEAD`.
+7. Select a build driver.
+8. In automatic driver mode, skip repository quality targets when neither
    `Netsukefile` nor `Makefile` exists.
-8. Map file categories to Make or Netsuke targets that are actually declared.
-9. Run available quality targets and emit a Claude Code blocking response on
-   failure.
-10. Run branch-state gates for uncommitted changes, unpushed commits, protected
+9. Map file categories to Make or Netsuke targets that are actually declared.
+10. Run available quality targets and emit a Claude Code blocking response on
+    failure, or allow the stop when every failure is disk exhaustion.
+11. Run branch-state gates for uncommitted changes, unpushed commits, protected
     branch commit and push avoidance, and PR rebase requirements.
 
 ### Unpushed-upstream verification
@@ -120,6 +122,154 @@ The two upstream kinds then behave differently:
   `branch.<name>.remote` is a URL that was never fetched, the gate passes with
   a warning rather than guessing a comparison.
 
+### Disk-space guard
+
+A full disk makes every gate fail identically, and no agent action can free
+space, so the hook must allow the stop rather than re-prompt the agent. The
+work splits across `disk_space.py`, `disk_probe.py`, `exhaustion.py`,
+`execution.py`, `failure_policy.py`, and `pipeline.py`.
+
+`disk_space.py` is pure policy: `LowSpace`, `FreeSpacePolicy`, and
+mebibyte-to-byte conversion. It performs no filesystem access, environment
+reads, or output parsing. Byte rendering lives in `formatting.py`, and the
+output classifier lives in `exhaustion.py`.
+
+`disk_probe.py` is the adapter side. `resolve_temp_dirs` is a pure environment
+query: it returns the directories named by `CLAUDE_CODE_TMPDIR` and `TMPDIR`,
+deduplicated and kept byte for byte, and touches no filesystem. The write probe
+is a separate, explicitly fallible function: `probe_temp_dir` creates and
+writes a one-byte file and returns a `TempDirProbe` whose outcome is `usable`,
+`full` (`ENOSPC`), or `unusable` with the error. `probe_conventional_temp_dirs`
+uses that probe to choose the fallback a build would select, in `TEMP`, `TMP`,
+then platform order, anchoring relative values to the build working directory.
+It returns a `TempDirSelection` with both the volumes to measure and every
+probe error, rather than logging them internally. It skips an inaccessible
+candidate, returns every full candidate it meets together with the first
+selectable one (the build's effective fallback), and returns the full and
+cleanup-rejected candidates alone when none is selectable. A candidate whose
+write succeeded but whose probe file could not be cleaned up is rejected by
+`tempfile`, so it does not end the search; its volume is still returned for
+measurement, its outcome stays `unusable`, and its cleanup error is reported. A
+probe file another cleaner already removed is also a cleanup rejection, because
+`tempfile` rejects any unlink failure. Probe outcomes carry the write error and
+`cleanup_error`; the pipeline logs them for the build's temporary directory and
+for every candidate the selector probes. The measurements and write probes are
+reached through a narrow `TempFilesystem` port; `SystemTempFilesystem` is the
+real implementation, and the pipeline accepts an injected port so tests can
+supply a double instead of patching module attributes. The default threshold
+lives in `config.py` as `DEFAULT_MIN_FREE_MB`, so `state.py` does not import
+disk policy.
+
+`FreeSpacePolicy` groups the floor with the directories and the build's
+`TMPDIR` value, so "no probe" is a missing policy rather than a sentinel
+threshold. The pipeline anchors relative values to the repository, probes the
+build directory, and adds the conventional fallback only when that directory is
+unset or unusable; a missing Claude Code scratch directory alone never requests
+a fallback. `check_free_space` measures each distinct path through
+`shutil.disk_usage`, called through the module attribute so a test can replace
+it, and returns low volumes and probe failures separately. A probe failure is a
+value rather than an exception: the caller logs it and treats the volume as
+unknown, never as low. The exhaustion pattern matches
+`No space left on device`, word-bounded `ENOSPC`, and `os error 28`,
+case-insensitively.
+
+`pipeline.prepare_run_stop_checks` runs the probe immediately after resolving
+the repository root and before collecting Git facts, so a full disk costs one
+probe rather than a fetch and a failed build. Relative temporary paths are
+anchored to the repository root, which is the working directory of the build
+commands, rather than to the launcher's directory. A low volume returns
+`PreparationStop` carrying a notice; `run_stop_checks` writes the notice to
+standard error and returns `0`. The `free_space` parameter defaults to `None`,
+which skips the probe, so direct callers are unchanged; the production path
+always passes a `FreeSpacePolicy` built from the options. A zero threshold
+disables the probe. `StopCheckOptions.temp_dirs` carries the directories
+`parse_env` resolved from the injected environment mapping.
+
+`execution.run_build_targets` classifies a non-zero exit whose stdout or stderr
+matches the exhaustion pattern. It matches both the raw and ANSI-stripped text,
+and only afterwards truncates for capture, so neither stripping nor truncation
+can hide the evidence. The result is recorded in
+`CommandResult.disk_exhausted`. A zero exit, the empty-target sentinel, and a
+missing executable are never marked. The pattern is applied to the untruncated
+raw and stripped streams, line by line. `No space left on device` and
+`os error 28` match on any line. `ENOSPC` must be the reported error value — a
+whole line, after a colon, equals sign, `errno`, or opening bracket, wrapped or
+followed by a colon, after a write/failure verb, after `error`/`errno`, or in
+the npm form `npm ERR! code ENOSPC` — with an error, write, or disk word on the
+same line, and without an identifier-mention phrase. A bare `code ENOSPC` is
+not enough. Expectation lines (`assert`, `assertion failed`, `Expected:`,
+spaced comparisons) are rejected first. Watch-limit evidence is gathered across
+both command streams and both the raw and ANSI-stripped forms before
+classification, so an errno-only line is attributed to a watch limit split
+across streams or coloured inside its reason. A phrase clause naming a write or
+create operation still counts, as does an explicit `ENOSPC` write report
+outside the watch clause when its own or immediately preceding clause reports
+the write, so a recovered watch warning does not hide a genuine write failure;
+a write verb in an unrelated clause or in the watch clause itself does not
+count, and a bare `OSError: [Errno 28] ...` line does not. `max_user_watches`
+counts only with `reached`/`exceeded` context. Watch-limit evidence is
+collected from lines that survive the source and expectation exclusions, so a
+quoted phrase cannot suppress a disk report on another stream. Each clause of a
+recovery line is scanned with the recovered condition itself excluded, so a
+watch failure before or after that condition is still seen. A clause stating
+that the process recovered from or after the phrase is handled evidence for
+that condition only; the rest of the line is still judged. A write failure
+before or after the recovery counts, and a phrase inside the recovered
+condition does not. The remaining clauses are joined before judging, so a write
+error and its reported code stay connected across a clause break; identifier
+mentions remain excluded. Source excerpts are skipped: indented lines inside a
+Python traceback and pytest's source context, including the unmarked lines
+before a `>` marker; the unindented exception line is still judged. These rules
+keep a quoted phrase, a lint message naming the identifier, a source excerpt,
+and a watch limit from suppressing a real failure.
+
+One case is an acknowledged exception to the no-masking rule: a single target
+invocation includes its prerequisites' output, and text cannot prove which line
+caused the non-zero exit. Such an invocation is treated as exhausted, with a
+notice. A later turn may re-run it, but that is not guaranteed, so the masked
+failure may go unreported. Attributing within an invocation would require
+driver-specific prerequisite tracing, which is out of scope. The alternative,
+refusing textual evidence, reintroduces the full-disk loop.
+
+`quality.execute_quality_targets` runs each selected target as its own
+invocation. A grouped invocation reports one exit status, so a marker printed
+by one target could be attributed to another target's genuine failure; one
+invocation per target confines each result's evidence to its own invocation. A
+prerequisite's output is still mixed into that invocation, so a marker within
+one invocation remains the documented exception. The extra driver startup and
+repeated prerequisites are accepted for the cross-target attribution guarantee.
+
+The blocking decision lives in `failure_policy.py`, a pure domain module:
+`failures`, `reports_disk_exhaustion`, `is_indeterminate`, and `is_blocked`.
+`reports_disk_exhaustion` reads `HookError.disk_exhausted` and
+`CommandResult.disk_exhausted`; adapters set both flags with the classifier in
+`exhaustion.py`, so the domain module imports no text classifier.
+`QualityEvaluation` delegates its `indeterminate` and `blocked` properties to
+it, so `state.py` holds data and imports no disk policy or text classifier.
+`is_indeterminate` is true only when failures exist and all of them report
+exhaustion. `blocked` is then false, so `run_quality_checks_if_needed` returns
+`QualityStop`. `run_stop_checks` writes its notice, returns `0`, and skips the
+branch gates, which could otherwise block on the same full disk. A mixed
+failure — one target exhausted and another failing for a real reason — keeps
+blocking, because a real failure must not be masked.
+
+The stdout contract is unchanged: blocking JSON is the only stdout output.
+Notices use standard error so a runner that logs that stream cannot mistake a
+notice for a decision.
+
+Tests stub `disk_probe.shutil.disk_usage` through the module attribute. The
+autouse fixture in `tests/conftest.py` reports an ample volume so no test
+depends on the host's free space, and low-space tests override it. The tests
+are split by responsibility: `tests/test_disk_space.py` covers the space check,
+probe, selection and formatting; `tests/test_disk_exhaustion_matcher.py` the
+textual matcher; `tests/test_execution.py` the classification boundaries;
+`tests/test_disk_space_pipeline.py` and `tests/test_free_space_probe.py` the
+preparation boundary; `tests/test_disk_exhaustion_pipeline.py` and
+`tests/test_classifier_pipeline.py` the terminal allow and the classifier
+integration; `tests/test_failure_policy.py` the blocking decision; and
+`tests/test_hook_cli_integration.py` the notice and unchanged block payload end
+to end in child processes.
+
 ### Subprocess timeouts
 
 `run` in `process.py` accepts a `timeout` keyword. A timed-out command is
@@ -140,8 +290,10 @@ leaving the command running: the direct child is always signalled, and the
 group is signalled wherever the platform supports it.
 
 `process.py` also owns the enriched subprocess `PATH`; `redaction.py` owns URL
-credential removal; `git.py` keeps the Git queries and configuration reads.
-Keep transport work out of gate decision functions.
+credential removal; `git.py` keeps the Git queries and configuration reads;
+`disk_space.py` owns the pure free-space floor; `disk_probe.py` owns the
+temporary-directory probe and volume measurement; `exhaustion.py` owns the
+disk-exhaustion classifier. Keep transport work out of gate decision functions.
 
 The main state carrier is `HookState`, a frozen reporting snapshot that keeps
 user-facing failure output consistent by collecting the diff base, changed
@@ -154,8 +306,9 @@ Immutability is deep, not just frozen attributes. `HookState` stores changed
 files, targets, and commands as tuples and categories as a `frozenset`, and
 `CommandResult` is a frozen dataclass, so neither a snapshot nor a recorded
 command can change after assembly. `QualityEvaluation.blocked` is derived from
-those recorded exit codes; a test that mutates a command's `exit_code` fails
-rather than silently changing the result.
+those recorded exit codes and the adapter's disk-exhaustion classifications; a
+test that mutates a command's `exit_code` fails rather than silently changing
+the result.
 
 Each pipeline stage returns an immutable result rather than mutating shared
 state:
@@ -182,8 +335,8 @@ to the decision that reports it.
 
 Quality evaluation is split into focused units: `select_categories` detects
 categories and requested targets, `enumerate_quality_targets` resolves targets
-against the selected driver, `execute_quality_targets` runs the grouped
-targets, and `evaluate_changes` composes enumeration and execution from a
+against the selected driver, `execute_quality_targets` runs each target
+separately, and `evaluate_changes` composes enumeration and execution from a
 caller-supplied `CategorySelection`. The units live in
 `post_turn_quality_stop_hook/quality.py`; the pipeline imports
 `select_categories`, `evaluate_changes`, and `evaluation_report` for
@@ -270,8 +423,11 @@ both success and intentional block responses.
 
 Preserve these rules:
 
-- print nothing on success,
-- print only the blocking JSON payload on quality failure,
+- print nothing on standard output on success,
+- print only the blocking JSON payload on standard output for a quality
+  failure,
+- write non-blocking notices, such as a disk-space short-circuit, to standard
+  error,
 - avoid raising uncaught filesystem or Git exceptions from normal hook paths,
 - keep non-repository invocations quiet.
 

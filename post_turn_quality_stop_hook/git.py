@@ -8,9 +8,15 @@ no supervision or signalling logic.
 
 from __future__ import annotations
 
+import typing as typ
 from pathlib import Path
 
-from post_turn_quality_stop_hook.errors import HookError
+if typ.TYPE_CHECKING:
+    from post_turn_quality_stop_hook.errors import HookError
+
+from post_turn_quality_stop_hook.exhaustion import (
+    classified_error as hook_error,
+)
 from post_turn_quality_stop_hook.process import run
 
 
@@ -30,13 +36,13 @@ def repo_root(start_cwd: Path) -> tuple[Path | None, HookError | None]:
     """
     p = run(["git", "rev-parse", "--show-toplevel"], start_cwd)
     if p.returncode != 0:
-        return None, HookError(
+        return None, hook_error(
             "repo_root",
             p.stderr.strip() or p.stdout.strip() or "not a git repository",
         )
     root = p.stdout.strip()
     if not root:
-        return None, HookError(
+        return None, hook_error(
             "repo_root", "git rev-parse --show-toplevel returned empty output"
         )
     return Path(root), None
@@ -61,7 +67,7 @@ def remote_names(repo: Path) -> tuple[list[str] | None, HookError | None]:
     if remotes.returncode != 0:
         return (
             None,
-            HookError(
+            hook_error(
                 "remote_names",
                 f"git remote failed: "
                 f"{remotes.stderr.strip() or remotes.stdout.strip()}",
@@ -124,7 +130,7 @@ def fetch_remote_branch(
     fetch = run(["git", "fetch", "--quiet", remote, branch], repo)
     if fetch.returncode != 0:
         error_output = fetch.stderr.strip() or fetch.stdout.strip()
-        return False, HookError(
+        return False, hook_error(
             "fetch_remote_branch",
             f"git fetch {remote} {branch} failed: {error_output}",
         )
@@ -154,7 +160,7 @@ def ref_exists(repo: Path, ref: str) -> tuple[bool, HookError | None]:
         return False, None
     return (
         False,
-        HookError(
+        hook_error(
             "ref_exists",
             verify.stderr.strip() or verify.stdout.strip() or "git show-ref failed",
         ),
@@ -179,7 +185,7 @@ def verify_ref(repo: Path, ref: str) -> tuple[bool, HookError | None]:
     """
     rp = run(["git", "rev-parse", "--verify", "--quiet", ref], repo)
     if rp.returncode != 0:
-        return False, HookError("verify_ref", f"Cannot resolve {ref}")
+        return False, hook_error("verify_ref", f"Cannot resolve {ref}")
     return True, None
 
 
@@ -230,7 +236,7 @@ def ensure_remote_branch_ref(
     if not exists:
         return (
             False,
-            HookError(
+            hook_error(
                 "ensure_remote_branch_ref",
                 f"{remote}/{branch} still missing after fetch",
             ),
@@ -283,7 +289,7 @@ def ensure_base_ref(
         return (
             False,
             err
-            or HookError("ensure_base_ref", f"Cannot resolve base ref '{base_ref}'"),
+            or hook_error("ensure_base_ref", f"Cannot resolve base ref '{base_ref}'"),
             False,
         )
     return True, None, False
@@ -310,14 +316,14 @@ def merge_base(repo: Path, base_ref: str) -> tuple[str | None, HookError | None]
         error_output = p.stderr.strip() or p.stdout.strip()
         return (
             None,
-            HookError(
+            hook_error(
                 "merge_base",
                 f"git merge-base {base_ref} HEAD failed: {error_output}",
             ),
         )
     base = p.stdout.strip()
     if not base:
-        return None, HookError("merge_base", "git merge-base returned empty output")
+        return None, hook_error("merge_base", "git merge-base returned empty output")
     return base, None
 
 
@@ -338,7 +344,7 @@ def current_branch(repo: Path) -> tuple[str | None, HookError | None]:
     p = run(["git", "branch", "--show-current"], repo)
     if p.returncode != 0:
         error_output = p.stderr.strip() or p.stdout.strip()
-        return None, HookError(
+        return None, hook_error(
             "current_branch", f"git branch --show-current failed: {error_output}"
         )
     branch = p.stdout.strip()
@@ -367,12 +373,12 @@ def remote_url(repo: Path, remote: str) -> tuple[str | None, HookError | None]:
     p = run(["git", "remote", "get-url", remote], repo)
     if p.returncode != 0:
         error_output = p.stderr.strip() or p.stdout.strip()
-        return None, HookError(
+        return None, hook_error(
             "remote_url", f"git remote get-url {remote} failed: {error_output}"
         )
     url = p.stdout.strip()
     if not url:
-        return None, HookError(
+        return None, hook_error(
             "remote_url", f"git remote get-url {remote} returned empty output"
         )
     return url, None
@@ -405,7 +411,7 @@ def is_ancestor(
     if p.returncode == 1:
         return False, None
     error_output = p.stderr.strip() or p.stdout.strip()
-    return None, HookError(
+    return None, hook_error(
         "is_ancestor", f"git merge-base --is-ancestor failed: {error_output}"
     )
 
@@ -447,7 +453,7 @@ def changed_files(
         if p.returncode != 0:
             return (
                 None,
-                HookError(
+                hook_error(
                     "changed_files",
                     f"{' '.join(args)} failed: {p.stderr.strip() or p.stdout.strip()}",
                 ),
@@ -460,7 +466,7 @@ def changed_files(
     # Untracked (but not ignored)
     u = run(["git", "ls-files", "--others", "--exclude-standard"], repo)
     if u.returncode != 0:
-        return None, HookError(
+        return None, hook_error(
             "changed_files",
             f"git ls-files failed: {u.stderr.strip() or u.stdout.strip()}",
         )
@@ -496,7 +502,7 @@ def has_uncommitted_changes(repo: Path) -> tuple[bool | None, HookError | None]:
         if p.returncode != 0:
             return (
                 None,
-                HookError(
+                hook_error(
                     "has_uncommitted_changes",
                     f"{' '.join(args)} failed: {p.stderr.strip() or p.stdout.strip()}",
                 ),
@@ -504,7 +510,7 @@ def has_uncommitted_changes(repo: Path) -> tuple[bool | None, HookError | None]:
 
     u = run(["git", "ls-files", "--others", "--exclude-standard"], repo)
     if u.returncode != 0:
-        return None, HookError(
+        return None, hook_error(
             "has_uncommitted_changes",
             f"git ls-files failed: {u.stderr.strip() or u.stdout.strip()}",
         )
@@ -530,13 +536,13 @@ def get_upstream_ref(repo: Path) -> tuple[str | None, HookError | None]:
     """
     p = run(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], repo)
     if p.returncode != 0:
-        return None, HookError(
+        return None, hook_error(
             "get_upstream_ref",
             p.stderr.strip() or p.stdout.strip() or "no upstream configured",
         )
     ref = p.stdout.strip()
     if not ref:
-        return None, HookError(
+        return None, hook_error(
             "get_upstream_ref", "git rev-parse returned empty upstream"
         )
     return ref, None
@@ -565,7 +571,7 @@ def git_config_get(repo: Path, key: str) -> tuple[str | None, HookError | None]:
     if p.returncode != 0:
         return (
             None,
-            HookError(
+            hook_error(
                 "git_config_get",
                 p.stderr.strip()
                 or p.stdout.strip()
@@ -603,7 +609,7 @@ def git_config_get_first(repo: Path, key: str) -> tuple[str | None, HookError | 
     if p.returncode != 0:
         return (
             None,
-            HookError(
+            hook_error(
                 "git_config_get_first",
                 p.stderr.strip()
                 or p.stdout.strip()
@@ -684,7 +690,7 @@ def has_unpushed_commits(
     """
     p = run(["git", "rev-list", "--count", f"{upstream}..HEAD"], repo)
     if p.returncode != 0:
-        return None, HookError(
+        return None, hook_error(
             "has_unpushed_commits",
             f"git rev-list --count {upstream}..HEAD failed: "
             f"{p.stderr.strip() or p.stdout.strip()}",
@@ -692,14 +698,14 @@ def has_unpushed_commits(
 
     ahead = p.stdout.strip()
     if not ahead:
-        return None, HookError(
+        return None, hook_error(
             "has_unpushed_commits", "git rev-list --count returned empty output"
         )
 
     try:
         return int(ahead) > 0, None
     except ValueError:
-        return None, HookError(
+        return None, hook_error(
             "has_unpushed_commits",
             f"git rev-list --count returned non-integer output: {ahead}",
         )

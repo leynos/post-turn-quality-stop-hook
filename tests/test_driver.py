@@ -223,6 +223,39 @@ class TestGetNetsukeTargets:
         )
         mock_run.assert_called_once_with(["netsuke", "generate"], REPO)
 
+    def test_a_coloured_watch_limit_is_not_disk_exhaustion(self) -> None:
+        """An escape inside the watch phrase does not hide the watch limit."""
+        with mock.patch.object(driver_mod, "run") as mock_run:
+            mock_run.return_value = _completed(
+                1,
+                stderr=(
+                    "Error: ENOSPC: System limit for number of file "
+                    "\x1b[31mwatchers\x1b[0m reached"
+                ),
+            )
+            targets = driver_mod.get_netsuke_targets(REPO)
+        assert isinstance(targets, HookError), (
+            f"expected an enumeration error but got {targets!r}"
+        )
+        assert targets.disk_exhausted is False, (
+            f"expected the watch limit not to classify but got {targets!r}"
+        )
+
+    def test_a_coloured_disk_phrase_is_disk_exhaustion(self) -> None:
+        """An escape inside the disk phrase is stripped before matching."""
+        with mock.patch.object(driver_mod, "run") as mock_run:
+            mock_run.return_value = _completed(
+                1,
+                stderr=("write failed: No space left on \x1b[31mdevice\x1b[0m"),
+            )
+            targets = driver_mod.get_netsuke_targets(REPO)
+        assert isinstance(targets, HookError), (
+            f"expected an enumeration error but got {targets!r}"
+        )
+        assert targets.disk_exhausted is True, (
+            f"expected the disk phrase to classify but got {targets!r}"
+        )
+
     def test_returns_error_when_executable_missing(self) -> None:
         """FileNotFoundError -> error message, no targets."""
         with mock.patch.object(
@@ -534,11 +567,14 @@ class TestNetsukeTargets:
             f"expected the code targets to be selected but got "
             f"{evaluation.targets_present!r}"
         )
-        mock_run_targets.assert_called_once_with(
-            REPO,
-            exec_mod.BuildTargetRequest(driver, "code", ["check-fmt", "lint"]),
-            12000,
-        )
+        assert mock_run_targets.call_args_list == [
+            mock.call(
+                REPO, exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"]), 12000
+            ),
+            mock.call(
+                REPO, exec_mod.BuildTargetRequest(driver, "code", ["lint"]), 12000
+            ),
+        ], f"expected one invocation per target but got {mock_run_targets.mock_calls!r}"
 
     def test_python_changes_run_netsuke_typecheck(self) -> None:
         """Check Python changes run the code targets, including typecheck."""
@@ -571,13 +607,19 @@ class TestNetsukeTargets:
             f"expected typecheck to be selected for Python changes but got "
             f"{evaluation.targets_present!r}"
         )
-        mock_run_targets.assert_called_once_with(
-            REPO,
-            exec_mod.BuildTargetRequest(
-                driver, "code", ["check-fmt", "lint", "typecheck"]
+        assert mock_run_targets.call_args_list == [
+            mock.call(
+                REPO, exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"]), 12000
             ),
-            12000,
-        )
+            mock.call(
+                REPO, exec_mod.BuildTargetRequest(driver, "code", ["lint"]), 12000
+            ),
+            mock.call(
+                REPO,
+                exec_mod.BuildTargetRequest(driver, "code", ["typecheck"]),
+                12000,
+            ),
+        ], f"expected one invocation per target but got {mock_run_targets.mock_calls!r}"
 
     def test_failed_build_target_is_recorded_in_the_evaluation(self) -> None:
         """A failed build target is recorded with its label and command."""

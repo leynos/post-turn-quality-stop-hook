@@ -17,7 +17,9 @@ from post_turn_quality_stop_hook.quality_policy import (
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    from pathlib import Path
 
+    from post_turn_quality_stop_hook.disk_space import LowSpace
     from post_turn_quality_stop_hook.state import HookState
 
 
@@ -117,6 +119,61 @@ def format_reason(state: HookState) -> str:
     return "\n".join(lines)
 
 
+def _single_line(text: str) -> str:
+    """Escape line breaks so a rendered notice stays on one stderr line."""
+    return text.replace("\r", "\\r").replace("\n", "\\n")
+
+
+def low_space_notice(low: cabc.Iterable[LowSpace]) -> str:
+    """Render the non-blocking notice for volumes below the free-space floor.
+
+    Parameters
+    ----------
+    low
+        Volumes measured below the floor, in probe order.
+
+    Returns
+    -------
+    str
+        One-line operator notice.
+
+    """
+    volumes = ", ".join(
+        f"{_single_line(str(space.path))} has {format_bytes(space.free_bytes)} free"
+        for space in low
+    )
+    return f"quality gates skipped: {volumes}; free disk space and re-run"
+
+
+def disk_exhaustion_notice(repo: Path, groups: cabc.Iterable[str]) -> str:
+    """Render the non-blocking notice for an indeterminate quality run.
+
+    Parameters
+    ----------
+    repo
+        Repository whose quality gates could not decide.
+    groups
+        Target groups whose commands failed with disk exhaustion.
+
+    Returns
+    -------
+    str
+        One-line operator notice naming the affected groups.
+
+    """
+    affected = ", ".join(dict.fromkeys(groups))
+    cause = (
+        f"while running {affected} targets"
+        if affected
+        else "while reading build targets"
+    )
+    return (
+        f"quality gates skipped: {_single_line(str(repo))} reported disk "
+        f"exhaustion {cause} (No space left on device); "
+        "free disk space and re-run"
+    )
+
+
 def block_and_print(state: HookState) -> int:
     """Emit a blocking response and return a stop code.
 
@@ -134,3 +191,36 @@ def block_and_print(state: HookState) -> int:
     payload = {"decision": "block", "reason": format_reason(state)}
     print(json.dumps(payload))
     return 0
+
+
+_BYTES_PER_KIB = 1024
+_BINARY_UNITS = ("KiB", "MiB", "GiB", "TiB")
+
+
+def format_bytes(size: int) -> str:
+    """Render a byte count in binary units with one decimal place.
+
+    Whole bytes stay whole: ``0 B`` reads better than ``0.0 B``. Sizes above
+    the largest listed unit keep that unit, so the number stays readable
+    without inventing a unit name.
+
+    Parameters
+    ----------
+    size
+        Byte count to render. Negative values are rendered as a negative
+        number of bytes rather than being clamped.
+
+    Returns
+    -------
+    str
+        Human-readable size using binary units.
+
+    """
+    if size < _BYTES_PER_KIB:
+        return f"{size} B"
+    value = float(size)
+    for unit in _BINARY_UNITS:
+        value /= _BYTES_PER_KIB
+        if value < _BYTES_PER_KIB:
+            return f"{value:.1f} {unit}"
+    return f"{value:.1f} {_BINARY_UNITS[-1]}"

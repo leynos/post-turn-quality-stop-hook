@@ -20,11 +20,16 @@ class HookError:
         Short identifier for the operation that failed.
     message
         Human-readable failure message.
+    disk_exhausted
+        Whether the adapter classified the message as disk exhaustion. The
+        attribute describes one invocation's captured output, not proof that
+        the target itself failed for disk reasons.
 
     """
 
     operation: str
     message: str
+    disk_exhausted: bool = False
 
     def __str__(self) -> str:
         """Return the human-readable failure message."""
