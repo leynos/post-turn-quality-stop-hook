@@ -479,62 +479,12 @@ composes.
   `tests/test_failure_breaker_properties.py`; only tests that drive `hook.main`
   in-process request the `isolated_xdg_state` fixture.
 
-Design decisions:
-
-- The streak is keyed on the resolved start directory, matching the request
-  scope, rather than the repository root. Files are named by the SHA-256 of
-  that path. They no longer record the path: the store sees only the opaque
-  identity. Files from earlier builds, which also hold a `directory` key, still
-  load.
-- State lives under `XDG_STATE_HOME`, not `XDG_CACHE_HOME`: deleting it changes
-  behaviour, so it is state rather than cache.
-- The breaker checks the stored count before running anything, so a tripped
-  breaker skips expensive build targets. It resets the count when it trips, so
-  checks resume on the next stop instead of staying disabled.
-- Concurrent hooks in one directory are serialized per streak by an exclusive
-  operating-system lock on a sibling `<id>.lock` file: `fcntl.flock` on POSIX,
-  `msvcrt.locking` on Windows. The kernel drops the lock when a process exits,
-  so a crash cannot wedge the breaker. The lock covers each store operation,
-  not the checks, so concurrent stops still run their checks in parallel.
-- A block records `increment`, which adds one to the count stored at that
-  moment, not to the count loaded before the checks ran. A pass that lands
-  while another run's checks are in progress therefore restarts the count
-  rather than being overwritten by stale history, and overlapping blocks each
-  count.
-- `reset_if_tripped` checks and clears the count under one lock and returns
-  the count it cleared, or 0. When several processes load the same tripped
-  count, exactly one claims the reset and short-circuits; the others run their
-  checks. The trip warning and `systemMessage` report the claimed count, which
-  includes any block another hook added after the initial load.
-- Clearing deletes the record, and falls back to overwriting it with a zero
-  count when the delete fails: deleting needs write access to the directory,
-  overwriting only to the file. If neither works, a pass is lost and earlier
-  blocks still count, so a later block can trip the breaker sooner than the
-  consecutive count warrants. Nothing else can tell a later process that the
-  pass happened, so this is documented rather than prevented; the checks'
-  decisions are unaffected.
-- Writes still go through a temporary file and an atomic rename, so `load`,
-  which takes no lock, never reads a torn file.
-- Bookkeeping fails open. A load failure, including a corrupt file, counts as
-  no streak, and failed writes, resets and lock acquisitions are logged, so the
-  breaker never alters the decision the checks reached. `increment` replaces a
-  corrupt record rather than failing on it forever.
-- `StreakStoreError` messages name the operation and the error kind, such as
-  `PermissionError (EACCES)`, never the OS error text, which carries the path.
-  `XDG_STATE_HOME` can sit inside a working directory, so a path in a warning
-  could disclose the directory the hashed identity hides.
-- Streak identities are the SHA-256 of `os.fsencode(directory)`, computed by
-  the adapter at the composition root. The filesystem codec round-trips
-  surrogate-escaped bytes from non-UTF-8 POSIX names, and logs carry the digest
-  rather than the raw path.
-- A trip logs a `warning`, `failure breaker tripped`, with the limit, the
-  previous count, the digest and the action. Routine increments and resets log
-  at `info`, which the hook does not emit by default, so a passing stop stays
-  silent.
-- The breaker trips only after its own reset succeeds. If the streak file
-  cannot be deleted, or another process reset it first, it runs the checks
-  instead, because skipping with an uncleared count would skip every later stop
-  and disable the gates permanently.
+Its design decisions are recorded in
+[ADR-003](adrs/adr-0003-consecutive-failure-breaker.md), which covers the
+opaque per-directory streak key, state under `XDG_STATE_HOME`, fail-open
+bookkeeping, the per-streak operating-system lock, increment-based block
+recording, and the rule that the breaker resets before it trips. Change the ADR
+when changing those rules, and keep this guide to the operating detail above.
 
 ## Development environment
 

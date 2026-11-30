@@ -257,9 +257,13 @@ failure breaker tripped: limit=10 previous=10 streak=<sha256> action=reset_and_a
 ```
 
 `streak` is the SHA-256 of the directory path, which is also the name of its
-state file, so the log identifies the count without exposing the path. A state
-directory that cannot be read or written logs `failure streak unavailable` with
-the failed operation and the error kind, never the path.
+state file, so the log identifies the count without printing the path. The hash
+is unsalted: it does not print the path, and it does not make a predictable
+path secret, because anyone holding the log can hash a guessed path and compare
+the results. Treat it as an identifier, not as redaction of a sensitive
+directory name. A state directory that cannot be read or written logs
+`failure streak unavailable` with the failed operation and the error kind,
+never the path.
 
 Hooks that stop in the same directory at the same time share one count without
 losing updates. When several of them find the limit reached, only one is let
