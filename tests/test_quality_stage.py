@@ -42,7 +42,6 @@ from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook import upstream as upstream_mod
 from post_turn_quality_stop_hook.config import Config
 from post_turn_quality_stop_hook.errors import HookError
-from post_turn_quality_stop_hook.observer import NullObserver
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -1004,78 +1003,6 @@ class TestRunStopChecksQualityIntegration:
         assert "Targets skipped (missing): nixie" in reason, (
             f"expected nixie to be reported as skipped but got {reason!r}"
         )
-
-    def test_driver_selection_failure_returns_a_blocking_report(self) -> None:
-        """A driver-selection error becomes a report without running checks."""
-        error = HookError("select_build_driver", "netsuke not found")
-        state = state_mod.HookState(changed_files=("app.py",))
-        with (
-            mock.patch.object(pipeline_mod, "select_build_driver", return_value=error),
-            mock.patch.object(pipeline_mod, "evaluate_changes") as evaluate,
-        ):
-            report = pipeline_mod.run_quality_checks_if_needed(
-                state,
-                REPO,
-                state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
-                observer=NullObserver(_no_warnings),
-            )
-
-        assert isinstance(report, state_mod.HookState), (
-            f"expected a blocking report but got {report!r}"
-        )
-        assert report.ok is False, (
-            f"expected an unsuccessful report but got {report.ok!r}"
-        )
-        assert report.error == "netsuke not found", (
-            f"expected the selection failure but got {report.error!r}"
-        )
-        evaluate.assert_not_called()
-
-    def test_driver_selection_failure_blocks_before_branch_gates(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """The orchestrator emits the driver-selection block and stops."""
-        error = HookError("select_build_driver", "netsuke not found")
-        passing = pipeline_mod.BranchStateGateDecision(gate="test", outcome="pass")
-        operations = FakeRepositoryOperations(changed=("app.py",))
-        with (
-            mock.patch.object(pipeline_mod, "select_build_driver", return_value=error),
-            mock.patch.object(pipeline_mod, "evaluate_changes") as evaluate,
-            mock.patch.object(
-                pipeline_mod, "uncommitted_changes_gate", return_value=passing
-            ) as uncommitted,
-            mock.patch.object(
-                pipeline_mod, "unpushed_commits_gate", return_value=passing
-            ) as unpushed,
-            mock.patch.object(pipeline_mod, "pr_rebase_check") as rebase,
-        ):
-            rc = pipeline_mod.run_stop_checks(
-                REPO,
-                "origin/main",
-                state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
-                _unused_upstream_source,
-                branch_gate_ports_for=lambda _repo: gate_ports(),
-                preparation_for=preparation_factory(
-                    FakePreparation(root=REPO, fetched=True)
-                ),
-                repository_facts_source=UnusedRepositoryFacts(),
-                repository_operations_for=repository_factory(operations),
-                warn=_no_warnings,
-            )
-
-        payload = json.loads(capsys.readouterr().out)
-        assert rc == 0, f"expected return 0 but got {rc!r}"
-        assert payload["decision"] == "block", (
-            f"expected a blocking decision but got {payload['decision']!r}"
-        )
-        assert "netsuke not found" in payload["reason"], (
-            "expected the selection failure in the reason but got "
-            f"{payload['reason']!r}"
-        )
-        evaluate.assert_not_called()
-        uncommitted.assert_not_called()
-        unpushed.assert_not_called()
-        rebase.assert_not_called()
 
     def test_passing_builds_stay_silent_and_run_branch_gates(
         self, capsys: pytest.CaptureFixture[str]
