@@ -1,7 +1,12 @@
 # post-turn-quality-stop-hook developers' guide
 
-This guide covers the architecture, development workflow, and test strategy for
-`post-turn-quality-stop-hook`.
+This guide is written for maintainers of `post-turn-quality-stop-hook`. It
+covers the architecture, development workflow, and test strategy for the
+package. Two records explain the decisions a maintainer is most likely to
+question: [ADR-003](adrs/adr-003-per-invocation-decision-log.md) for the
+durable per-invocation decision log and
+[ADR-004](adrs/adr-004-repository-operations-port.md) for the
+repository-operations port.
 
 ## Architecture
 

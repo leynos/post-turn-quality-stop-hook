@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from post_turn_quality_stop_hook import git as git_mod
+from post_turn_quality_stop_hook import process as process_mod
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -215,3 +216,56 @@ class TestMergeBase:
             commit, err = git_mod.merge_base(REPO, "origin/main")
         assert commit is None, f"expected None for empty output but got {commit!r}"
         assert err is not None, "expected an error for empty merge-base output"
+
+
+class TestIsAncestor:
+    """Tests for is_ancestor().
+
+    ``git merge-base --is-ancestor`` answers with status ``0`` or ``1``, and a
+    launch failure is reported with the same status ``1``. The launch check is
+    what keeps "Git never ran" from being read as "not an ancestor".
+    """
+
+    def test_an_ancestor_answers_true(self) -> None:
+        """Status 0 reports an ancestor with no error."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0)
+            ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
+        assert (ancestor, err) == (True, None)
+        mock_run.assert_called_once_with(
+            ["git", "merge-base", "--is-ancestor", "base", "HEAD"], REPO
+        )
+
+    def test_a_launched_status_one_reports_not_an_ancestor(self) -> None:
+        """A launched command's status 1 is Git's own negative answer."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(1)
+            ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
+        assert (ancestor, err) == (False, None), (
+            "a launched status 1 must stay a definite negative answer"
+        )
+
+    def test_a_launch_failure_is_undetermined(self) -> None:
+        """A command Git never started cannot answer the comparison."""
+        failure = process_mod.LaunchedProcess(
+            args=["unit-test"],
+            returncode=1,
+            stderr="git could not be started",
+            launched=False,
+        )
+        with mock.patch.object(git_mod, "run", return_value=failure):
+            ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
+        assert ancestor is None, (
+            "a launch failure must not be read as the status 1 negative answer"
+        )
+        assert err is not None, "a launch failure must explain itself"
+        assert err.operation == "is_ancestor"
+
+    def test_another_status_is_reported_as_the_git_failure(self) -> None:
+        """Any other status keeps Git's diagnostic as the failure."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(128, stderr="fatal: bad revision")
+            ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
+        assert ancestor is None
+        assert err is not None, "another status must explain itself"
+        assert "fatal: bad revision" in str(err)

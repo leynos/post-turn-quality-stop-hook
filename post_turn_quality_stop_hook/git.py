@@ -538,6 +538,19 @@ def is_ancestor(
 
     """
     p = run(["git", "merge-base", "--is-ancestor", ancestor, descendant], repo)
+    if isinstance(p, LaunchedProcess) and not p.launched:
+        # A synthetic launch failure carries status 1, which a launched
+        # ``--is-ancestor`` uses to report "not an ancestor". Reading it here
+        # would turn a comparison Git never made into a definite answer, so the
+        # launch failure is reported as the unknown answer it is.
+        return (
+            None,
+            hook_error(
+                "is_ancestor",
+                f"git merge-base --is-ancestor could not be started: "
+                f"{p.stderr.strip()}",
+            ),
+        )
     if p.returncode == 0:
         return True, None
     if p.returncode == 1:
