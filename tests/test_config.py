@@ -421,6 +421,7 @@ def _under_deadline(operation: typ.Callable[[], str], *, seconds: float) -> str:
     outcome: dict[str, str] = {}
 
     def run() -> None:
+        """Call the operation and keep its answer for the waiting caller."""
         outcome["value"] = operation()
 
     worker = threading.Thread(target=run, daemon=True)

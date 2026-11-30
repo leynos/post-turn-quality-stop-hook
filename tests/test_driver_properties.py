@@ -18,7 +18,7 @@ import typing as typ
 from pathlib import Path
 from unittest import mock
 
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from post_turn_quality_stop_hook import driver as driver_mod
@@ -28,6 +28,17 @@ from post_turn_quality_stop_hook.errors import HookError
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+
+#: Wall-clock allowance for one example. Each example creates a temporary
+#: repository and clears several directories, so a loaded shared machine can
+#: exceed Hypothesis's 200 ms default through scheduling delay alone. The
+#: deadline exists to catch a property that became pathologically slow, not to
+#: measure filesystem work, so it is raised rather than disabled.
+EXAMPLE_DEADLINE_MS = 2000
+
+#: Applied to every property here, so one example's temporary repository and
+#: directory clean-up cannot fail the run on a busy host.
+host_independent = settings(deadline=EXAMPLE_DEADLINE_MS)
 
 SUPPORTED_REQUESTS = ("auto", "make", "netsuke")
 
@@ -219,6 +230,7 @@ def driver_scenarios(
     )
 
 
+@host_independent
 @given(driver_scenarios())
 def test_selection_is_deterministic_and_returns_one_shape(
     scenario: DriverScenario,
@@ -244,6 +256,7 @@ def test_selection_is_deterministic_and_returns_one_shape(
         assert str(error).strip(), f"expected an explained failure but got {error!r}"
 
 
+@host_independent
 @given(driver_scenarios())
 def test_a_selected_driver_is_runnable(scenario: DriverScenario) -> None:
     """A returned driver's manifest exists here and its tool resolves here."""
@@ -265,6 +278,7 @@ def test_a_selected_driver_is_runnable(scenario: DriverScenario) -> None:
         )
 
 
+@host_independent
 @given(driver_scenarios(requested=EXPLICIT_DRIVER_REQUESTS))
 def test_an_explicit_request_never_selects_the_other_driver(
     scenario: DriverScenario,
@@ -284,6 +298,7 @@ def test_an_explicit_request_never_selects_the_other_driver(
         )
 
 
+@host_independent
 @given(driver_scenarios(requested=EXPLICIT_DRIVER_REQUESTS))
 def test_an_explicit_request_succeeds_only_with_manifest_and_tool(
     scenario: DriverScenario,
@@ -317,6 +332,7 @@ def test_an_explicit_request_succeeds_only_with_manifest_and_tool(
         )
 
 
+@host_independent
 @given(driver_scenarios())
 def test_selection_is_skipped_only_when_no_manifest_exists(
     scenario: DriverScenario,
@@ -355,6 +371,7 @@ def runnable_auto_scenarios(draw: st.DrawFn) -> DriverScenario:
     )
 
 
+@host_independent
 @given(runnable_auto_scenarios())
 def test_automatic_selection_uses_the_manifest_it_finds(
     scenario: DriverScenario,
@@ -382,6 +399,7 @@ def test_automatic_selection_uses_the_manifest_it_finds(
     )
 
 
+@host_independent
 @given(driver_scenarios())
 def test_an_unsupported_request_is_rejected(scenario: DriverScenario) -> None:
     """Every request outside the supported names is refused with an explanation.
@@ -406,6 +424,7 @@ def test_an_unsupported_request_is_rejected(scenario: DriverScenario) -> None:
     )
 
 
+@host_independent
 @given(
     driver_scenarios(
         requested=cased_requests(("cmake", "net suke", "auto build", "makefile"))
