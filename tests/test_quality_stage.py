@@ -404,6 +404,38 @@ class TestTargetsRun:
             "only the target whose command started may be reported as run"
         )
 
+    def test_a_path_shaped_output_is_not_recorded_as_a_target(self) -> None:
+        """A generated edge's output path stays out of the durable record.
+
+        Netsuke enumerates the generated Ninja edges, whose outputs are file
+        paths. The record keeps only plain target names and reports the full
+        enumeration as a count, so an absolute output outside the repository
+        never reaches the log.
+        """
+        fields = observation_mod.quality_observation_fields(
+            build_driver="netsuke",
+            build_driver_reason="selected by configuration",
+            targets_requested=("lint",),
+            targets=state_mod.TargetSelection(
+                targets_requested=("lint",),
+                targets_available=(
+                    "/home/someone/private/result.txt",
+                    "build/generated.o",
+                    "lint",
+                ),
+            ),
+            commands=(),
+        )
+
+        recorded = fields["targets_available"]
+        assert recorded == ["lint"], (
+            f"only a plain target name may be recorded, got {recorded!r}"
+        )
+        declared = ("/home/someone/private/result.txt", "build/generated.o", "lint")
+        assert fields["targets_available_count"] == len(declared), (
+            "the count must report the full enumeration so a filtered name is visible"
+        )
+
     def test_targets_available_reports_the_full_enumeration(self) -> None:
         """A declared target the categories did not select is still available.
 
@@ -1047,7 +1079,10 @@ class TestRunStopChecksQualityIntegration:
 
         assert result.rc == 0, f"expected return 0 but got {result.rc!r}"
         captured = capsys.readouterr()
-        message = "Could not enumerate build targets: permission denied"
+        message = (
+            "Could not enumerate build targets (get_make_targets): "
+            "the declared targets are unavailable"
+        )
         assert captured.err.count(message) == 1, (
             f"expected exactly one warning on stderr but got {captured.err!r}"
         )

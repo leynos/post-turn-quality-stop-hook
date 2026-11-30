@@ -281,7 +281,7 @@ class TestEnumerationErrorOutput:
         assert len(observer.warnings) == 1, (
             f"enumeration failure must be reported once: {observer.warnings!r}"
         )
-        assert "Could not enumerate build targets:" in observer.warnings[0], (
+        assert "Could not enumerate build targets" in observer.warnings[0], (
             f"enumeration failure must be reported as a warning: {observer.warnings!r}"
         )
 

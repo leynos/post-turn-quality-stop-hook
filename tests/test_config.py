@@ -308,11 +308,20 @@ _FIFO_DEADLINE_SECONDS = 10
 #: The platform's real poll constructor, captured before a test patches the
 #: ``select`` module attribute. Patching replaces it process-wide, so a test
 #: poller that called ``select.poll`` would re-enter itself.
-_REAL_POLL = select.poll
+#:
+#: The capture is conditional because Windows has no ``select.poll``: reading
+#: the attribute unconditionally raises ``AttributeError`` at collection time,
+#: before any skip marker can run, which would also stop this module's ordinary
+#: configuration tests from running there. ``None`` is what the skip condition
+#: below tests, and the platform capability decides it rather than a name.
+_REAL_POLL = getattr(select, "poll", None)
 
 
 class _CountingPoller:
     """Wrap a real poller to count waits and release the writer once.
+
+    Only constructed by the skip-guarded test above, so ``_REAL_POLL`` is not
+    ``None`` here.
 
     Releasing the writer only after an empty poll is what proves the reader
     retries rather than relying on the data being immediately readable.
@@ -325,6 +334,7 @@ class _CountingPoller:
         writer_may_send: threading.Event,
     ) -> None:
         """Store the bookkeeping shared with the test and its writer."""
+        assert _REAL_POLL is not None, "the FIFO test must skip without a poller"
         self._real = _REAL_POLL()
         self._timeouts = timeouts
         self._reader_ready = reader_ready
@@ -345,7 +355,10 @@ class _CountingPoller:
         return ready
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="FIFOs are unavailable")
+@pytest.mark.skipif(
+    _REAL_POLL is None or sys.platform == "win32",
+    reason="needs select.poll and a FIFO",
+)
 def test_a_stalled_config_read_polls_instead_of_blocking(tmp_path: Path) -> None:
     """A stalled FIFO read returns to the interpreter so handlers can run.
 

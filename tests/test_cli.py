@@ -282,18 +282,28 @@ class TestFallbackStartDir:
             f"expected the configured directory but got {result!r}"
         )
 
-    def test_a_relative_project_dir_is_anchored_to_the_snapshot(self) -> None:
+    def test_a_relative_project_dir_is_anchored_to_the_snapshot(
+        self, tmp_path: Path
+    ) -> None:
         """A relative CLAUDE_PROJECT_DIR resolves against the captured cwd.
 
         ``Path.resolve`` would anchor it to the live working directory. The
         snapshot records the directory the process had at startup, so the
         same configured string must resolve there and nowhere else.
+
+        The captured directory comes from ``tmp_path`` rather than a literal
+        ``/a``: on Windows that literal is rooted but has no drive, while the
+        resolved result always has one, so the comparison would fail even
+        when the anchoring was correct.
         """
+        captured = tmp_path / "a"
+        captured.mkdir()
+
         result = hook._fallback_start_dir(
-            self._snapshot({"CLAUDE_PROJECT_DIR": "checkout"}, cwd=hook.Path("/a"))
+            self._snapshot({"CLAUDE_PROJECT_DIR": "checkout"}, cwd=captured)
         )
 
-        assert result == hook.Path("/a/checkout"), (
+        assert result == captured / "checkout", (
             f"expected the snapshot-anchored directory but got {result!r}"
         )
 
@@ -311,7 +321,9 @@ class TestFallbackStartDir:
 
         resolved = hook._fallback_start_dir(snapshot)
         # Simulate the embedding process changing directory while stdin waits.
-        monkeypatch.chdir(elsewhere)
+        # The stub keeps mutmut's trampoline able to resolve the package from
+        # the new directory, so a mutation run reaches the assertion.
+        _chdir_with_package_stub(monkeypatch, elsewhere)
         again = hook._fallback_start_dir(snapshot)
 
         assert resolved == captured / "checkout", (

@@ -261,7 +261,7 @@ def enumerated(
     )
 
 
-def recording_warn() -> tuple[list[str], object]:
+def recording_warn() -> tuple[list[str], cabc.Callable[[str], None]]:
     """Return a warning channel and the list it appends to.
 
     The observer no longer writes standard error itself, so a test that runs

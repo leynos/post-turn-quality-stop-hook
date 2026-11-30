@@ -96,6 +96,26 @@ class TestTempRefCleanup:
             "Git's stderr text must not reach the warning at all"
         )
 
+    def test_a_cleanup_that_cannot_start_names_the_ref_only(self) -> None:
+        """A launch failure reports the ref and a fixed reason, not the error.
+
+        ``OSError`` text can carry the repository path or the executable's
+        own path, and this warning is operator-facing.
+        """
+        messages: list[str] = []
+        temp_ref = f"{upstream_mod._TEMP_FETCH_REF_PREFIX}/deadbeef"
+        failure = PermissionError(13, "denied", "/home/someone/private/repo")
+
+        with mock.patch.object(upstream_mod, "run", side_effect=failure):
+            upstream_mod._delete_temp_ref(REPO, temp_ref, on_warning=messages.append)
+
+        assert len(messages) == 1, f"expected one warning but got {messages!r}"
+        assert temp_ref in messages[0], "the leftover ref must be named"
+        assert "/home/someone/private/repo" not in messages[0], (
+            f"the exception's path must not reach the warning, got {messages[0]!r}"
+        )
+        assert "could not start" in messages[0], "the warning must give a fixed reason"
+
     def test_delete_temp_ref_bounds_the_cleanup_command(self) -> None:
         """The ref deletion is bounded so a stalled hook cannot hang the gate."""
         temp_ref = f"{upstream_mod._TEMP_FETCH_REF_PREFIX}/deadbeef"

@@ -277,7 +277,10 @@ class TestRunStopChecksQualityIntegration:
 
         assert result.rc == 0, f"expected return 0 but got {result.rc!r}"
         assert result.warnings == [
-            "Could not enumerate build targets: permission denied"
+            (
+                "Could not enumerate build targets (get_make_targets): "
+                "the declared targets are unavailable"
+            )
         ], f"expected exactly one warning but got {result.warnings!r}"
         payload = json.loads(capsys.readouterr().out)
         assert payload["decision"] == "block", (

@@ -13,7 +13,7 @@ from branch_support import gate_ports
 from decision_log_support import _make_log, _settings
 from fs_support import FakeFilesystem
 from observer_support import no_warnings
-from pipeline_logging_support import finish_record
+from pipeline_logging_support import decision_records, finish_record
 from preparation_support import FakePreparation, preparation_factory
 from quality_support import (
     GIT_FACTS,
@@ -625,6 +625,20 @@ class TestPrepareRunStopChecks:
             "free space below the configured floor",
         ), f"the low-space stop must name its reason, got {recorded!r}"
         assert recorded["uncommitted_changes"] == ("not_reached", None)
+        # The skip belongs to the quality gate, so its telemetry keeps the
+        # quality event family rather than the branch-state one. Telemetry is
+        # written as progress records, so the sink is what shows the family.
+        telemetry = [
+            record["event"]
+            for record in decision_records(tmp_path / "state")
+            if record["record_type"] == "progress" and "event" in record
+        ]
+        assert "quality_gate_skip" in telemetry, (
+            f"the low-space skip must report quality telemetry, got {telemetry!r}"
+        )
+        assert "branch_state_gate_skip" not in telemetry, (
+            f"a quality skip must not use branch-state telemetry, got {telemetry!r}"
+        )
 
     def test_quiet_stop_writes_no_notice(
         self, capsys: pytest.CaptureFixture[str]

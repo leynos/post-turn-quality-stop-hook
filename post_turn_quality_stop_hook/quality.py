@@ -130,15 +130,12 @@ def _observe_quality(
     """Publish the selection facts once the evaluation is settled."""
     if stage.observer is None:
         return
-    observation.publish_quality_selection(
+    observation.publish_quality_stage(
         stage.observer,
-        observation.quality_observation_fields(
-            build_driver=stage.driver.name,
-            build_driver_reason=stage.driver.selection_reason,
-            targets_requested=selection.targets_requested,
-            targets=targets,
-            commands=commands,
-        ),
+        stage.driver,
+        targets_requested=selection.targets_requested,
+        targets=targets,
+        commands=commands,
     )
 
 

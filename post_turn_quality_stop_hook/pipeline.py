@@ -763,14 +763,12 @@ def _allow_stop(
         # A stop that names a reason is always the quality gate not running, so
         # the reason belongs on ``quality_checks``: that gate is in the record's
         # fixed order, and a gate outside it would be dropped from the finish
-        # record. The disk-exhaustion stop records the same fixed reason on the
-        # same gate before returning, so this is a no-op change for that path.
-        observation.record_gate_decision(
-            observer,
-            BranchStateGateDecision(
-                gate="quality_checks", outcome="skip", reason=reason
-            ),
-        )
+        # record. The quality helper is used so the telemetry keeps the
+        # ``quality_gate_*`` event family operators filter on; the
+        # branch-state helper would file it under ``branch_state_gate_*``. The
+        # disk-exhaustion stop records the same fixed reason on the same gate
+        # before returning, so this is a no-op change for that path.
+        observation.record_quality_decision(observer, "quality_checks", "skip", reason)
     if notice is not None:
         print(notice, file=sys.stderr)
     return 0

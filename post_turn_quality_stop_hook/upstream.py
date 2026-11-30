@@ -127,9 +127,14 @@ def _delete_temp_ref(
             repo,
             timeout=_REF_CLEANUP_TIMEOUT_SECONDS,
         )
-    except OSError as exc:
+    except OSError:
+        # The exception text can name the repository or the executable's path,
+        # and this channel is operator-facing, so only the ref and a fixed
+        # reason are reported. The resolved commit is already in hand, so the
+        # leftover ref is what the operator needs to know about.
         on_warning(
-            f"unpushed gate could not delete the temporary fetch ref {temp_ref}: {exc}"
+            "unpushed gate could not delete the temporary fetch ref "
+            f"{temp_ref}: git update-ref could not start"
         )
         return
     if deleted.returncode != 0:

@@ -21,6 +21,7 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     import contextlib
 
+    from post_turn_quality_stop_hook.driver import BuildDriver
     from post_turn_quality_stop_hook.errors import HookError
     from post_turn_quality_stop_hook.observer import CommandToken, PipelineObserver
     from post_turn_quality_stop_hook.quality_policy import CommandResult
@@ -104,11 +105,16 @@ def warn_build_targets_unavailable(
 ) -> None:
     """Report that build targets could not be enumerated.
 
-    The diagnostic is operator-facing rather than durable telemetry, so it goes
-    through the observer's warning channel. A no-op observer still writes it to
-    standard error, so disabling the log never hides the warning.
+    The warning names the failed operation and its fixed phrase, never the
+    error's message. Enumeration reads the repository's Makefile or
+    ``Netsukefile``, so its message can carry a local path; the warning channel
+    is operator-facing, and a path is not needed to act on the warning. The
+    operation identifier is a fixed string the adapter chose, so it is safe.
     """
-    observer.warning(f"Could not enumerate build targets: {error}")
+    observer.warning(
+        "Could not enumerate build targets "
+        f"({error.operation}): the declared targets are unavailable"
+    )
 
 
 def start_command(
@@ -191,14 +197,68 @@ def quality_observation_fields(  # ruff:ignore[too-many-arguments]  # each field
         "build_driver": build_driver,
         "build_driver_reason": build_driver_reason,
         "targets_requested": list(targets_requested),
-        # The full enumeration, so a declared target the categories did not
-        # select is still reported as available.
+        # Netsuke's generated edges name outputs, and an output can be an
+        # absolute path outside the repository. The enumeration is a build
+        # input, but the record is a durable file that must not carry one, so
+        # only plain target names are recorded and the total is reported as a
+        # count. Selection still sees the whole enumeration.
         "targets_available": (
-            [] if targets is None else list(targets.targets_available)
+            [] if targets is None else _recordable_targets(targets.targets_available)
+        ),
+        "targets_available_count": (
+            0 if targets is None else len(targets.targets_available)
         ),
         "targets_skipped": ([] if targets is None else list(targets.targets_skipped)),
         "targets_run": ([] if targets is None else quality_targets_run(commands)),
     }
+
+
+def publish_quality_stage(  # ruff:ignore[too-many-arguments]  # observer, driver and the three snapshot inputs are distinct.
+    observer: PipelineObserver,
+    driver: BuildDriver,
+    *,
+    targets_requested: cabc.Iterable[str],
+    targets: TargetSelection | None,
+    commands: tuple[CommandResult, ...],
+) -> None:
+    """Publish the bounded facts one quality evaluation settled on.
+
+    The quality stage and its interrupted-run publisher both describe the same
+    snapshot, so both go through here. A field added to the snapshot is then
+    added once, and the interrupted record and the final record cannot
+    disagree about which fields exist.
+    """
+    publish_quality_selection(
+        observer,
+        quality_observation_fields(
+            build_driver=driver.name,
+            build_driver_reason=driver.selection_reason,
+            targets_requested=targets_requested,
+            targets=targets,
+            commands=commands,
+        ),
+    )
+
+
+def _recordable_targets(available: cabc.Iterable[str]) -> list[str]:
+    """Return the target names a record may keep.
+
+    A target name is recorded only when it is a plain name: no path separator,
+    no drive marker, and not absolute. Netsuke enumerates the generated Ninja
+    edges, whose outputs are file paths, and one outside the repository would
+    otherwise put a local path into every finish record. The count reports the
+    full enumeration, so a filtered name is visibly missing rather than
+    silently dropped.
+    """
+    return [
+        target
+        for target in available
+        if target
+        and not target.startswith(("/", "\\"))
+        and "/" not in target
+        and "\\" not in target
+        and ":" not in target
+    ]
 
 
 def _error_text(error: HookError | None) -> str | None:

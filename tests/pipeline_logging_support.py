@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from decision_log_support import _make_log, _settings
+from observer_support import RecordingObserver
 from observer_support import no_warnings as _no_warnings
 from quality_support import UnusedRepositoryFacts
 
@@ -91,12 +92,12 @@ def no_upstream_source(
     return _Unused()
 
 
-def events_of(observer: typ.Any, name: str) -> list[object]:  # noqa: ANN401
+def events_of(observer: RecordingObserver, name: str) -> list[object]:
     """Return the payloads of every event of one kind."""
     return [payload for kind, payload in observer.events if kind == name]
 
 
-def telemetry_events(observer: typ.Any) -> list[str]:  # noqa: ANN401
+def telemetry_events(observer: RecordingObserver) -> list[str]:
     """Return the event names of every telemetry record, in order."""
     telemetry = typ.cast(
         "list[tuple[str, dict[str, object]]]",

@@ -1991,9 +1991,15 @@ class TestTargetEnumerationLogging:
         assert result.commands == (), (
             f"expected no commands but got {result.commands!r}"
         )
-        assert observer.warnings == [f"Could not enumerate build targets: {error}"], (
+        expected = (
+            "Could not enumerate build targets (get_make_targets): "
+            "the declared targets are unavailable"
+        )
+        assert observer.warnings == [expected], (
             "expected exactly one enumeration warning through the observer"
         )
+        leaked = [w for w in observer.warnings if "permission denied" in w]
+        assert not leaked, "the warning must not carry the diagnostic"
         assert capsys.readouterr().out == "", "expected the unit to stay silent"
 
     def test_disabled_quality_gate_skips_driver_selection(
@@ -2049,7 +2055,11 @@ class TestTargetEnumerationLogging:
             f"expected requested targets in the report but got "
             f"{result.targets_requested!r}"
         )
-        assert observer.warnings == [f"Could not enumerate build targets: {error}"], (
+        expected = (
+            "Could not enumerate build targets (get_make_targets): "
+            "the declared targets are unavailable"
+        )
+        assert observer.warnings == [expected], (
             "expected the quality unit to report the warning once"
         )
         assert capsys.readouterr().out == "", "expected the stage to stay silent"
@@ -2119,7 +2129,12 @@ class TestPrRebaseCheck:
         assert "using the `rebase` skill" in payload["reason"]
         assert ("`make typecheck`" in payload["reason"]) is (target_error is None)
         expected = (
-            [f"Could not enumerate build targets: {target_error}"]
+            [
+                (
+                    "Could not enumerate build targets (get_make_targets): "
+                    "the declared targets are unavailable"
+                )
+            ]
             if target_error
             else []
         )

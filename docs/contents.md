@@ -29,9 +29,10 @@ This index lists the long-lived documentation for post-turn-quality-stop-hook.
   before comparing `HEAD`, failing open when the remote cannot be verified.
 - [ADR-003: Per-invocation decision log](adrs/adr-003-per-invocation-decision-log.md)
   - accepted decision to append the JSON Lines records of one invocation (a
-  `start`, any `progress` records, and one `finish`) under the XDG state
-  directory, enabled by default and refused where a worktree could report the
-  file.
+  `start`, any `progress` records, and the expected `finish`) under the XDG
+  state directory, enabled by default and refused where a worktree could report
+  the file. A killed run or a failed write can leave a `start` with no
+  `finish`, which is how the log marks an interrupted run.
 - [ADR-004: Repository-operations port](adrs/adr-004-repository-operations-port.md)
   - accepted decision to ask a root-bound `RepositoryOperations` port which
   paths changed and whether work is uncommitted, so preparation and the
