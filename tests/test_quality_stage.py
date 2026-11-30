@@ -346,9 +346,6 @@ class TestTargetsRun:
 
     def test_a_group_that_never_launched_is_not_reported_as_run(self) -> None:
         """A missing executable contributes no targets to ``targets_run``."""
-        targets = state_mod.TargetSelection(
-            code_targets=("check-fmt", "lint", "typecheck"),
-        )
         unstarted = exec_mod.CommandResult(
             kind="code",
             cmd="make --no-print-directory check-fmt lint typecheck",
@@ -358,16 +355,12 @@ class TestTargetsRun:
             launched=False,
         )
 
-        assert observation_mod.quality_targets_run(targets, (unstarted,)) == [], (
+        assert observation_mod.quality_targets_run((unstarted,)) == [], (
             "a group whose executable never started must not be reported as run"
         )
 
     def test_a_launched_child_that_exits_127_is_reported_as_run(self) -> None:
         """A started command that returns 127 itself still ran."""
-        targets = state_mod.TargetSelection(
-            code_targets=("check-fmt",),
-            markdown_targets=("markdownlint",),
-        )
         code_127 = exec_mod.CommandResult(
             kind="code",
             cmd="make --no-print-directory check-fmt",
@@ -377,9 +370,9 @@ class TestTargetsRun:
             targets=("check-fmt",),
         )
 
-        assert observation_mod.quality_targets_run(targets, (code_127,)) == [
-            "check-fmt"
-        ], "a child that started and exited 127 must count as having run"
+        assert observation_mod.quality_targets_run((code_127,)) == ["check-fmt"], (
+            "a child that started and exited 127 must count as having run"
+        )
 
     def test_only_the_target_that_started_is_reported_as_run(self) -> None:
         """One target launching must not mark its whole group as run.
@@ -389,9 +382,6 @@ class TestTargetsRun:
         would report the unstarted target as run, which the record must never
         claim.
         """
-        targets = state_mod.TargetSelection(
-            code_targets=("check-fmt", "lint"),
-        )
         started = exec_mod.CommandResult(
             kind="code",
             cmd="make --no-print-directory lint",
@@ -410,9 +400,9 @@ class TestTargetsRun:
             targets=("check-fmt",),
         )
 
-        assert observation_mod.quality_targets_run(targets, (unstarted, started)) == [
-            "lint"
-        ], "only the target whose command started may be reported as run"
+        assert observation_mod.quality_targets_run((unstarted, started)) == ["lint"], (
+            "only the target whose command started may be reported as run"
+        )
 
     def test_targets_available_reports_the_full_enumeration(self) -> None:
         """A declared target the categories did not select is still available.

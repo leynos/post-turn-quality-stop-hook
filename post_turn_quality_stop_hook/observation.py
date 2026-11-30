@@ -149,9 +149,7 @@ def publish_quality_selection(
     observer.quality_selected(fields)
 
 
-def quality_targets_run(
-    targets: TargetSelection, commands: tuple[CommandResult, ...]
-) -> list[str]:
+def quality_targets_run(commands: tuple[CommandResult, ...]) -> list[str]:
     """Return the present targets whose group actually started its executable.
 
     Each command runs one target, so attribution is per command rather than
@@ -199,9 +197,7 @@ def quality_observation_fields(  # ruff:ignore[too-many-arguments]  # each field
             [] if targets is None else list(targets.targets_available)
         ),
         "targets_skipped": ([] if targets is None else list(targets.targets_skipped)),
-        "targets_run": (
-            [] if targets is None else quality_targets_run(targets, commands)
-        ),
+        "targets_run": ([] if targets is None else quality_targets_run(commands)),
     }
 
 
