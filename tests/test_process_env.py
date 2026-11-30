@@ -295,6 +295,58 @@ class TestSubprocessEnv:
             f"expected the child's own PATH unchanged but got {entries!r}"
         )
 
+    def test_a_direct_caller_keeps_the_live_home(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With no snapshot, the live home still supplies tool directories.
+
+        ``run`` is called directly by test helpers and by any embedding code
+        that never built a snapshot. Such a caller has no child environment to
+        disagree with, so removing the live home would silently drop the
+        user-local directories the child previously searched.
+        """
+        live_home = tmp_path / "live"
+        (live_home / ".local" / "bin").mkdir(parents=True)
+        monkeypatch.setattr(process_mod, "_live_home", lambda: live_home)
+        # Pin the environment this test controls in two places: the process
+        # environment ``run`` falls back to when no snapshot is supplied, and
+        # ``HOME``, whose absence is what lets the live home answer.
+        monkeypatch.setattr(process_mod.os, "environ", {"PATH": "/usr/bin"})
+
+        result = process_mod.run(["sh", "-c", 'printf "%s" "$PATH"'], tmp_path)
+
+        assert result.returncode == 0, result.stderr
+        entries = result.stdout.split(os.pathsep)
+        tool_dir = str(live_home / ".local" / "bin")
+        assert tool_dir in entries, (
+            "expected the live home's tool directory in the child PATH, got "
+            f"{entries!r}"
+        )
+
+    def test_a_supplied_snapshot_keeps_the_live_home_out_of_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A supplied snapshot must not gain directories beneath the live home.
+
+        The child receives the snapshot, so a directory the snapshot never
+        described could select an executable its own ``PATH`` cannot find.
+        """
+        live_home = tmp_path / "live"
+        (live_home / ".local" / "bin").mkdir(parents=True)
+        monkeypatch.setattr(process_mod, "_live_home", lambda: live_home)
+
+        result = process_mod.run(
+            ["sh", "-c", 'printf "%s" "$PATH"'],
+            tmp_path,
+            environ={"PATH": "/usr/bin"},
+        )
+
+        assert result.returncode == 0, result.stderr
+        entries = result.stdout.split(os.pathsep)
+        assert str(live_home / ".local" / "bin") not in entries, (
+            f"a supplied snapshot must not borrow the live home, got {entries!r}"
+        )
+
     def test_unset_names_are_removed_for_one_command_only(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

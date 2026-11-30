@@ -20,6 +20,19 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
 
+def _live_home() -> Path | None:
+    """Return the process's home directory for a caller that supplied no snapshot.
+
+    Only :func:`run` uses this, and only when its caller passed neither an
+    environment nor a home. Failing to resolve it must not stop a command: the
+    child then runs with the ``PATH`` it was given.
+    """
+    try:
+        return Path.home()
+    except OSError, RuntimeError:
+        return None
+
+
 def _home_for(environ: cabc.Mapping[str, str], home: Path | None) -> Path | None:
     """Return the home directory the child's environment describes, or ``None``.
 
@@ -375,8 +388,11 @@ def run(  # ruff:ignore[too-many-arguments]  # command, directory, deadline, uns
         a direct caller working without a composition step.
     home
         Home directory the child's tool directories are added beneath.
-        ``None`` uses the ``HOME`` the resolved environment names, and adds
-        none when it names no home. This function never reads the live home.
+        ``None`` uses the ``HOME`` the resolved environment names. When no
+        snapshot is supplied at all, a direct caller keeps the live home as a
+        last resort, but a supplied snapshot never reaches for it: the child
+        receives that snapshot, so tool directories beneath a home it does not
+        describe could select an executable it cannot run.
 
     Returns
     -------
@@ -391,6 +407,15 @@ def run(  # ruff:ignore[too-many-arguments]  # command, directory, deadline, uns
     # environment builder, so the home a child receives always comes from the
     # environment that child is given.
     resolved_environ = os.environ if environ is None else environ
+    # A direct caller supplies no snapshot, so there is no child environment to
+    # disagree with: keeping the live home preserves the tool directories that
+    # caller relied on before composition existed. A supplied snapshot is
+    # different, and ``_home_for`` deliberately names no home for it rather
+    # than offering directories beneath a home its ``HOME`` does not name.
+    resolved_home = home
+    is_direct_call = environ is None and not resolved_environ.get("HOME")
+    if resolved_home is None and is_direct_call:
+        resolved_home = _live_home()
     try:
         if timeout is not None:
             return _run_with_timeout(
@@ -399,7 +424,7 @@ def run(  # ruff:ignore[too-many-arguments]  # command, directory, deadline, uns
                 timeout,
                 unset,
                 environ=resolved_environ,
-                home=home,
+                home=resolved_home,
             )
         completed = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # valid: command and args are controlled (no shell, no user-supplied command strings).
             cmd,
@@ -409,7 +434,7 @@ def run(  # ruff:ignore[too-many-arguments]  # command, directory, deadline, uns
             errors="replace",
             capture_output=True,
             check=False,
-            env=_subprocess_env(unset, environ=resolved_environ, home=home),
+            env=_subprocess_env(unset, environ=resolved_environ, home=resolved_home),
         )
         return LaunchedProcess(
             args=completed.args,
