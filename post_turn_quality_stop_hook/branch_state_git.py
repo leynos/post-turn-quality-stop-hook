@@ -72,9 +72,10 @@ class GitBranchState:
             missing or could not be read. ``error`` explains a failed ref read
             or fetch and is ``None`` on success; a caller must treat any
             non-``None`` error as an undetermined answer and fail open rather
-            than reporting a verified pass. ``fetched`` records whether a fetch
-            was attempted, which is independent of ``ref_available``: a fetch
-            can run and still leave the ref unreadable.
+            than reporting a verified pass. ``fetched`` is ``True`` only for a
+            fetch that ran and succeeded, which is independent of
+            ``ref_available``: a fetch can succeed and still leave the ref
+            unreadable, and a requested fetch that fails leaves it ``False``.
 
         """
         return git.ensure_remote_branch_ref(

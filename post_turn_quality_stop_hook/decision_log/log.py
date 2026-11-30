@@ -200,21 +200,8 @@ class DecisionLog:
         if self._disabled or self._delivered:
             return
         self.write_start()
-        with self._terminal_commit():
-            if self._delivered:
-                return
-            # Claim the run before appending, for the same reason ``finish``
-            # does: a signal dispatched from another thread can run between an
-            # append and a later flag write, and the claim is what keeps the
-            # terminal record unique. ``_disabled`` is published only after
-            # the append, because it is what stops the writer itself.
-            self._delivered = True
-            try:
-                self._write_record(self._run.finish(decision="disabled"))
-            except BaseException:
-                self._delivered = False
-                raise
-            self._disabled = True
+        self._commit_terminal(self._run.finish(decision="disabled"))
+        self._disabled = True
 
     def set_correlation(self, fields: cabc.Mapping[str, object]) -> None:
         """Add correlation fields once the hook input has been read.
@@ -240,6 +227,44 @@ class DecisionLog:
             "pid": self._pid,
             **self._correlation,
         }
+
+    def _commit_terminal(self, record: dict[str, object]) -> None:
+        """Append the run's one terminal record, or leave a retry pending.
+
+        A signal accepted by another thread is dispatched on this thread at a
+        bytecode boundary, which can fall between an append and a later flag
+        write. The delivery is therefore claimed *before* the append, so a
+        re-entrant ``finish`` cannot open a second terminal record.
+
+        That order has a second consequence, and it is the one this docstring
+        exists to state. A handler that runs after the claim finds delivery
+        closed, and its signal then terminates the process; if that happens
+        before the append, the run has no ``finish`` record at all. The
+        alternative order would record two. Zero is the better failure: a
+        ``start`` with no ``finish`` is already the log's documented signature
+        of an interrupted run, which is exactly what an interrupted commit is,
+        whereas two terminal records would make every reader of the log choose
+        between them. The window is a handful of bytecodes and, in this
+        program, only reachable when another thread accepts a signal while the
+        main thread commits.
+
+        Only an exception escaping :meth:`_write_record` releases the claim.
+        A sink failure is caught there and reported through the warning
+        channel instead, because a partially written record must not license a
+        second attempt: two terminal records would follow.
+        """
+        with self._terminal_commit():
+            if self._delivered:
+                # A signal delivered the interrupted record while the storage
+                # telemetry was being written; the record assembled before it
+                # is stale.
+                return
+            self._delivered = True
+            try:
+                self._write_record(record)
+            except BaseException:
+                self._delivered = False
+                raise
 
     def _write_record(self, record: dict[str, object]) -> None:
         """Append one record with a single ``O_APPEND`` write.
@@ -383,6 +408,11 @@ class DecisionLog:
         terminal record, because the delivery claims the run before it
         appends: a signal mask stops kernel delivery only to the thread that
         takes it, so the claim, not the mask, is what makes the record unique.
+
+        :meth:`_commit_terminal` documents the price of claiming first. A
+        signal that lands between the claim and the append can leave the run
+        with no finish record, which a reader already treats as an interrupted
+        run; recording two would be the worse outcome.
         """
         if self._delivered or self._disabled:
             return
@@ -397,23 +427,7 @@ class DecisionLog:
             signal_name=signal_name,
         )
         self._write_storage()
-        with self._terminal_commit():
-            if self._delivered:
-                # A signal delivered the interrupted record while the
-                # telemetry was being written; the record assembled before it
-                # is stale.
-                return
-            # Claim the run before appending, not after. A signal accepted by
-            # another thread is dispatched here at a bytecode boundary, which
-            # can fall between the append and a later flag write; claiming
-            # first makes that re-entrant ``finish`` a no-op. A failed append
-            # releases the claim so a later attempt can still record.
-            self._delivered = True
-            try:
-                self._write_record(record)
-            except BaseException:
-                self._delivered = False
-                raise
+        self._commit_terminal(record)
 
     def record_signal(self, signum: int) -> None:
         """Record an interrupted run before the signal is re-raised.

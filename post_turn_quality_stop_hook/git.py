@@ -291,11 +291,12 @@ def ensure_remote_branch_ref[TokenT](  # ruff:ignore[too-many-arguments]  # repo
     Returns
     -------
     tuple[bool, HookError | None, bool]
-        ``ok``, the failure, and whether a fetch ran to completion. A failed
-        on-demand fetch leaves the third value ``False``: nothing was fetched,
-        so a caller must not report a refresh that did not happen. An
-        already-present ref is normal with ``always_fetch`` off and reports
-        ``False`` as well.
+        ``ok``, the failure, and whether a fetch completed. ``ok`` is ``True``
+        only when ``refs/remotes/<remote>/<branch>`` is readable afterwards.
+        The third value is ``True`` only for a fetch that ran and succeeded:
+        ``always_fetch`` requests one but does not guarantee it, so a requested
+        fetch that fails or cannot launch is reported with ``False``, and an
+        already-present ref with ``always_fetch`` off reports ``False`` too.
 
     Notes
     -----

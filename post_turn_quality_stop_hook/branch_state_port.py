@@ -78,10 +78,11 @@ class BranchState(typ.Protocol):
         Returns
         -------
         tuple[str | None, HookError | None]
-            ``(commit, None)`` on success and ``(None, error)`` when the commit
-            could not be resolved. There is no benign ``None`` commit: a
-            repository always names one, so an absent value is always a
-            failure.
+            ``(commit, None)`` on success and ``(None, error)`` otherwise. A
+            repository on an unborn branch has no commit for ``HEAD`` to name,
+            so that case is an error too: no caller has a use for a benign
+            ``None`` commit, and reporting one would let a gate read an
+            unresolved checkout as an empty history.
 
         """
         ...
@@ -99,13 +100,16 @@ class BranchState(typ.Protocol):
         Returns
         -------
         tuple[bool, HookError | None, bool]
-            ``ok``, the failure, and whether the ref was fetched. ``ok`` is
-            ``True`` only when the ref is known to exist. A failed on-demand
-            fetch leaves the third value ``False``: nothing was fetched, so a
-            caller must not report a refresh that did not happen. The third
-            value says only that a fetch ran to completion, not that it was
-            needed, so ``(True, None, False)`` for an already-present ref is
-            normal.
+            ``ok``, the failure, and whether a fetch completed. ``ok`` is
+            ``True`` only when the ref is known to exist after the operation,
+            so a failed or unstarted fetch is answered with
+            ``(False, error, ...)`` because the ref is then unreadable. The
+            third value is ``True`` only for a fetch that ran and succeeded.
+            ``always_fetch`` requests a fetch but does not guarantee one: a
+            requested fetch that fails or cannot launch leaves the third value
+            ``False``. With on-demand fetching the value becomes ``True`` only
+            after a successful fetch, so ``(True, None, False)`` for an
+            already-present ref is normal.
 
         """
         ...
