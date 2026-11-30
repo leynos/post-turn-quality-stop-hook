@@ -72,7 +72,7 @@ reach a limit. Rejected.
 
 Keep one small JSON record per directory, mutate it under an exclusive
 operating-system lock, and commit writes through a temporary file and rename.
-The count then survives between hook processes and concurrent hooks serialise.
+The count then survives between hook processes and concurrent hooks serialize.
 
 ### Option C: A single shared counter file for all directories
 
@@ -83,7 +83,7 @@ Rejected.
 | Topic              | Option B: per-directory file | Option C: one global file |
 | ------------------ | ---------------------------- | ------------------------- |
 | Count isolation    | Per worked-in directory      | Shared across all stops   |
-| Concurrent writes  | Serialised per streak        | Serialised globally       |
+| Concurrent writes  | Serialized per streak        | Serialized globally       |
 | A pass resets      | Only its own directory       | Every directory           |
 | Disclosure of path | Only a hash is stored        | Only a hash is stored     |
 
