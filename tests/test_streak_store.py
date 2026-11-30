@@ -62,6 +62,10 @@ class TestDirectoryStreakId:
         assert first == ss.directory_streak_id(Path("/work/a"))
         assert first != ss.directory_streak_id(Path("/work/b"))
 
+    @pytest.mark.skipif(
+        os.name == "nt",
+        reason="Windows decodes file names with surrogatepass, not surrogateescape",
+    )
     def test_undecodable_directory_names_hash(self) -> None:
         """Surrogate-escaped bytes from non-UTF-8 names hash without error."""
         directory = Path(os.fsdecode(b"/work/caf\xe9"))
@@ -149,6 +153,50 @@ class TestStreakFile:
             ss.write_streak(path, 1)
 
         assert sorted(p.name for p in root.iterdir()) == [path.name]
+
+    def test_failed_write_removes_the_temporary_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A write that fails before the rename leaves no temporary file.
+
+        ``delete=False`` leaves cleanup to ``write_streak``, so a failing
+        write or close would otherwise orphan one ``.tmp`` file per failed
+        bookkeeping call.
+        """
+        root = tmp_path / "state"
+        root.mkdir()
+
+        class _DiskFullTemporaryFile:
+            """Stand in for ``NamedTemporaryFile`` on a full disk."""
+
+            def __init__(self, name: str) -> None:
+                """Create the temporary file that ``write_streak`` must remove."""
+                Path(name).touch()
+                self.name = name
+
+            def __enter__(self) -> _DiskFullTemporaryFile:
+                """Enter the context, as the real temporary file does."""
+                return self
+
+            def write(self, _text: str) -> int:
+                """Fail as a full disk does, before any bytes are written."""
+                message = "no space left on device"
+                raise OSError(errno.ENOSPC, message)
+
+            def __exit__(self, *_exc: object) -> bool:
+                """Let the write failure propagate."""
+                return False
+
+        monkeypatch.setattr(
+            ss.tempfile,
+            "NamedTemporaryFile",
+            lambda *_args, **_kwargs: _DiskFullTemporaryFile(str(root / "streak.tmp")),
+        )
+
+        with pytest.raises(OSError, match=r".+"):
+            ss.write_streak(root / "streak.json", 1)
+
+        assert list(root.iterdir()) == [], "the temporary file must be removed"
 
 
 class TestFileStreakStore:

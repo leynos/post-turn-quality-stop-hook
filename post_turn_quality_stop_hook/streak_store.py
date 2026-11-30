@@ -114,17 +114,28 @@ def write_streak(path: Path, count: int) -> None:
 
     Writing to a sibling temporary file and renaming it means a reader that
     takes no lock sees either the old or the new count, never a torn file.
+
+    The temporary file is created with ``delete=False`` so the rename can
+    commit it. That leaves cleanup to this function, so a write or close that
+    fails before the rename also removes it: otherwise every failed
+    bookkeeping call would orphan another ``.tmp`` file in the state
+    directory. The failure that prompted the cleanup is the one that
+    propagates, because an error removing the temporary file says nothing
+    about the write that failed.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
-    ) as handle:
-        handle.write(json.dumps({"consecutive_failures": count}))
-    temporary = Path(handle.name)
+    temporary: Path | None = None
     try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
+        ) as handle:
+            temporary = Path(handle.name)
+            handle.write(json.dumps({"consecutive_failures": count}))
         temporary.replace(path)
-    except OSError:
-        temporary.unlink(missing_ok=True)
+    except BaseException:
+        if temporary is not None:
+            with contextlib.suppress(OSError):
+                temporary.unlink(missing_ok=True)
         raise
 
 
