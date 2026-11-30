@@ -71,6 +71,10 @@ class FakeBranchState:
         self.ancestor_error = ancestor_error
         self.remote_error = remote_error
         self.calls: list[str] = []
+        #: The ref each ``merge_base`` question named, in call order. The
+        #: ``calls`` log records the pinned commit, so this list is what proves
+        #: which ref was compared.
+        self.merge_base_refs: list[str] = []
 
     def current_branch(self) -> tuple[str | None, HookError | None]:
         """Return the prepared branch answer, or the next scripted one."""
@@ -103,8 +107,8 @@ class FakeBranchState:
     def merge_base(
         self, ref: str, *, commit: str = "HEAD"
     ) -> tuple[str | None, HookError | None]:
-        """Return the prepared merge base and record the pinned commit."""
-        del ref
+        """Return the prepared merge base and record the ref and pinned commit."""
+        self.merge_base_refs.append(ref)
         self.calls.append(f"merge_base:{commit}")
         return self.merged, self.merge_error
 

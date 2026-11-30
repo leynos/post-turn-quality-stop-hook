@@ -2298,6 +2298,79 @@ class TestPrRebaseCheck:
         ], f"a moved checkout must be recorded as a skip, got {observer.decisions!r}"
         assert capsys.readouterr().out == "", "a moved checkout prints nothing"
 
+    def test_the_base_is_the_reported_commit_not_the_moved_tracking_ref(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A fetch that moves the tracking ref cannot turn a block into a pass.
+
+        The lookup reports base ``B``, and the fetch advances
+        ``refs/remotes/origin/main`` to ``C``. A merge base computed from the
+        tracking ref would be ``C``, and asking whether ``C`` is an ancestor of
+        ``B`` answers no, which would record a verified pass although the
+        branch does not contain ``B``. Both sides must therefore name ``B``.
+        """
+        observer = _RecordingObserver()
+        branch_state = FakeBranchState(ancestor=True)
+
+        rc = pipeline_mod.pr_rebase_check(
+            REPO,
+            self._state(),
+            state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
+            observer=observer,
+            ports=gate_ports(
+                branch_state,
+                summary=pull_request(base_oid="reported-base"),
+                available=frozenset({"check-fmt", "lint", "typecheck"}),
+            ),
+        )
+
+        assert rc == 0
+        assert branch_state.merge_base_refs == ["reported-base"], (
+            "the reported base commit must be the merge-base ref, got "
+            f"{branch_state.merge_base_refs!r}"
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["decision"] == "block", (
+            f"expected the ahead base to block but got {payload['decision']!r}"
+        )
+
+    def test_a_checkout_that_moves_during_the_target_read_is_a_skip(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The captured checkout is compared again after target enumeration.
+
+        Reading the targets runs a command, so the worktree can switch branch
+        while the block is being prepared. The block would then name facts for
+        a branch the worktree has left, so the gate must record a skip instead.
+        The scripted answers let the checkout move only on the reread that
+        follows enumeration: the earlier guard reads "feature" three times,
+        and the fourth read is the one the new check makes.
+        """
+        observer = _RecordingObserver()
+        branch_state = FakeBranchState(
+            ancestor=True,
+            branches=["feature", "feature", "feature", "other"],
+        )
+
+        rc = pipeline_mod.pr_rebase_check(
+            REPO,
+            self._state(),
+            state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
+            observer=observer,
+            ports=self._ports(branch_state=branch_state),
+        )
+
+        assert rc == 0
+        assert observer.decisions == [
+            (
+                "pr_rebase",
+                "skip",
+                "the checkout changed during the pull request check",
+                None,
+            )
+        ], f"a checkout moved during enumeration must skip, got {observer.decisions!r}"
+        assert capsys.readouterr().out == "", "a moved checkout prints nothing"
+
     def test_an_unreadable_commit_is_a_skip(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:

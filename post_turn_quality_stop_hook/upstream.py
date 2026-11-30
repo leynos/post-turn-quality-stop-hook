@@ -133,13 +133,14 @@ def _delete_temp_ref(
         )
         return
     if deleted.returncode != 0:
-        # The ref name is ours and safe to report. Git's own diagnostics are
-        # not reported verbatim: a hook it ran may have repeated a credential.
-        detail = redact_text_safely(deleted.stderr.strip())
+        # The ref name is ours and safe to report, and the exit status is a
+        # fixed fact. Git's own diagnostics are never included: the warning
+        # channel is operator-facing, and a hook the deletion ran can print
+        # anything, which redaction cannot reliably remove. The durable record
+        # does not receive this warning, so it needs no change.
         on_warning(
             "unpushed gate could not delete the temporary fetch ref "
-            f"{temp_ref}: "
-            f"{detail if detail is not None else 'the error could not be shown safely'}"
+            f"{temp_ref}: git update-ref exited with status {deleted.returncode}"
         )
 
 

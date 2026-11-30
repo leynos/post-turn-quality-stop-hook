@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
+import typing as typ
 from pathlib import Path
 from unittest import mock
 
 from post_turn_quality_stop_hook import git as git_mod
 from post_turn_quality_stop_hook import process as process_mod
+
+if typ.TYPE_CHECKING:
+    from post_turn_quality_stop_hook.observer import CommandToken
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -25,6 +29,24 @@ def _completed(
 
 REPO = Path("/fake/repo")
 URL_REMOTE = "https://example.invalid/hub.git"
+
+
+class _RecordingFetchObserver:
+    """Fetch observer that records each callback it receives."""
+
+    def __init__(self) -> None:
+        """Start with no recorded callbacks."""
+        self.starts = 0
+        self.finishes: list[tuple[CommandToken | None, int]] = []
+
+    def fetch_started(self) -> CommandToken | None:
+        """Count one fetch start and return no token."""
+        self.starts += 1
+        return None
+
+    def fetch_finished(self, token: CommandToken | None, exit_code: int) -> None:
+        """Record one fetch finish with its token and status."""
+        self.finishes.append((token, exit_code))
 
 
 class TestHasUncommittedChanges:
@@ -176,6 +198,53 @@ class TestHasUncommittedChanges:
 # ---------------------------------------------------------------------------
 # get_upstream_ref
 # ---------------------------------------------------------------------------
+
+
+class TestFetchRemoteBranchLaunchFailure:
+    """A fetch whose transport cannot start still finishes its observation."""
+
+    def test_a_launch_oserror_finishes_the_observation(self) -> None:
+        """An ``OSError`` while starting Git is a failed fetch, not an escape.
+
+        The start is already reported when Git is launched, so an exception
+        here would leave an unmatched command in the log and would reach the
+        pull-request gate as an exception rather than a failed-fetch answer.
+        The launch failure is reported with the documented synthetic value.
+        """
+        observer = _RecordingFetchObserver()
+
+        with mock.patch.object(
+            git_mod, "run", side_effect=PermissionError("git lost its execute bit")
+        ):
+            ok, error = git_mod.fetch_remote_branch(
+                REPO, "origin", "main", observer=observer
+            )
+
+        assert ok is False
+        assert error is not None, "a launch failure must be reported"
+        assert "could not be started" in str(error)
+        assert observer.starts == 1
+        assert observer.finishes == [(None, git_mod.FETCH_LAUNCH_FAILURE_STATUS)], (
+            "a launch failure must finish the observation with the synthetic"
+            f" status, got {observer.finishes!r}"
+        )
+
+    def test_a_started_fetch_keeps_its_own_return_code(self) -> None:
+        """A Git that ran and failed reports its real status, not the sentinel."""
+        observer = _RecordingFetchObserver()
+
+        with mock.patch.object(
+            git_mod, "run", return_value=_completed(1, stderr="fatal: offline")
+        ):
+            ok, error = git_mod.fetch_remote_branch(
+                REPO, "origin", "main", observer=observer
+            )
+
+        assert ok is False
+        assert error is not None
+        assert observer.finishes == [(None, 1)], (
+            f"a started fetch must report its own status, got {observer.finishes!r}"
+        )
 
 
 class TestGetUpstreamRef:

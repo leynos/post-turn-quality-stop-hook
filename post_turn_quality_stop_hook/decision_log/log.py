@@ -203,8 +203,17 @@ class DecisionLog:
         with self._terminal_commit():
             if self._delivered:
                 return
-            self._write_record(self._run.finish(decision="disabled"))
+            # Claim the run before appending, for the same reason ``finish``
+            # does: a signal dispatched from another thread can run between an
+            # append and a later flag write, and the claim is what keeps the
+            # terminal record unique. ``_disabled`` is published only after
+            # the append, because it is what stops the writer itself.
             self._delivered = True
+            try:
+                self._write_record(self._run.finish(decision="disabled"))
+            except BaseException:
+                self._delivered = False
+                raise
             self._disabled = True
 
     def set_correlation(self, fields: cabc.Mapping[str, object]) -> None:
@@ -367,9 +376,13 @@ class DecisionLog:
         """Write storage telemetry and the finish record once.
 
         A terminal record is delivered at most once. The record itself is
-        assembled first, then delivered; a signal that arrives during that
-        delivery re-enters here and writes an ``interrupted`` record instead of
-        returning because the run was already marked finished.
+        assembled first, then delivered. A signal that arrives before the
+        delivery begins re-enters here and writes an ``interrupted`` record,
+        which then makes this call return. A signal dispatched from another
+        thread while the delivery is already under way cannot open a second
+        terminal record, because the delivery claims the run before it
+        appends: a signal mask stops kernel delivery only to the thread that
+        takes it, so the claim, not the mask, is what makes the record unique.
         """
         if self._delivered or self._disabled:
             return
@@ -390,8 +403,17 @@ class DecisionLog:
                 # telemetry was being written; the record assembled before it
                 # is stale.
                 return
-            self._write_record(record)
+            # Claim the run before appending, not after. A signal accepted by
+            # another thread is dispatched here at a bytecode boundary, which
+            # can fall between the append and a later flag write; claiming
+            # first makes that re-entrant ``finish`` a no-op. A failed append
+            # releases the claim so a later attempt can still record.
             self._delivered = True
+            try:
+                self._write_record(record)
+            except BaseException:
+                self._delivered = False
+                raise
 
     def record_signal(self, signum: int) -> None:
         """Record an interrupted run before the signal is re-raised.

@@ -55,12 +55,20 @@ class TestTempRefCleanup:
             "a failed cleanup must not invalidate a successful comparison"
         )
         assert any(
-            temp_ref in message and "reference transaction rejected" in message
-            for message in warnings
-        ), "a failed deletion must name the leftover ref and its reason"
+            temp_ref in message and "status 1" in message for message in warnings
+        ), "a failed deletion must name the leftover ref and its fixed reason"
+        assert not any("reference transaction rejected" in m for m in warnings), (
+            "Git's own diagnostics must stay out of the operator warning"
+        )
 
-    def test_delete_temp_ref_withholds_unsafe_cleanup_diagnostics(self) -> None:
-        """A hook's unsafe diagnostic is replaced, but the ref name is kept."""
+    def test_delete_temp_ref_keeps_git_stderr_out_of_the_warning(self) -> None:
+        """Git's own cleanup diagnostics never reach the operator channel.
+
+        The deletion runs the repository's ``reference-transaction`` hook,
+        which can print anything. The warning therefore names the leftover ref
+        and a fixed reason, and redaction is never relied on to make arbitrary
+        hook output safe.
+        """
         warnings: list[str] = []
         temp_ref = f"{upstream_mod._TEMP_FETCH_REF_PREFIX}/deadbeef"
         malformed = "https://user:pa/ss@example.invalid/repo.git"
@@ -75,14 +83,17 @@ class TestTempRefCleanup:
         assert any(temp_ref in message for message in messages), (
             f"a failed deletion must name the leftover ref, got {messages!r}"
         )
-        assert any("could not be shown safely" in message for message in messages), (
-            f"withheld diagnostics must say so, got {messages!r}"
+        assert any("status 1" in message for message in messages), (
+            f"the fixed reason must name the exit status, got {messages!r}"
         )
         assert not any("pa/ss" in message for message in messages), (
-            "a credential fragment must not reach the log"
+            "a credential fragment must not reach the warning"
         )
         assert not any(malformed in message for message in messages), (
-            "the unsafe URL must not reach the log"
+            "the unsafe URL must not reach the warning"
+        )
+        assert not any("hook saw" in message for message in messages), (
+            "Git's stderr text must not reach the warning at all"
         )
 
     def test_delete_temp_ref_bounds_the_cleanup_command(self) -> None:

@@ -3,21 +3,21 @@
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import inspect
 import io
 import os
 import typing as typ
+from pathlib import Path
 from unittest import mock
-
-if typ.TYPE_CHECKING:
-    from pathlib import Path
 
 import pytest
 from decision_log_support import _finish_record, _read_records
 
-from post_turn_quality_stop_hook import git as git_mod
+from post_turn_quality_stop_hook import disk_probe as probe_mod
 from post_turn_quality_stop_hook import hook
-from post_turn_quality_stop_hook.config import Config
+from post_turn_quality_stop_hook import preparation_git as preparation_git_mod
+from post_turn_quality_stop_hook.config import DEFAULT_MIN_FREE_MB, Config
 from post_turn_quality_stop_hook.errors import HookError
 from post_turn_quality_stop_hook.repository_git import GitRepositoryOperations
 from post_turn_quality_stop_hook.state import StopCheckOptions
@@ -26,6 +26,8 @@ from post_turn_quality_stop_hook.state import StopCheckOptions
 # used to prove that an override is read from the supplied mapping.
 DEFAULT_MAX_OUT = 12000
 OVERRIDDEN_MAX_OUT = 500
+# Threshold used to prove that the free-space floor is read from the mapping.
+OVERRIDDEN_MIN_FREE_MB = 250
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -46,9 +48,35 @@ def _chdir_with_package_stub(monkeypatch: pytest.MonkeyPatch, target: Path) -> N
     monkeypatch.chdir(target)
 
 
+class _JumpingClock:
+    """Clock that reads ``start`` once and ``start + elapsed`` thereafter.
+
+    Modelling one jump keeps the recorded duration exact however many times
+    the log samples the clock in between, which a per-call step would not.
+    """
+
+    def __init__(self, *, start: float, elapsed: float) -> None:
+        """Store the first reading and the reading every later call returns."""
+        self._start = start
+        self._after = start + elapsed
+        self._readings = 0
+
+    def wall(self) -> dt.datetime:
+        """Return a fixed wall-clock reading."""
+        return dt.datetime(2026, 11, 6, tzinfo=dt.UTC)
+
+    def monotonic(self) -> float:
+        """Return the start once, then the advanced reading."""
+        self._readings += 1
+        return self._start if self._readings == 1 else self._after
+
+    def sleep(self, seconds: float) -> None:
+        """Record no wait, so a retry loop cannot spin on this clock."""
+        del seconds
+
+
 # ---------------------------------------------------------------------------
 # parse_bool_env
-
 # ---------------------------------------------------------------------------
 
 
@@ -254,6 +282,46 @@ class TestFallbackStartDir:
             f"expected the configured directory but got {result!r}"
         )
 
+    def test_a_relative_project_dir_is_anchored_to_the_snapshot(self) -> None:
+        """A relative CLAUDE_PROJECT_DIR resolves against the captured cwd.
+
+        ``Path.resolve`` would anchor it to the live working directory. The
+        snapshot records the directory the process had at startup, so the
+        same configured string must resolve there and nowhere else.
+        """
+        result = hook._fallback_start_dir(
+            self._snapshot({"CLAUDE_PROJECT_DIR": "checkout"}, cwd=hook.Path("/a"))
+        )
+
+        assert result == hook.Path("/a/checkout"), (
+            f"expected the snapshot-anchored directory but got {result!r}"
+        )
+
+    def test_a_moved_working_directory_does_not_move_the_fallback(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cwd changed after the snapshot cannot change the resolved fallback."""
+        captured = tmp_path / "a"
+        captured.mkdir()
+        (captured / "checkout").mkdir()
+        elsewhere = tmp_path / "b"
+        elsewhere.mkdir()
+        (elsewhere / "checkout").mkdir()
+        snapshot = self._snapshot({"CLAUDE_PROJECT_DIR": "checkout"}, cwd=captured)
+
+        resolved = hook._fallback_start_dir(snapshot)
+        # Simulate the embedding process changing directory while stdin waits.
+        monkeypatch.chdir(elsewhere)
+        again = hook._fallback_start_dir(snapshot)
+
+        assert resolved == captured / "checkout", (
+            f"expected the captured directory but got {resolved!r}"
+        )
+        assert again == resolved, (
+            "a later read of the same snapshot must resolve the same directory,"
+            f" got {again!r}"
+        )
+
     def test_a_removed_working_directory_falls_back_to_empty(self) -> None:
         """Check an unreadable snapshot directory yields the empty path."""
         assert hook._fallback_start_dir(self._snapshot(cwd=None)) == hook.Path(), (
@@ -357,6 +425,36 @@ class TestParseEnvInjection:
         assert options.make_bin == "make", (
             f"expected make_bin 'make' but got {options.make_bin!r}"
         )
+        assert options.min_free_mb == DEFAULT_MIN_FREE_MB, (
+            f"expected min_free_mb {DEFAULT_MIN_FREE_MB} but got "
+            f"{options.min_free_mb!r}"
+        )
+        assert options.temp_dirs == (), (
+            f"expected no temporary candidates for an isolated mapping but got "
+            f"{options.temp_dirs!r}"
+        )
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("0", 0),
+            ("1", 1),
+            (" 250 ", OVERRIDDEN_MIN_FREE_MB),
+            ("-5", DEFAULT_MIN_FREE_MB),
+            ("abc", DEFAULT_MIN_FREE_MB),
+            ("", DEFAULT_MIN_FREE_MB),
+        ],
+    )
+    def test_free_space_threshold_accepts_zero_and_falls_back_on_invalid_input(
+        self, value: str, expected: int
+    ) -> None:
+        """Zero disables the probe; negative and malformed floors use the default."""
+        _base, options = hook.parse_env(environ={"POST_TURN_MIN_FREE_MB": value})
+
+        assert options.min_free_mb == expected, (
+            f"expected min_free_mb {expected} for {value!r} "
+            f"but got {options.min_free_mb!r}"
+        )
 
     def test_partial_mapping_only_overrides_named_values(self) -> None:
         """Unnamed settings keep their defaults in a partial mapping."""
@@ -372,7 +470,7 @@ class TestParseEnvInjection:
             f"expected build_driver 'auto' but got {options.build_driver!r}"
         )
 
-    def test_all_six_overrides_are_read_from_the_mapping(self) -> None:
+    def test_all_eight_overrides_are_read_from_the_mapping(self) -> None:
         """Every documented environment knob comes from the supplied mapping."""
         base_ref, options = hook.parse_env(
             environ={
@@ -382,6 +480,8 @@ class TestParseEnvInjection:
                 "POST_TURN_BUILD_DRIVER": "netsuke",
                 "POST_TURN_NETSUKE_BIN": "/opt/bin/netsuke",
                 "POST_TURN_MAKE_BIN": "/opt/bin/make",
+                "POST_TURN_MIN_FREE_MB": "250",
+                "CLAUDE_CODE_TMPDIR": "/claude/tmp",
             }
         )
 
@@ -400,6 +500,14 @@ class TestParseEnvInjection:
         )
         assert options.make_bin == "/opt/bin/make", (
             f"expected make_bin '/opt/bin/make' but got {options.make_bin!r}"
+        )
+        assert options.min_free_mb == OVERRIDDEN_MIN_FREE_MB, (
+            f"expected min_free_mb {OVERRIDDEN_MIN_FREE_MB} "
+            f"but got {options.min_free_mb!r}"
+        )
+        assert options.temp_dirs == (Path("/claude/tmp"),), (
+            f"expected the Claude Code temporary directory but got "
+            f"{options.temp_dirs!r}"
         )
 
     def test_missing_and_empty_values_remain_distinct(self) -> None:
@@ -470,6 +578,28 @@ class TestParseEnvInjection:
             f"expected max_out {expected} for {value!r} but got {options.max_out!r}"
         )
 
+    def test_build_temp_dir_preserves_significant_spaces(self) -> None:
+        """The build's TMPDIR value is kept byte for byte."""
+        _base, options = hook.parse_env(environ={"TMPDIR": "scratch "})
+
+        assert options.build_temp_dir == Path("scratch "), (
+            f"expected the trailing space to survive but got {options.build_temp_dir!r}"
+        )
+        assert Path("scratch ") in options.temp_dirs, (
+            f"expected the directory list to keep the value but got "
+            f"{options.temp_dirs!r}"
+        )
+
+    def test_zero_threshold_does_not_resolve_temporary_directories(self) -> None:
+        """A disabled pre-check performs no temporary-directory probing."""
+        with mock.patch.object(hook, "resolve_temp_dirs") as resolve:
+            _base, options = hook.parse_env(environ={"POST_TURN_MIN_FREE_MB": "0"})
+
+        resolve.assert_not_called()
+        assert options.temp_dirs == (), (
+            f"expected no temporary candidates but got {options.temp_dirs!r}"
+        )
+
     def test_config_can_be_passed_positionally_or_by_keyword(self) -> None:
         """Both supported config call forms retain the supplied Config."""
         config = Config(gate_pr_rebase=False)
@@ -530,8 +660,17 @@ class TestMain:
             mock.patch("sys.argv", ["post-turn-quality-stop-hook"]),
             mock.patch("sys.stdin", io.StringIO("")),
             mock.patch("shutil.which", return_value="/usr/bin/git"),
+            # ``load_runtime_config`` calls the ``repo_root`` that ``hook``
+            # imported, and the pipeline reaches Git through the preparation
+            # adapter, so both bindings are stubbed. Neither path may start a
+            # real Git process for a directory that is not a repository.
             mock.patch.object(
-                git_mod,
+                hook,
+                "repo_root",
+                return_value=(None, HookError("repo_root", "not a git repository")),
+            ),
+            mock.patch.object(
+                preparation_git_mod.git,
                 "repo_root",
                 return_value=(None, HookError("repo_root", "not a git repository")),
             ),
@@ -552,7 +691,19 @@ class TestMain:
             mock.patch("sys.argv", ["post-turn-quality-stop-hook"]),
             mock.patch("sys.stdin", io.StringIO("")),
             mock.patch("shutil.which", return_value="/usr/bin/git"),
-            mock.patch.object(git_mod, "repo_root", return_value=(None, "not a repo")),
+            # Both repository-root bindings are stubbed, as above: a typed
+            # error keeps the missing-repository answer a decision rather than
+            # a real Git probe.
+            mock.patch.object(
+                hook,
+                "repo_root",
+                return_value=(None, HookError("repo_root", "not a git repository")),
+            ),
+            mock.patch.object(
+                preparation_git_mod.git,
+                "repo_root",
+                return_value=(None, HookError("repo_root", "not a git repository")),
+            ),
         ):
             rc = hook.main()
         assert rc == 0, f"expected exit 0 but got {rc!r}"
@@ -681,6 +832,40 @@ class TestMain:
         )
         assert finish["exit_code"] == 0
         assert finish["block_reason"] == "invalid command line or configuration"
+
+    def test_the_supplied_clock_measures_the_start_and_the_finish(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An injected clock times both ends of the run.
+
+        ``main`` reads its start timestamp from the supplied clock. The log
+        must finish on that same clock: measuring the finish with the system
+        clock instead would subtract the injected reading from an unrelated
+        one, so the recorded duration would describe neither.
+        """
+        _chdir_with_package_stub(monkeypatch, tmp_path)
+        clock = _JumpingClock(start=10.0, elapsed=2.0)
+
+        with (
+            mock.patch("sys.argv", ["post-turn-quality-stop-hook"]),
+            mock.patch("sys.stdin", io.StringIO("{}")),
+            mock.patch.object(hook, "parse_cli_args", return_value=hook.CliOptions()),
+            mock.patch.object(hook, "parse_hook_input", return_value=hook.HookInput()),
+            mock.patch.object(hook, "run_stop_checks", return_value=0),
+            mock.patch.object(hook, "load_runtime_config", return_value=Config()),
+        ):
+            rc = hook.main(clock=clock)
+
+        assert rc == 0
+        finish = _finish_record(_read_records(tmp_path / "xdg-state"))
+        expected_duration_ms = 2000
+        assert finish["duration_ms"] == expected_duration_ms, (
+            "the injected clock advances two seconds between the start and the"
+            " finish, so the duration must be 2000 ms, got "
+            f"{finish['duration_ms']!r}"
+        )
 
     def test_invalid_cli_prints_before_the_log_run_is_opened(
         self,
@@ -1068,6 +1253,56 @@ class TestMain:
         )
         assert options.config == config, (
             f"expected the loaded config but got {options.config!r}"
+        )
+
+    def test_low_temporary_space_allows_the_stop(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A full temporary volume skips the gates and prints a notice."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        full_temp = tmp_path / "full-temp"
+        full_temp.mkdir()
+        # Set every knob the case depends on: an ambient POST_TURN_MIN_FREE_MB
+        # of 0, or an ambient TMPDIR on another volume, would change the path.
+        monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(full_temp))
+        monkeypatch.delenv("TMPDIR", raising=False)
+        monkeypatch.setenv("POST_TURN_MIN_FREE_MB", "100")
+
+        def disk_usage(path: Path) -> object:
+            """Report an empty volume for the temporary directory only."""
+            free = 0 if path == full_temp else 1024**4
+            return type("Usage", (), {"total": free, "used": 0, "free": free})()
+
+        with (
+            mock.patch.object(hook, "parse_cli_args", return_value=hook.CliOptions()),
+            mock.patch.object(hook, "parse_hook_input", return_value=hook.HookInput()),
+            mock.patch.object(hook, "resolve_start_cwd", return_value=repo),
+            mock.patch.object(hook, "repo_root", return_value=(repo, None)),
+            # The pipeline reaches Git through the preparation adapter, so the
+            # executable probe and the root query are the adapter's bindings
+            # rather than module attributes on ``pipeline``.
+            mock.patch.object(
+                preparation_git_mod, "is_executable_available", return_value=True
+            ),
+            mock.patch.object(
+                preparation_git_mod.git, "repo_root", return_value=(repo, None)
+            ),
+            mock.patch.object(probe_mod.shutil, "disk_usage", disk_usage),
+        ):
+            rc = hook.main()
+
+        captured = capsys.readouterr()
+        assert rc == 0, f"expected exit 0 but got {rc!r}"
+        assert captured.out == "", "expected no blocking payload on stdout"
+        assert "quality gates skipped" in captured.err, (
+            f"expected the skip notice on stderr but got {captured.err!r}"
+        )
+        assert str(full_temp) in captured.err, (
+            f"expected the filled volume in the notice but got {captured.err!r}"
         )
 
 

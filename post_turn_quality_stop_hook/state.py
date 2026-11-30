@@ -12,7 +12,8 @@ from __future__ import annotations
 import dataclasses
 import typing as typ
 
-from post_turn_quality_stop_hook.config import Config
+from post_turn_quality_stop_hook import failure_policy
+from post_turn_quality_stop_hook.config import DEFAULT_MIN_FREE_MB, Config
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -242,16 +243,38 @@ class PreparationReady:
 
 @dataclasses.dataclass(slots=True, frozen=True)
 class PreparationStop:
-    """Preparation found a non-repository directory and must exit quietly.
+    """Preparation decided the stop must be allowed without blocking.
+
+    The usual case is a non-repository directory, which exits quiet. A
+    free-space short-circuit fills ``notice`` so the operator learns why the
+    quality gates did not run.
 
     Attributes
     ----------
     state
         Reporting snapshot assembled before the stop.
+    notice
+        Operator-facing explanation written to stderr, or ``None`` for a
+        quiet exit.
 
     """
 
     state: HookState
+    notice: str | None = None
+
+
+@dataclasses.dataclass(slots=True, frozen=True)
+class QualityStop:
+    """Quality evaluation was indeterminate and the stop must be allowed.
+
+    Attributes
+    ----------
+    notice
+        Operator-facing explanation written to stderr.
+
+    """
+
+    notice: str
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -362,11 +385,25 @@ class QualityEvaluation:
     error: HookError | None = None
 
     @property
+    def failures(self) -> tuple[CommandResult | HookError, ...]:
+        """Every recorded failure, with the evaluation error first."""
+        return failure_policy.failures(self.commands, self.error)
+
+    @property
+    def indeterminate(self) -> bool:
+        """Whether every failure reports disk exhaustion.
+
+        Disk exhaustion is not a verdict on the change: the agent cannot free
+        space, so re-prompting it would loop. A run with no failures is not
+        indeterminate, and one ordinary failure among exhausted ones keeps
+        the ordinary failure's authority to block.
+        """
+        return failure_policy.is_indeterminate(self.commands, self.error)
+
+    @property
     def blocked(self) -> bool:
         """Whether the evaluation must block the hook."""
-        if self.error is not None:
-            return True
-        return any(command.exit_code != 0 for command in self.commands)
+        return failure_policy.is_blocked(self.commands, self.error)
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -389,6 +426,25 @@ class StopCheckOptions:
         Executable used when running Netsuke.
     make_bin
         Executable used when running Make.
+    min_free_mb
+        Free-space floor, in mebibytes, for the repository and temporary
+        volumes. Zero disables the free-space probe.
+    temp_dirs
+        Temporary directories whose volumes are probed, in probe order. Empty
+        means no temporary directory could be determined, so only the
+        repository volume is measured.
+    build_temp_dir
+        The directory named by ``TMPDIR`` for the build, when set. Only this
+        value decides whether the build falls back to a platform directory.
+    environ
+        Environment snapshot the invocation read before it waited for its
+        payload. Driver probes, target enumeration, and build commands run
+        with this view, so a ``PATH`` the process changes mid-run cannot make
+        one step disagree with the next. ``None`` resolves the live process
+        environment, which keeps a direct caller working.
+    environment_home
+        Home directory the child's tool directories are added beneath.
+        ``None`` uses the ``HOME`` the supplied environment names.
 
     """
 
@@ -399,3 +455,8 @@ class StopCheckOptions:
     build_driver: str = "auto"
     netsuke_bin: str = "netsuke"
     make_bin: str = "make"
+    min_free_mb: int = DEFAULT_MIN_FREE_MB
+    temp_dirs: tuple[Path, ...] = ()
+    build_temp_dir: Path | None = None
+    environ: cabc.Mapping[str, str] | None = None
+    environment_home: Path | None = None

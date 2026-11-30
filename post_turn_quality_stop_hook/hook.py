@@ -41,9 +41,15 @@ from post_turn_quality_stop_hook.branch_state_port import (
     BranchGatePorts,
     TargetAvailability,
 )
-from post_turn_quality_stop_hook.config import Config, ConfigError, load_config
+from post_turn_quality_stop_hook.config import (
+    DEFAULT_MIN_FREE_MB,
+    Config,
+    ConfigError,
+    load_config,
+)
 from post_turn_quality_stop_hook.decision_log.clock import SystemClock
 from post_turn_quality_stop_hook.diagnostics import warn
+from post_turn_quality_stop_hook.disk_probe import resolve_temp_dirs
 from post_turn_quality_stop_hook.driver import BuildDriver, get_build_targets
 from post_turn_quality_stop_hook.fetch_observation import ObserverFetchObserver
 from post_turn_quality_stop_hook.formatting import emit_block_payload
@@ -110,6 +116,17 @@ def parse_bool_env(value: str) -> bool:
     return value.strip().lower() in TRUTHY_VALUES
 
 
+def _parse_non_negative_int(value: str, default: int) -> int:
+    """Parse a non-negative integer, falling back to ``default``."""
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):  # fmt: skip
+        return default
+    if parsed < 0:
+        return default
+    return parsed
+
+
 def parse_max_output(value: str, default: int = 12000) -> int:
     """Parse the max output character limit.
 
@@ -126,13 +143,26 @@ def parse_max_output(value: str, default: int = 12000) -> int:
         Maximum number of output characters to capture.
 
     """
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):  # fmt: skip
-        return default
-    if parsed < 0:
-        return default
-    return parsed
+    return _parse_non_negative_int(value, default)
+
+
+def parse_min_free_mb(value: str, default: int = DEFAULT_MIN_FREE_MB) -> int:
+    """Parse the free-space floor in mebibytes.
+
+    Parameters
+    ----------
+    value
+        Raw environment value.
+    default
+        Fallback value when parsing fails.
+
+    Returns
+    -------
+    int
+        Free-space floor. Zero is valid and disables the probe.
+
+    """
+    return _parse_non_negative_int(value, default)
 
 
 def parse_env(
@@ -149,7 +179,9 @@ def parse_env(
     environ
         Environment mapping to read. The caller supplies the snapshot the
         composition edge read, so configuration never depends on a process
-        global a test would have to patch.
+        global a test would have to patch. Temporary-directory candidates are
+        read from this mapping too: the snapshot never falls back to process
+        state, so it returns no candidate when it names none.
 
     Returns
     -------
@@ -157,6 +189,12 @@ def parse_env(
         Base ref string and runtime options.
 
     """
+    min_free_mb = parse_min_free_mb(
+        environ.get("POST_TURN_MIN_FREE_MB", str(DEFAULT_MIN_FREE_MB))
+    )
+    # Preserve the value byte for byte: a trailing space is a legal directory
+    # character and the directory list keeps it too.
+    tmpdir_value = environ.get("TMPDIR", "")
     return environ.get("POST_TURN_BASE_REF", "origin/main"), StopCheckOptions(
         always_fetch=parse_bool_env(environ.get("POST_TURN_ALWAYS_FETCH", "")),
         max_out=parse_max_output(
@@ -166,6 +204,16 @@ def parse_env(
         build_driver=environ.get("POST_TURN_BUILD_DRIVER", "auto"),
         netsuke_bin=environ.get("POST_TURN_NETSUKE_BIN", "netsuke"),
         make_bin=environ.get("POST_TURN_MAKE_BIN", "make"),
+        min_free_mb=min_free_mb,
+        # A zero floor disables the probe, so resolving temporary directories
+        # (and probing one for writability) would be wasted work on the entry
+        # path.
+        temp_dirs=resolve_temp_dirs(environ) if min_free_mb > 0 else (),
+        build_temp_dir=Path(tmpdir_value) if tmpdir_value.strip() else None,
+        # Driver probes, target enumeration, and build commands all run with
+        # this snapshot, so a ``PATH`` the process changes mid-run cannot
+        # split what the executable probe found from what a command launches.
+        environ=environ,
     )
 
 
@@ -267,13 +315,25 @@ def resolve_start_cwd(hook_input: HookInput, fallback: Path) -> Path:
     return fallback
 
 
-def _configured_start_dir(environ: typ.Mapping[str, str]) -> Path | None:
-    """Return ``CLAUDE_PROJECT_DIR`` when the environment names one."""
+def _configured_start_dir(
+    environ: typ.Mapping[str, str], *, cwd: Path | None
+) -> Path | None:
+    """Resolve ``CLAUDE_PROJECT_DIR`` against the snapshot's working directory.
+
+    A relative value is anchored to the working directory the snapshot
+    captured, never to the live one. ``Path.resolve`` would consult the live
+    working directory, so an embedding process that changes directory while
+    the hook waits for its payload could otherwise resolve the same configured
+    string to two different directories.
+    """
     configured = environ.get("CLAUDE_PROJECT_DIR")
     if not configured:
         return None
+    value = Path(configured)
     try:
-        return Path(configured).resolve()
+        if not value.is_absolute() and cwd is not None:
+            value = cwd / value
+        return value.resolve()
     except OSError:
         return None
 
@@ -287,8 +347,12 @@ def _fallback_start_dir(process: ProcessSnapshot) -> Path:
     not prevent the hook from using it. An unreadable working directory is
     answered with ``Path()``, because the result is only used when the payload
     names neither ``cwd`` nor ``project_dir``.
+
+    The result is resolved here, from the snapshot alone, so the caller can
+    resolve it once and use that one directory for the start record, the
+    configuration load, and the pipeline.
     """
-    configured = _configured_start_dir(process.environ)
+    configured = _configured_start_dir(process.environ, cwd=process.cwd)
     if configured is not None:
         return configured
     return process.cwd or Path()
@@ -307,7 +371,9 @@ def _log_start_dir(process: ProcessSnapshot) -> Path:
     return _fallback_start_dir(process)
 
 
-def main(*, clock: Clock | None = None) -> int:
+def main(  # ruff:ignore[too-many-locals]  # the snapshot, the selected clock and the resolved fallback are distinct inputs.
+    *, clock: Clock | None = None
+) -> int:
     """Run the stop-hook checks for one Claude Code invocation.
 
     The hook payload is read from standard input, the process environment,
@@ -328,8 +394,11 @@ def main(*, clock: Clock | None = None) -> int:
 
     """
     # Start the clock before any input or configuration work so the finish
-    # record's total duration covers startup.
-    started = (clock or SystemClock()).monotonic()
+    # record's total duration covers startup. The selected clock is passed on
+    # to the log as well, so the run's elapsed time is measured on the same
+    # time source the start timestamp was read from.
+    selected_clock = clock or SystemClock()
+    started = selected_clock.monotonic()
     # Read the process environment and home exactly once. Every later step --
     # the log's location, the base ref, and the hook options -- reads this
     # snapshot, so a value the process changes mid-run cannot split a single
@@ -342,25 +411,31 @@ def main(*, clock: Clock | None = None) -> int:
         # payload is printed before the decision-log run opens, because opening
         # it may ask Git whether the daily file is tracked or ignored; the
         # response therefore never waits on those queries.
-        return _early_cli_block(cli_options, started, process)
+        return _early_cli_block(cli_options, started, process, clock=selected_clock)
 
+    # Resolve the payload-free fallback once, before standard input is read.
+    # The log's context and the pipeline both use this one directory, so an
+    # embedding process that changes directory while the hook waits cannot
+    # split the recorded start directory from the directory the run used.
+    fallback_start_dir = _fallback_start_dir(process)
     # The log lifecycle owns creation, the signal guard, correlation and the
     # single terminal record. It is entered before standard input is read, so a
     # stalled or killed read still leaves a start record, and an exception that
     # propagates out of the body is recorded from the context manager rather
     # than from whatever exception an outer caller happens to be handling.
     with decision_log_run(
-        start_dir=_log_start_dir(process),
+        start_dir=fallback_start_dir,
         base_ref=_base_ref_from_env(process.environ),
         started=started,
         process=process,
+        clock=selected_clock,
     ) as run:
         with run.stage("input"):
             hook_input = parse_hook_input()
-        # The fallback comes from this edge, which already read the environment
-        # and working directory once. Resolving it here keeps
-        # ``resolve_start_cwd`` a pure function of its inputs.
-        start_cwd = resolve_start_cwd(hook_input, _fallback_start_dir(process))
+        # The fallback is the directory resolved once before standard input
+        # was read. Reusing it keeps ``resolve_start_cwd`` a pure function of
+        # its inputs and keeps the payload-free directory the run started in.
+        start_cwd = resolve_start_cwd(hook_input, fallback_start_dir)
         run.set_correlation(hook_input)
 
         # Configuration loading discovers the repository and then reads the
@@ -375,6 +450,11 @@ def main(*, clock: Clock | None = None) -> int:
             )
         run.apply_config(config)
 
+        # Only a loaded configuration reaches the pipeline. A failed load
+        # blocks above, and a directory outside every repository has nothing
+        # to merge, so the run uses the documented defaults without pretending
+        # a file supplied them.
+        loaded_config = config if isinstance(config, Config) else Config()
         base_ref, options = parse_env(
             config if isinstance(config, Config) else None,
             environ=process.environ,
@@ -387,8 +467,8 @@ def main(*, clock: Clock | None = None) -> int:
             start_cwd,
             base_ref,
             options,
-            _upstream_source_factory(config),
-            branch_gate_ports_for=_branch_gate_ports_factory(config),
+            _upstream_source_factory(loaded_config),
+            branch_gate_ports_for=_branch_gate_ports_factory(loaded_config),
             preparation_for=GitRepositoryPreparation,
             repository_facts_source=GitRepositoryFactsSource(),
             repository_operations_for=GitRepositoryOperations,
@@ -430,7 +510,11 @@ def _branch_gate_ports_factory(
 
 
 def _early_cli_block(
-    error: ConfigError, started: float, process: ProcessSnapshot
+    error: ConfigError,
+    started: float,
+    process: ProcessSnapshot,
+    *,
+    clock: Clock | None = None,
 ) -> int:
     """Emit an invalid-argument block without reading stdin.
 
@@ -447,6 +531,7 @@ def _early_cli_block(
         base_ref=_base_ref_from_env(process.environ),
         started=started,
         process=process,
+        clock=clock,
     ) as run:
         _record_early_block(run)
     return 0
@@ -497,23 +582,40 @@ def _base_ref_from_env(environ: typ.Mapping[str, str]) -> str:
     return environ.get("POST_TURN_BASE_REF", "origin/main")
 
 
+#: Result of a configuration load that found no repository to read from.
+#: It is distinct from a ``Config`` so a caller cannot mistake "nothing was
+#: loaded" for "the loaded configuration happens to use the defaults". The
+#: distinction matters for retention: pruning with the startup default could
+#: delete a daily file the user's XDG configuration asked the hook to keep.
+CONFIG_NOT_LOADED = "no repository configuration was loaded"
+
+#: The two outcomes of :func:`load_runtime_config` other than a ``Config``.
+ConfigurationUnavailable = typ.Literal["no repository configuration was loaded"]
+
+
 def load_runtime_config(
     start_cwd: Path,
     *,
     override: Path | None = None,
     environ: cabc.Mapping[str, str],
     home: Path,
-) -> Config | ConfigError:
+) -> Config | ConfigError | ConfigurationUnavailable:
     """Load repository config when ``start_cwd`` is inside a Git worktree.
 
     ``environ`` and ``home`` are the snapshot the invocation read before it
     waited for standard input. Passing them keeps configuration discovery on
     the values captured at startup, so a process environment that changes
     mid-run cannot select a different XDG file than the one the log used.
+
+    Outside a repository there is no configuration to merge, so the result is
+    :data:`CONFIG_NOT_LOADED` rather than a default ``Config``. A caller can
+    then tell "no configuration was loaded" from "the loaded configuration
+    uses the defaults", which is what keeps an unrelated XDG file in force
+    when a non-repository invocation must not prune with the startup default.
     """
     repo, _err = repo_root(start_cwd)
     if repo is None:
-        return Config()
+        return CONFIG_NOT_LOADED
     try:
         return load_config(repo, override=override, environ=environ, home=home)
     except ConfigError as exc:

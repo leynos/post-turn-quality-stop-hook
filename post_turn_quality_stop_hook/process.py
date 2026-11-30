@@ -108,16 +108,28 @@ def _subprocess_env(
     return env
 
 
-def is_executable_available(executable: str) -> bool:
-    """Return whether an executable can be invoked from this process.
+def is_executable_available(
+    executable: str,
+    *,
+    environ: cabc.Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> bool:
+    """Return whether an executable can be invoked from an environment.
 
     The enriched ``PATH`` a child command would receive decides availability,
-    so the answer matches the command a caller will start. The environment
-    builder adds no tool directories and returns no ``PATH`` when the process
-    names no home; the standard search path is then used, as :func:`shutil.which`
-    does by default, rather than the lookup failing with a missing key.
+    so the answer matches the command a caller will start. A composed run
+    supplies the environment snapshot it read, which keeps a probe and the
+    launch that follows it on the same view even if the process environment
+    changes between them. ``None`` resolves this process's environment, which
+    keeps a direct caller working without a composition step.
+
+    The environment builder adds no tool directories and returns no ``PATH``
+    when the environment names no home; the standard search path is then used,
+    as :func:`shutil.which` does by default, rather than the lookup failing
+    with a missing key.
     """
-    path = _subprocess_env(environ=os.environ).get("PATH", os.defpath)
+    resolved = os.environ if environ is None else environ
+    path = _subprocess_env(environ=resolved, home=home).get("PATH", os.defpath)
     return shutil.which(executable, path=path) is not None
 
 

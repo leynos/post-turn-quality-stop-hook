@@ -15,6 +15,7 @@ from quality_support import enumerated
 from post_turn_quality_stop_hook import driver as driver_mod
 from post_turn_quality_stop_hook import execution as exec_mod
 from post_turn_quality_stop_hook import launch_status as launch_status_mod
+from post_turn_quality_stop_hook import process as process_mod
 from post_turn_quality_stop_hook import quality as quality_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook.errors import HookError
@@ -221,7 +222,9 @@ class TestGetNetsukeTargets:
         assert enumeration.exit_status == 0, (
             f"expected a successful status but got {enumeration.exit_status!r}"
         )
-        mock_run.assert_called_once_with(["netsuke", "generate"], REPO)
+        mock_run.assert_called_once_with(
+            ["netsuke", "generate"], REPO, environ=None, home=None
+        )
 
     def test_returns_error_on_failure(self) -> None:
         """Non-zero exit from netsuke -> error message."""
@@ -238,7 +241,42 @@ class TestGetNetsukeTargets:
         assert enumeration.exit_status == 1, (
             "the record must carry the status the child itself returned"
         )
-        mock_run.assert_called_once_with(["netsuke", "generate"], REPO)
+        mock_run.assert_called_once_with(
+            ["netsuke", "generate"], REPO, environ=None, home=None
+        )
+
+    def test_a_coloured_watch_limit_is_not_disk_exhaustion(self) -> None:
+        """An escape inside the watch phrase does not hide the watch limit."""
+        with mock.patch.object(driver_mod, "run") as mock_run:
+            mock_run.return_value = _completed(
+                1,
+                stderr=(
+                    "Error: ENOSPC: System limit for number of file "
+                    "\x1b[31mwatchers\x1b[0m reached"
+                ),
+            )
+            targets = driver_mod.get_netsuke_targets(REPO).available
+        assert isinstance(targets, HookError), (
+            f"expected an enumeration error but got {targets!r}"
+        )
+        assert targets.disk_exhausted is False, (
+            f"expected the watch limit not to classify but got {targets!r}"
+        )
+
+    def test_a_coloured_disk_phrase_is_disk_exhaustion(self) -> None:
+        """An escape inside the disk phrase is stripped before matching."""
+        with mock.patch.object(driver_mod, "run") as mock_run:
+            mock_run.return_value = _completed(
+                1,
+                stderr=("write failed: No space left on \x1b[31mdevice\x1b[0m"),
+            )
+            targets = driver_mod.get_netsuke_targets(REPO).available
+        assert isinstance(targets, HookError), (
+            f"expected an enumeration error but got {targets!r}"
+        )
+        assert targets.disk_exhausted is True, (
+            f"expected the disk phrase to classify but got {targets!r}"
+        )
 
     def test_returns_error_when_executable_missing(self) -> None:
         """FileNotFoundError -> error message, no targets."""
@@ -548,6 +586,49 @@ class TestBuildDriverSelection:
         )
 
 
+class TestInvocationEnvironment:
+    """Driver probes and launches read the invocation's environment once."""
+
+    def test_the_probe_uses_the_supplied_environment(self, tmp_path: Path) -> None:
+        """A captured PATH decides selection, not a PATH changed since.
+
+        An embedding process that edits ``PATH`` after the hook captured its
+        environment must not make the probe reject a ``make`` the captured
+        ``PATH`` still names.
+        """
+        (tmp_path / "Makefile").write_text("all:\n", encoding="utf-8")
+        captured = {"PATH": "/captured/bin", "HOME": "/captured/home"}
+        options = state_mod.StopCheckOptions(
+            always_fetch=False, max_out=12000, environ=captured
+        )
+
+        with mock.patch.object(
+            process_mod.shutil, "which", return_value="/captured/bin/make"
+        ) as which:
+            driver = driver_mod.select_build_driver(tmp_path, options)
+
+        assert isinstance(driver, driver_mod.BuildDriver), (
+            f"expected the make driver but got {driver!r}"
+        )
+        assert driver.name == "make"
+        assert all(
+            call.kwargs["path"] == "/captured/bin" for call in which.call_args_list
+        ), f"every probe must use the captured PATH, got {which.call_args_list!r}"
+
+    def test_netsuke_enumeration_launches_with_the_supplied_environment(
+        self,
+    ) -> None:
+        """Enumeration passes the snapshot on, so probe and launch agree."""
+        captured = {"PATH": "/captured/bin", "HOME": "/captured/home"}
+        with mock.patch.object(driver_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0, stdout="build lint: phony\n")
+            driver_mod.get_netsuke_targets(REPO, environ=captured)
+
+        mock_run.assert_called_once_with(
+            ["netsuke", "generate"], REPO, environ=captured, home=None
+        )
+
+
 class TestNetsukeTargets:
     """Tests for Netsuke target enumeration and execution."""
 
@@ -675,11 +756,14 @@ class TestNetsukeTargets:
             f"expected the code targets to be selected but got "
             f"{evaluation.targets_present!r}"
         )
-        mock_run_targets.assert_called_once_with(
-            REPO,
-            exec_mod.BuildTargetRequest(driver, "code", ["check-fmt", "lint"]),
-            12000,
-        )
+        assert mock_run_targets.call_args_list == [
+            mock.call(
+                REPO, exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"]), 12000
+            ),
+            mock.call(
+                REPO, exec_mod.BuildTargetRequest(driver, "code", ["lint"]), 12000
+            ),
+        ], f"expected one invocation per target but got {mock_run_targets.mock_calls!r}"
 
     def test_python_changes_run_netsuke_typecheck(self) -> None:
         """Check Python changes run the code targets, including typecheck."""
@@ -716,13 +800,19 @@ class TestNetsukeTargets:
             f"expected typecheck to be selected for Python changes but got "
             f"{evaluation.targets_present!r}"
         )
-        mock_run_targets.assert_called_once_with(
-            REPO,
-            exec_mod.BuildTargetRequest(
-                driver, "code", ["check-fmt", "lint", "typecheck"]
+        assert mock_run_targets.call_args_list == [
+            mock.call(
+                REPO, exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"]), 12000
             ),
-            12000,
-        )
+            mock.call(
+                REPO, exec_mod.BuildTargetRequest(driver, "code", ["lint"]), 12000
+            ),
+            mock.call(
+                REPO,
+                exec_mod.BuildTargetRequest(driver, "code", ["typecheck"]),
+                12000,
+            ),
+        ], f"expected one invocation per target but got {mock_run_targets.mock_calls!r}"
 
     def test_failed_build_target_is_recorded_in_the_evaluation(self) -> None:
         """A failed build target is recorded with its label and command."""

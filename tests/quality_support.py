@@ -2,29 +2,75 @@
 
 from __future__ import annotations
 
+import dataclasses
 import typing as typ
+from pathlib import Path
+from unittest import mock
 
+import branch_support
+import preparation_support
+
+from post_turn_quality_stop_hook import driver as driver_mod
 from post_turn_quality_stop_hook import execution as exec_mod
+from post_turn_quality_stop_hook import pipeline as pipeline_mod
+from post_turn_quality_stop_hook import state as state_mod
+from post_turn_quality_stop_hook import upstream as upstream_mod
 from post_turn_quality_stop_hook.driver import TargetEnumeration
 from post_turn_quality_stop_hook.errors import HookError
+from post_turn_quality_stop_hook.git_facts import GitFacts
 
 if typ.TYPE_CHECKING:
-    from pathlib import Path
+    import collections.abc as cabc
 
     from post_turn_quality_stop_hook.repository_port import RepositoryOperations
 
 
-def command(
+def _no_warnings(_message: str) -> None:
+    """Discard one operator warning a run reports."""
+
+
+REPO = Path("/fake/repo")
+
+
+@dataclasses.dataclass(slots=True)
+class QualityRun:
+    """Captured boundaries from one quality-stage run.
+
+    ``warnings`` holds every operator warning the run reported through the
+    channel the composition root binds, which is the pipeline's only
+    operator-facing diagnostic path.
+    """
+
+    rc: int
+    run_targets: mock.Mock
+    uncommitted: mock.Mock
+    unpushed: mock.Mock
+    rebase: mock.Mock
+    warnings: list[str] = dataclasses.field(default_factory=list)
+
+
+GIT_FACTS = GitFacts(
+    primary_remote="origin",
+    upstream_ref="origin/feature",
+    pr_base_local_ref=None,
+    local_base_commit=None,
+    three_way_merge_is_configured=False,
+)
+
+
+def command(  # ruff:ignore[too-many-arguments]  # each field a test may vary is an input.
     kind: str = "code",
     exit_code: int = 0,
     cmd: str = "make lint",
     *,
     launched: bool = True,
+    disk_exhausted: bool = False,
 ) -> exec_mod.CommandResult:
     """Build a command result for a quality evaluation.
 
     ``launched`` distinguishes a command that returned its own status from one
-    whose executable never started.
+    whose executable never started. ``disk_exhausted`` marks a failure the
+    adapter classified as disk exhaustion.
     """
     return exec_mod.CommandResult(
         kind=kind,
@@ -33,6 +79,7 @@ def command(
         stdout="" if exit_code == 0 else "boom",
         stderr="",
         launched=launched,
+        disk_exhausted=disk_exhausted,
     )
 
 
@@ -143,6 +190,19 @@ class UnusedRepositoryOperationsFactory:
         raise AssertionError(self._MESSAGE)
 
 
+def _unused_upstream_source(
+    _repo: Path, _facts: GitFacts | None, _observer: object
+) -> upstream_mod.GitUpstreamHeadSource:
+    """Build a port that these paths must never consult."""
+    return upstream_mod.GitUpstreamHeadSource(
+        _repo,
+        _facts,
+        refresh_upstream=True,
+        fetch_timeout_seconds=10.0,
+        on_warning=lambda _message: None,
+    )
+
+
 def repository_factory(
     operations: RepositoryOperations,
 ) -> ScriptedRepositoryOperationsFactory:
@@ -211,3 +271,70 @@ def recording_warn() -> tuple[list[str], object]:
         messages.append(message)
 
     return messages, warn
+
+
+def run_stop_checks_with_quality(
+    targets: set[str] | HookError,
+    run_results: list[exec_mod.CommandResult]
+    | cabc.Callable[[Path, exec_mod.BuildTargetRequest, int], exec_mod.CommandResult],
+    *,
+    changed_files: list[str] | None = None,
+) -> QualityRun:
+    """Run stop checks with the real quality units and prepared ports.
+
+    The pipeline takes its repository questions as ports, so this helper
+    supplies a prepared preparation port and a repository-operations double
+    rather than patching module attributes. Only the two driver boundaries the
+    quality stage itself owns, ``select_build_driver`` and ``get_build_targets``,
+    are substituted, along with ``run_build_targets`` so a test can supply the
+    command results the adapter would capture.
+    """
+    changed = (
+        ("src/app.py", "docs/users-guide.md")
+        if changed_files is None
+        else tuple(changed_files)
+    )
+    operations = FakeRepositoryOperations(changed=changed)
+    preparation = preparation_support.FakePreparation(root=REPO)
+    driver = driver_mod.BuildDriver("make", "make", "Makefile")
+    passing = pipeline_mod.BranchStateGateDecision(gate="test", outcome="pass")
+    warnings: list[str] = []
+    with (
+        mock.patch.object(pipeline_mod, "select_build_driver", return_value=driver),
+        mock.patch.object(
+            pipeline_mod, "get_build_targets", return_value=enumerated(targets)
+        ),
+        mock.patch.object(
+            pipeline_mod, "run_build_targets", side_effect=run_results
+        ) as run_targets,
+        mock.patch.object(
+            pipeline_mod,
+            "uncommitted_changes_gate",
+            return_value=passing,
+        ) as uncommitted,
+        mock.patch.object(
+            pipeline_mod,
+            "unpushed_commits_gate",
+            return_value=passing,
+        ) as unpushed,
+        mock.patch.object(pipeline_mod, "pr_rebase_check", return_value=0) as rebase,
+    ):
+        rc = pipeline_mod.run_stop_checks(
+            REPO,
+            "origin/main",
+            state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
+            _unused_upstream_source,
+            branch_gate_ports_for=lambda _repo: branch_support.gate_ports(),
+            preparation_for=preparation_support.preparation_factory(preparation),
+            repository_facts_source=UnusedRepositoryFacts(),
+            repository_operations_for=repository_factory(operations),
+            warn=warnings.append,
+        )
+    return QualityRun(
+        rc=rc,
+        run_targets=run_targets,
+        uncommitted=uncommitted,
+        unpushed=unpushed,
+        rebase=rebase,
+        warnings=warnings,
+    )

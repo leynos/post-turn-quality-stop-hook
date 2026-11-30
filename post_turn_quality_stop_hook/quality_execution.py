@@ -1,7 +1,7 @@
 """Run the build-target groups one quality selection resolved.
 
 This unit answers *what ran*: it invokes the stage's command runner once per
-non-empty group, code before Markdown, and reports each blocking command
+selected target, code before Markdown, and reports each blocking command
 through :mod:`post_turn_quality_stop_hook.observation` with the status the
 runner returned. Selection and enumeration live in
 :mod:`post_turn_quality_stop_hook.quality_targets`, so a selection can be
@@ -24,7 +24,17 @@ if typ.TYPE_CHECKING:
 def execute_quality_targets(
     stage: QualityStage, selection: TargetSelection
 ) -> tuple[CommandResult, ...]:
-    """Run non-empty code and Markdown target groups in order.
+    """Run each selected target as its own invocation, in category order.
+
+    One invocation per target is deliberate. A grouped make or Netsuke run
+    reports a single exit status and one combined output stream, so a marker
+    printed by one target could be attributed to another target's genuine
+    failure. Running targets separately confines each result's evidence to its
+    own invocation, so a marker cannot cross from one target to another. A
+    prerequisite's output is still mixed into its target's invocation, so a
+    marker within one invocation remains the documented exception. The cost is
+    repeated driver startup and any shared prerequisites, paid once per hook
+    run.
 
     Parameters
     ----------
@@ -36,7 +46,7 @@ def execute_quality_targets(
     Returns
     -------
     tuple[CommandResult, ...]
-        Results for every non-empty group, in code-then-Markdown order.
+        One result per selected target, in code-then-Markdown order.
 
     """
     groups = (
@@ -45,15 +55,14 @@ def execute_quality_targets(
     )
     results: list[CommandResult] = []
     for kind, targets in groups:
-        if not targets:
-            continue
-        request = BuildTargetRequest(stage.driver, kind, list(targets))
-        result = _run_build_group(stage, request)
-        results.append(result)
-        if result.launched:
-            # Publish before the next group starts. A signal that interrupts
-            # that group still leaves this group's targets in the record.
-            _publish_run_targets(stage, selection, tuple(results))
+        for target in targets:
+            request = BuildTargetRequest(stage.driver, kind, [target])
+            result = _run_build_group(stage, request)
+            results.append(result)
+            if result.launched:
+                # Publish before the next target starts. A signal that
+                # interrupts it still leaves this target in the record.
+                _publish_run_targets(stage, selection, tuple(results))
     return tuple(results)
 
 

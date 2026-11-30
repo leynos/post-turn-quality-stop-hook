@@ -22,9 +22,13 @@ CONFIG_FILENAME = ".post-turn-quality.toml"
 # interpreter between waits, so a pending handler always runs.
 _CONFIG_POLL_SECONDS = 0.2
 _CONFIG_READ_CHUNK = 64 * 1024
-_HAS_SELECT_ON_FILES = sys.platform != "win32"
+_HAS_POLL_ON_FILES = sys.platform != "win32"
 XDG_CONFIG_SUBPATH = Path("post-turn-quality-stop-hook") / "config.toml"
 DEFAULT_PROTECTED_BRANCHES = ("trunk", "main", "release", "master")
+#: Conservative default free-space floor, in mebibytes. Quality gates that
+#: write caches and build output fail well below this, and the value is small
+#: enough that a healthy machine never trips it.
+DEFAULT_MIN_FREE_MB = 100
 #: Longest accepted fetch timeout in seconds. ``subprocess`` waits with
 #: ``select.poll`` on POSIX, whose timeout is an integer number of
 #: milliseconds, so very large values overflow. One day is far beyond any
@@ -148,17 +152,26 @@ def _read_config_text(path: Path) -> str:
 
     The file is opened non-blocking and read in bounded waits, so a signal
     whose C handler ran just before the read is entered still reaches its
-    Python handler. Windows has no ``select`` on file descriptors, so it
-    keeps the ordinary blocking read there.
+    Python handler. The wait uses ``select.poll`` rather than
+    ``select.select``: ``select`` cannot watch a descriptor numbered 1024 or
+    above on Linux, so a process holding many descriptors would fail to read
+    a perfectly valid configuration file. ``poll`` has no such ceiling.
+    Windows has no ``poll`` over file descriptors, so it keeps the ordinary
+    blocking read there.
     """
-    if not _HAS_SELECT_ON_FILES:
+    if not _HAS_POLL_ON_FILES:
         return path.read_text(encoding="utf-8")
     descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     try:
+        poller = select.poll()
+        poller.register(descriptor, select.POLLIN)
+        timeout_milliseconds = round(_CONFIG_POLL_SECONDS * 1000)
         chunks: list[bytes] = []
         while True:
-            ready, _, _ = select.select([descriptor], [], [], _CONFIG_POLL_SECONDS)
-            if not ready:
+            if not poller.poll(timeout_milliseconds):
+                # No descriptor became readable within the bounded wait.
+                # Returning to the interpreter here is what lets a pending
+                # signal handler run.
                 continue
             chunk = os.read(descriptor, _CONFIG_READ_CHUNK)
             if not chunk:

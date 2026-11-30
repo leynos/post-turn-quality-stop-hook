@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import logging
+import sys
 import typing as typ
 
 from post_turn_quality_stop_hook import formatting, observation
@@ -39,6 +41,16 @@ from post_turn_quality_stop_hook.branch_gates import (
     uncommitted_changes_gate,
     unpushed_commits_gate,
 )
+from post_turn_quality_stop_hook.disk_probe import (
+    SystemTempFilesystem,
+    TempFilesystem,
+    check_free_space,
+    probe_conventional_temp_dirs,
+)
+from post_turn_quality_stop_hook.disk_space import (
+    FreeSpacePolicy,
+    min_free_bytes,
+)
 from post_turn_quality_stop_hook.driver import (
     BuildDriver,
     get_build_targets,
@@ -47,7 +59,11 @@ from post_turn_quality_stop_hook.driver import (
 from post_turn_quality_stop_hook.errors import HookError
 from post_turn_quality_stop_hook.execution import run_build_targets
 from post_turn_quality_stop_hook.fetch_observation import ObserverFetchObserver
-from post_turn_quality_stop_hook.formatting import block_and_print
+from post_turn_quality_stop_hook.formatting import (
+    block_and_print,
+    disk_exhaustion_notice,
+    low_space_notice,
+)
 from post_turn_quality_stop_hook.observer import observer_for
 from post_turn_quality_stop_hook.quality import (
     QualityStage,
@@ -66,6 +82,7 @@ from post_turn_quality_stop_hook.state import (
     PreparationReady,
     PreparationStop,
     QualityEvaluation,
+    QualityStop,
     StopCheckOptions,
 )
 from post_turn_quality_stop_hook.upstream_port import UpstreamComparison
@@ -77,10 +94,15 @@ if typ.TYPE_CHECKING:
     from post_turn_quality_stop_hook.branch_state_port import BranchGatePorts
     from post_turn_quality_stop_hook.compush import compush_check as compush_check
     from post_turn_quality_stop_hook.config import Config
+    from post_turn_quality_stop_hook.driver import TargetEnumeration
     from post_turn_quality_stop_hook.observer import PipelineObserver
     from post_turn_quality_stop_hook.preparation_port import (
         RepositoryPreparation,
         RepositoryPreparationFactory,
+    )
+    from post_turn_quality_stop_hook.quality_policy import (
+        BuildTargetRequest,
+        CommandResult,
     )
     from post_turn_quality_stop_hook.repository_facts import RepositoryFactsSource
     from post_turn_quality_stop_hook.repository_port import (
@@ -93,6 +115,11 @@ if typ.TYPE_CHECKING:
     #: point binds the standard-error writer, so neither observer reaches a
     #: stream itself.
     Warn = cabc.Callable[[str], None]
+
+#: Free-space probe outcomes are operator diagnostics, not gate decisions, so
+#: they go through the standard-library logger the free-space guard uses.
+#: Nothing logged here changes a decision, an exit code, or standard output.
+logger = logging.getLogger(__name__)
 
 # The gate decisions a caller may import for their own reporting.
 __all__ = [
@@ -168,7 +195,7 @@ def _prepare_repository(
     )
 
 
-def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments]  # start directory, base ref, fetch policy, config and ports are distinct inputs.
+def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals,too-many-return-statements]  # start directory, base ref, fetch policy, config, ports and the free-space policy are distinct inputs, and each guard returns its own outcome.
     start_cwd: Path,
     base_ref: str,
     *,
@@ -176,6 +203,8 @@ def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments]  # start directo
     config: Config,
     preparation: RepositoryPreparation,
     repository_operations_for: RepositoryOperationsFactory,
+    free_space: FreeSpacePolicy | None = None,
+    filesystem: TempFilesystem | None = None,
 ) -> PreparationReady | PreparationStop | PreparationBlock:
     """Prepare repository state for ``run_stop_checks``.
 
@@ -199,13 +228,20 @@ def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments]  # start directo
         Builds the repository-operations port for the resolved root. The entry
         point supplies the Git adapter, so this module asks which paths
         changed without importing Git and a test supplies prepared paths.
+    free_space
+        Free-space policy for the repository and temporary volumes, or
+        ``None`` to skip the probe. The probe runs once the repository is
+        known, because a relative temporary directory is anchored to it.
+    filesystem
+        Port used for volume measurements and write probes. Defaults to the
+        real filesystem.
 
     Returns
     -------
     PreparationReady | PreparationStop | PreparationBlock
         ``PreparationReady`` with the reporting snapshot and repository root,
-        ``PreparationStop`` for a quiet non-repository exit, or
-        ``PreparationBlock`` with the failure.
+        ``PreparationStop`` for a quiet non-repository exit or a free-space
+        short-circuit, or ``PreparationBlock`` with the failure.
 
     """
     state = HookState(base_ref=base_ref)
@@ -222,6 +258,12 @@ def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments]  # start directo
             return outcome
         case repo:
             pass
+
+    low_space = _free_space_stop(
+        repo, state, free_space, filesystem or SystemTempFilesystem()
+    )
+    if low_space is not None:
+        return low_space
 
     facts = preparation.collect_facts(repo, config)
     state = dataclasses.replace(state, git_facts=facts)
@@ -262,6 +304,80 @@ def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments]  # start directo
     state = dataclasses.replace(state, changed_files=tuple(files))
 
     return PreparationReady(state=state, repo=repo)
+
+
+def _anchored_temp_dirs(repo: Path, temp_dirs: tuple[Path, ...]) -> tuple[Path, ...]:
+    """Resolve relative temporary paths against the build working directory.
+
+    ``parse_env`` cannot do this: it runs before the repository is known, and
+    resolving a relative ``TMPDIR`` against the launcher's directory would
+    measure a volume the build commands, which run in the repository, never
+    write to. Absolute paths pass through unchanged.
+    """
+    return tuple(path if path.is_absolute() else repo / path for path in temp_dirs)
+
+
+def _free_space_stop(
+    repo: Path,
+    state: HookState,
+    free_space: FreeSpacePolicy | None,
+    filesystem: TempFilesystem,
+) -> PreparationStop | None:
+    """Stop before the gates when a volume they need is nearly full.
+
+    A probe that fails is logged and treated as unknown rather than low: a
+    missing directory must not silently allow a stop. The prompt is
+    deliberately placed before Git facts and target selection, so a full disk
+    costs one probe rather than a fetch and a failed build.
+    """
+    if free_space is None or not free_space.is_enabled:
+        return None
+    temp_dirs = _anchored_temp_dirs(repo, free_space.temp_dirs)
+    paths = [repo, *temp_dirs]
+    # A relative TMPDIR was anchored here rather than at parse time. If the
+    # anchored build directory is missing or unwritable, the build falls back
+    # to a conventional directory, so that volume is measured too. TMPDIR
+    # unset means the build uses the platform default, which is that same
+    # conventional fallback. Only TMPDIR decides this: a missing Claude Code
+    # scratch directory is not a reason to probe an unrelated volume.
+    build_temp = (
+        None
+        if free_space.build_temp_dir is None
+        else _anchored_temp_dirs(repo, (free_space.build_temp_dir,))[0]
+    )
+    build_probe = None if build_temp is None else filesystem.probe_temp_dir(build_temp)
+    if build_probe is not None:
+        for probe_error in build_probe.errors:
+            logger.warning(
+                "Could not probe temporary directory %s: %s",
+                build_temp,
+                probe_error,
+            )
+    # ``tempfile`` rejects a directory whose probe cleanup failed even though
+    # the write succeeded, so the build falls back in that case too.
+    if build_probe is None or not build_probe.selectable:
+        selection = probe_conventional_temp_dirs(base=repo, filesystem=filesystem)
+        for probe_error in selection.errors:
+            logger.warning(
+                "Could not probe temporary directory %s: %s",
+                probe_error.path,
+                probe_error.error,
+            )
+        paths.extend(selection.paths)
+    space = check_free_space(
+        tuple(dict.fromkeys(paths)),
+        minimum_bytes=min_free_bytes(free_space.min_free_mb),
+        filesystem=filesystem,
+    )
+    for probe_error in space.errors:
+        logger.warning(
+            "Could not read free space for %s: %s",
+            probe_error.path,
+            probe_error.error,
+        )
+    if not space.low:
+        return None
+    return PreparationStop(state=state, notice=low_space_notice(space.low))
 
 
 def pr_rebase_check(  # ruff:ignore[too-many-arguments]  # state, options, observer and gate ports are distinct inputs.
@@ -323,13 +439,59 @@ def pr_rebase_check(  # ruff:ignore[too-many-arguments]  # state, options, obser
     return 0
 
 
+def _enumerating_with_environment(
+    environ: cabc.Mapping[str, str] | None,
+    home: Path | None,
+) -> cabc.Callable[[Path, BuildDriver], TargetEnumeration]:
+    """Bind the environment snapshot to the target-enumeration port.
+
+    The stage calls its ports positionally, so the snapshot cannot be passed
+    through the call. Binding it here keeps that contract and still makes an
+    enumeration that launches ``netsuke generate`` use the environment the
+    invocation read.
+    """
+
+    def bound(repo: Path, driver: BuildDriver) -> TargetEnumeration:
+        """Enumerate with the invocation's environment."""
+        return get_build_targets(repo, driver, environ=environ, home=home)
+
+    return bound
+
+
+def _running_with_environment(
+    environ: cabc.Mapping[str, str] | None,
+    home: Path | None,
+) -> cabc.Callable[[Path, BuildTargetRequest, int], CommandResult]:
+    """Bind the environment snapshot to the build-execution port.
+
+    The wrapped callable keeps the stage's three-positional-argument contract
+    while every build command runs with the environment the invocation read,
+    so the launch and the driver probe that selected it agree.
+    """
+
+    def bound(repo: Path, request: BuildTargetRequest, max_out: int) -> CommandResult:
+        """Run one target with the invocation's environment."""
+        return run_build_targets(repo, request, max_out, environ=environ, home=home)
+
+    return bound
+
+
+def _failed_groups(evaluation: QualityEvaluation) -> tuple[str, ...]:
+    """Return the distinct target groups whose commands failed."""
+    groups: list[str] = []
+    for command in evaluation.commands:
+        if command.exit_code != 0 and command.kind not in groups:
+            groups.append(command.kind)
+    return tuple(groups)
+
+
 def run_quality_checks_if_needed(
     state: HookState,
     repo: Path,
     options: StopCheckOptions,
     *,
     observer: PipelineObserver,
-) -> HookState | None:
+) -> HookState | QualityStop | None:
     """Run quality checks when changed files select build targets.
 
     Parameters
@@ -348,10 +510,11 @@ def run_quality_checks_if_needed(
 
     Returns
     -------
-    HookState | None
-        A blocking report when checks fail or a driver cannot be selected, or
-        ``None`` when the gate is disabled, no checks ran, or checks passed.
-        Emission belongs to ``run_stop_checks``.
+    HookState | QualityStop | None
+        A blocking report when checks fail or a driver cannot be selected, a
+        ``QualityStop`` when every failure reports disk exhaustion (the stop
+        must be allowed), or ``None`` when the gate is disabled, no checks
+        ran, or checks passed. Emission belongs to ``run_stop_checks``.
 
     """
     if not options.config.gate_quality_checks:
@@ -393,15 +556,30 @@ def run_quality_checks_if_needed(
             )
             return None
         case driver:
+            # Both ports are bound to the invocation's environment snapshot,
+            # so enumeration and execution see the same ``PATH`` the driver
+            # probe saw, even if the process environment changes mid-run.
             stage = QualityStage(
                 repo=repo,
                 driver=driver,
                 max_out=options.max_out,
-                enumerate_targets=get_build_targets,
-                run_commands=run_build_targets,
+                enumerate_targets=_enumerating_with_environment(
+                    options.environ, options.environment_home
+                ),
+                run_commands=_running_with_environment(
+                    options.environ, options.environment_home
+                ),
                 observer=observer,
             )
             evaluation = evaluate_changes(stage, selection)
+            if evaluation.indeterminate:
+                # Disk exhaustion is not a verdict on the change: the stop is
+                # allowed with a notice instead of re-prompting the agent,
+                # which cannot free space for itself.
+                _record_quality_outcome(observer, evaluation)
+                return QualityStop(
+                    notice=disk_exhaustion_notice(repo, _failed_groups(evaluation))
+                )
             _record_quality_outcome(observer, evaluation)
             return (
                 None if not evaluation.blocked else evaluation_report(state, evaluation)
@@ -547,6 +725,17 @@ def run_branch_state_gates(  # ruff:ignore[too-many-arguments]  # repo, state, o
         return pr_rebase_check(repo, state, options, observer=observer, ports=ports)
 
 
+def _allow_stop(notice: str | None) -> int:
+    """Write a non-blocking stop notice, when present, and allow the stop.
+
+    Standard output stays reserved for the blocking JSON contract, so notices
+    go to standard error. A ``None`` notice keeps a quiet stop quiet.
+    """
+    if notice is not None:
+        print(notice, file=sys.stderr)
+    return 0
+
+
 def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, base ref, options, adapters and recorder are distinct inputs.
     start_cwd: Path,
     base_ref: str,
@@ -610,7 +799,8 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
     Returns
     -------
     int
-        Exit code for the hook.
+        Exit code for the hook. A free-space or disk-exhaustion short-circuit
+        returns ``0`` after writing a notice to standard error.
 
     """
     observer = observer_for(invocation or InvocationLog(), warn=warn)
@@ -623,9 +813,12 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
             config=options.config,
             preparation=preparation,
             repository_operations_for=repository_operations_for,
+            free_space=FreeSpacePolicy(
+                options.min_free_mb, options.temp_dirs, options.build_temp_dir
+            ),
         ):
-            case PreparationStop():
-                return 0
+            case PreparationStop(notice=notice):
+                return _allow_stop(notice)
             case PreparationBlock() as blocked:
                 observation.mark_blocked(
                     observer, blocked.reason or "preparation failed"
@@ -645,8 +838,13 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
         quality_report = run_quality_checks_if_needed(
             state, repo, options, observer=observer
         )
-    if quality_report is not None:
-        return block_and_print(quality_report)
+    match quality_report:
+        case QualityStop(notice=notice):
+            return _allow_stop(notice)
+        case HookState():
+            return block_and_print(quality_report)
+        case None:
+            pass
 
     repository = repository_operations_for(repo)
     upstream_source = upstream_source_for(repo, state.git_facts, observer)

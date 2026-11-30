@@ -429,19 +429,22 @@ def pr_rebase_decision(  # ruff:ignore[too-many-arguments]  # the state, the two
     PrRebaseDecision
         The gate outcome, its fixed reason, the template and facts a block
         renders from, and an optional target-read failure the orchestration
-        warns about.
+        warns about. The captured checkout is compared again after the target
+        read: a block is reported only while the branch and commit the lookup
+        was made for are still checked out.
 
     """
-    outcome, context = _pr_rebase_outcome(
+    outcome, comparison = _pr_rebase_outcome(
         state, options, branch_state, lookup_pr, fetch_observer
     )
-    if context is None:
+    if comparison is None:
         return PrRebaseDecision(
             decision=BranchStateGateDecision(
                 gate="pr_rebase", outcome=outcome.kind, reason=outcome.reason
             )
         )
-    facts, summary = context
+    facts = comparison.facts
+    summary = comparison.summary
 
     match enumerate_targets():
         case HookError() as target_error:
@@ -449,6 +452,18 @@ def pr_rebase_decision(  # ruff:ignore[too-many-arguments]  # the state, the two
         case available_targets:
             makefile_has_typecheck_target = "typecheck" in available_targets
             target_error = None
+    # Reading the targets runs a command, so the checkout can move during it.
+    # The block is built from the facts captured when the lookup began, so it
+    # is only still a verified block while that same branch and commit are
+    # checked out.
+    if not _checkout_is(branch_state, comparison.checkout):
+        return PrRebaseDecision(
+            decision=BranchStateGateDecision(
+                gate="pr_rebase",
+                outcome="skip",
+                reason="the checkout changed during the pull request check",
+            )
+        )
     return PrRebaseDecision(
         decision=BranchStateGateDecision(
             gate="pr_rebase",
@@ -494,25 +509,30 @@ def _pr_rebase_outcome(  # ruff:ignore[too-many-arguments,too-many-positional-ar
     branch_state: BranchState,
     lookup_pr: PullRequestLookup,
     fetch_observer: FetchReporter,
-) -> tuple[_PrRebaseOutcome, tuple[GitFacts, PullRequestSummary] | None]:
+) -> tuple[_PrRebaseOutcome, _PrRebaseComparison | None]:
     """Decide the gate, reporting every undetermined step as a skip.
 
     A pass is recorded only when the base is known not to be ahead. A disabled
     gate, a missing remote, an unreadable branch or URL, no open pull request,
     a failed base fetch, or an undeterminable ancestry is a skip with its
     reason, so a failed lookup is never mistaken for a passing check.
+
+    The comparison is returned for a block only. It carries the checkout
+    captured when the lookup began, which the caller rechecks after reading
+    the build targets, so a worktree that moves during that read cannot be
+    reported as a verified block.
     """
     context = _pr_rebase_context(state, options, branch_state, lookup_pr)
     match context:
-        case _PrRebaseComparison(facts=facts, summary=summary) as comparison:
+        case _PrRebaseComparison() as comparison:
             outcome = _pr_base_is_ahead(
-                facts.primary_remote or "",
+                comparison.facts.primary_remote or "",
                 comparison,
                 branch_state,
                 fetch_observer,
             )
             blocked = outcome.kind == "block"
-            return outcome, ((facts, summary) if blocked else None)
+            return outcome, (comparison if blocked else None)
         case _PrRebaseSkip(reason=reason):
             return _PrRebaseOutcome(kind="skip", reason=reason), None
 
@@ -643,6 +663,15 @@ def _pr_base_is_ahead(  # the remote, comparison, port and reporter are inputs.
     change what is compared. A pass or block is reported only while that
     branch and commit are still checked out; otherwise the gate is
     undetermined and says so.
+
+    Both sides of the comparison use the base commit the pull request lookup
+    reported, never the fetch's tracking ref. That ref is mutable: the fetch
+    can move ``refs/remotes/<remote>/<branch>`` from the reported base to a
+    newer commit, and comparing against the newer one would report a pass for
+    a branch that does not contain what the pull request is based on. The
+    fetch is still needed, because it is what brings the reported commit into
+    the local object database; an unresolvable reported commit is an
+    undetermined comparison, not a pass.
     """
     summary = comparison.summary
     checkout = comparison.checkout
@@ -657,9 +686,7 @@ def _pr_base_is_ahead(  # the remote, comparison, port and reporter are inputs.
             kind="skip", reason="could not fetch the pull request base"
         )
 
-    local_base, _err = branch_state.merge_base(
-        f"{remote}/{summary.base_branch}", commit=checkout.commit
-    )
+    local_base, _err = branch_state.merge_base(summary.base_oid, commit=checkout.commit)
     if local_base is None:
         return _PrRebaseOutcome(
             kind="skip", reason="could not compute the pull request merge base"

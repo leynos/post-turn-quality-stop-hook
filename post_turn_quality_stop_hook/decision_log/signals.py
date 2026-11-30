@@ -90,20 +90,32 @@ class SignalGuard:
             os.kill(os.getpid(), signum)
 
     def __enter__(self) -> SignalGuard:
-        """Install handlers, preserving dispositions the caller chose."""
+        """Install handlers, preserving dispositions the caller chose.
+
+        Each restoration entry is recorded before its handler is replaced. An
+        interruption between replacing a handler and recording it would
+        otherwise leave a replacement nothing knows how to undo, and this
+        class's ``__exit__`` would never restore it. Recording first means the
+        only possible over-restore is the previous handler over itself, which
+        changes nothing.
+        """
         for signum in _catchable_signals():
-            try:
-                previous = signal.getsignal(signum)
-                # Respect a disposition the caller deliberately chose: a
-                # signal ignored before the hook started must stay ignored. A
-                # ``None`` handler comes from native code and cannot be
-                # restored by ``signal.signal``, so leave it alone too.
-                if previous is None or previous == signal.SIG_IGN:
-                    continue
-                signal.signal(signum, self._handle)
-            except ValueError, OSError:
+            previous = signal.getsignal(signum)
+            # Respect a disposition the caller deliberately chose: a signal
+            # ignored before the hook started must stay ignored. A ``None``
+            # handler comes from native code and cannot be restored by
+            # ``signal.signal``, so leave it alone too.
+            if previous is None or previous == signal.SIG_IGN:
                 continue
             self._installed.append((signum, previous))
+            try:
+                signal.signal(signum, self._handle)
+            except ValueError, OSError:
+                # Nothing was installed, so the entry recorded above would
+                # restore the same disposition. Drop it to keep the installed
+                # list describing what this guard actually changed.
+                self._installed.pop()
+                continue
         return self
 
     def __exit__(self, *_exc: object) -> None:

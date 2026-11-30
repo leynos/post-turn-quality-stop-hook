@@ -21,6 +21,7 @@ from decision_log_support import (
     _settings,
 )
 
+from post_turn_quality_stop_hook import hook as hook_mod
 from post_turn_quality_stop_hook import hook_composition
 from post_turn_quality_stop_hook.config import Config, ConfigError
 from post_turn_quality_stop_hook.decision_log import (
@@ -446,6 +447,33 @@ class TestCompositionSnapshot:
             "the log must stay open so the hook can record the configuration block"
         )
 
+    def test_not_loaded_configuration_does_not_prune(self, tmp_path: Path) -> None:
+        """A non-repository run must not prune with the startup default.
+
+        Outside a repository nothing was loaded, so the user's XDG retention
+        setting was never read. Pruning then with the 14-day startup default
+        could delete a daily file the user configured the hook to keep, so
+        retention is skipped and the quiet stop still writes nothing.
+        """
+        sink = _RecordingSink()
+        log = _compose(_settings(tmp_path), _context(), sink=sink)
+        assert log is not None
+        process = ProcessSnapshot(
+            environ={"POST_TURN_LOG_RETENTION_DAYS": "2"},
+            home=tmp_path / "home",
+            cwd=None,
+        )
+        before = list(sink.records)
+
+        apply_config_settings(log, hook_mod.CONFIG_NOT_LOADED, process=process)
+
+        assert sink.pruned == [], (
+            f"no loaded configuration means no prune window, but pruned {sink.pruned!r}"
+        )
+        assert sink.records == before, (
+            "a non-repository stop must stay as quiet as stdout"
+        )
+
     def test_a_disabled_run_exposes_no_recorder(self, tmp_path: Path) -> None:
         """An opt-out selects the no-op observer for the rest of the run."""
         sink = _RecordingSink()
@@ -530,6 +558,7 @@ class TestCompositionSnapshot:
         interrupts ``write_start`` would otherwise leave this run's signal
         handler installed for whatever the caller does next.
         """
+        replaced_by_guard: list[object] = []
 
         class _InterruptingLog:
             """A log whose start delivery is interrupted."""
@@ -538,21 +567,34 @@ class TestCompositionSnapshot:
                 """Accept the signal the guard recorded."""
 
             def write_start(self) -> None:
-                """Raise as a SIGINT handler would."""
+                """Record the installed handler, then raise as SIGINT would."""
+                replaced_by_guard.append(signal.getsignal(signal.SIGTERM))
                 raise KeyboardInterrupt
 
-        previous = signal.getsignal(signal.SIGTERM)
-        run = DecisionLogRun(
-            typ.cast("DecisionLog", _InterruptingLog()),
-            process=ProcessSnapshot(environ={}, home=tmp_path, cwd=None),
-        )
+        def known_handler(_signum: int, _frame: object) -> None:
+            """Stand in for a handler the caller installed deliberately."""
 
-        with pytest.raises(KeyboardInterrupt):
-            run.__enter__()
+        original = signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, known_handler)
+        try:
+            run = DecisionLogRun(
+                typ.cast("DecisionLog", _InterruptingLog()),
+                process=ProcessSnapshot(environ={}, home=tmp_path, cwd=None),
+            )
 
-        assert signal.getsignal(signal.SIGTERM) is previous, (
-            "an interrupted start must restore the handler it replaced"
-        )
+            with pytest.raises(KeyboardInterrupt):
+                run.__enter__()
+
+            assert replaced_by_guard, "the start delivery was never reached"
+            assert replaced_by_guard[0] is not known_handler, (
+                "the guard must have replaced the caller's handler before the"
+                " interruption, or this test proves nothing"
+            )
+            assert signal.getsignal(signal.SIGTERM) is known_handler, (
+                "an interrupted start must restore the handler it replaced"
+            )
+        finally:
+            signal.signal(signal.SIGTERM, original)
 
     def test_a_finish_record_never_precedes_its_start(self, tmp_path: Path) -> None:
         """Construction delivers nothing until a terminal command asks for it."""

@@ -6,6 +6,7 @@ import os
 import select
 import sys
 import threading
+import time
 import typing as typ
 
 if typ.TYPE_CHECKING:
@@ -20,6 +21,21 @@ from post_turn_quality_stop_hook.config import (
     ConfigError,
     load_config,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolated_config_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep every test in this module off the developer's own XDG config.
+
+    ``load_config`` reads the user XDG file before the temporary repository
+    file, so an unrelated setting in a developer's home could change a
+    negative test's failure or make a valid configuration raise. Pointing
+    ``XDG_CONFIG_HOME`` at an empty temporary directory makes each test's
+    input the only configuration that applies.
+    """
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-isolated"))
 
 
 def test_defaults_when_no_config_file(
@@ -284,49 +300,136 @@ def test_zero_retention_with_logging_disabled_is_accepted(tmp_path: Path) -> Non
     assert config.log_enabled is False
 
 
+#: Bounded wait the configuration reader may use, in milliseconds. The reader
+#: converts its 0.2 s wait, so anything at or below one second is bounded.
+_MAX_BOUNDED_POLL_MS = 1000
+#: Deadline for both sides of the FIFO handshake, in seconds.
+_FIFO_DEADLINE_SECONDS = 10
+#: The platform's real poll constructor, captured before a test patches the
+#: ``select`` module attribute. Patching replaces it process-wide, so a test
+#: poller that called ``select.poll`` would re-enter itself.
+_REAL_POLL = select.poll
+
+
+class _CountingPoller:
+    """Wrap a real poller to count waits and release the writer once.
+
+    Releasing the writer only after an empty poll is what proves the reader
+    retries rather than relying on the data being immediately readable.
+    """
+
+    def __init__(
+        self,
+        timeouts: list[int],
+        reader_ready: threading.Event,
+        writer_may_send: threading.Event,
+    ) -> None:
+        """Store the bookkeeping shared with the test and its writer."""
+        self._real = _REAL_POLL()
+        self._timeouts = timeouts
+        self._reader_ready = reader_ready
+        self._writer_may_send = writer_may_send
+
+    def register(self, descriptor: int, eventmask: int) -> None:
+        """Register the descriptor on the real poller."""
+        self._real.register(descriptor, eventmask)
+
+    def poll(self, timeout: int | None = None) -> list[tuple[int, int]]:
+        """Record the bounded wait, releasing the writer on an empty first poll."""
+        assert timeout is not None, "the reader must use a bounded wait"
+        self._timeouts.append(timeout)
+        ready = self._real.poll(timeout)
+        if not ready:
+            self._reader_ready.set()
+            self._writer_may_send.wait(timeout=_FIFO_DEADLINE_SECONDS)
+        return ready
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="FIFOs are unavailable")
 def test_a_stalled_config_read_polls_instead_of_blocking(tmp_path: Path) -> None:
     """A stalled FIFO read returns to the interpreter so handlers can run.
 
     A blocking read would defer a Python signal handler whose C handler ran
-    just before the read was entered. The reader therefore polls with a
-    bounded wait, which the wrapper below counts.
+    just before the read was entered. The reader therefore waits with a
+    bounded ``select.poll``, which the wrapper below counts. Both sides of the
+    handshake are bounded: the reader runs under a deadline so a regression to
+    a blocking read fails rather than wedges the test, and the writer opens
+    non-blocking with its own deadline and is always closed in ``finally``.
+    The writer is held until the reader's first poll reports no readable
+    descriptor, so an immediately ready first poll cannot make the test pass.
     """
     fifo = tmp_path / "config.toml"
     os.mkfifo(fifo)
-    calls: list[float] = []
-    original = select.select
+    timeouts: list[int] = []
+    reader_ready = threading.Event()
+    writer_may_send = threading.Event()
 
-    def counting(
-        rlist: typ.Iterable[object],
-        wlist: typ.Iterable[object],
-        xlist: typ.Iterable[object],
-        timeout: float,
-    ) -> object:
-        """Record the bounded wait, then perform the real select."""
-        calls.append(timeout)
-        return original(  # type: ignore[arg-type]
-            typ.cast("typ.Iterable[int]", rlist),
-            typ.cast("typ.Iterable[int]", wlist),
-            typ.cast("typ.Iterable[int]", xlist),
-            timeout,
-        )
-
-    def write_later() -> None:
-        """Provide the configuration after the reader has waited."""
-        with fifo.open("w", encoding="utf-8") as handle:
-            handle.write("log_retention_days = 3\n")
+    def write_when_ready() -> None:
+        """Open the FIFO non-blocking, wait for the empty poll, then write."""
+        deadline = time.monotonic() + 5
+        descriptor = -1
+        try:
+            while True:
+                try:
+                    descriptor = os.open(
+                        fifo, os.O_WRONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+                    )
+                except OSError:
+                    # No reader yet, or the reader is not waiting: retry until
+                    # the deadline rather than blocking forever in ``open``.
+                    if time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.01)
+                    continue
+                break
+            if not reader_ready.wait(timeout=5):
+                return
+            writer_may_send.set()
+            os.write(descriptor, b"log_retention_days = 3\n")
+        finally:
+            writer_may_send.set()
+            if descriptor >= 0:
+                os.close(descriptor)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(config_mod.select, "select", counting)
-        writer = threading.Thread(target=write_later)
+        patch.setattr(
+            config_mod.select,
+            "poll",
+            lambda: _CountingPoller(timeouts, reader_ready, writer_may_send),
+        )
+        writer = threading.Thread(target=write_when_ready, daemon=True)
         writer.start()
-        text = config_mod._read_config_text(fifo)
-        writer.join(timeout=5)
+        try:
+            text = _under_deadline(
+                lambda: config_mod._read_config_text(fifo),
+                seconds=_FIFO_DEADLINE_SECONDS,
+            )
+        finally:
+            writer.join(timeout=5)
 
     assert text == "log_retention_days = 3\n"
-    assert calls, "the reader must poll rather than block in one read"
-    assert all(0 < timeout <= 1 for timeout in calls), calls
+    assert timeouts, "the reader must poll rather than block in one read"
+    assert all(0 < timeout <= _MAX_BOUNDED_POLL_MS for timeout in timeouts), timeouts
+
+
+def _under_deadline(operation: typ.Callable[[], str], *, seconds: float) -> str:
+    """Run ``operation`` on a worker and fail the test if it does not finish.
+
+    A blocking-read regression would never return, so the worker is a daemon
+    and the test fails at the deadline instead of hanging the whole session.
+    """
+    outcome: dict[str, str] = {}
+
+    def run() -> None:
+        outcome["value"] = operation()
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout=seconds)
+    assert not worker.is_alive(), (
+        f"the read did not finish within {seconds} seconds, so it is blocking"
+    )
+    return outcome["value"]
 
 
 def test_a_regular_config_file_reads_normally(tmp_path: Path) -> None:

@@ -45,6 +45,8 @@ from post_turn_quality_stop_hook.diagnostics import warn
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
+    from post_turn_quality_stop_hook.decision_log.clock import Clock
+
 
 @dataclasses.dataclass(slots=True, frozen=True)
 class ProcessSnapshot:
@@ -111,6 +113,7 @@ def start_decision_log(
     started: float,
     *,
     process: ProcessSnapshot,
+    clock: Clock | None = None,
 ) -> DecisionLog | None:
     """Create the decision log used by the rest of the invocation.
 
@@ -134,6 +137,12 @@ def start_decision_log(
     domain refuses to default are bound here: the system clock, a UUID run
     identifier, the process id, the platform signal-name table, and the signal
     mask around a terminal commit.
+
+    ``clock`` is the time source the caller already read its start timestamp
+    from. The log measures its finish against the same clock, so a supplied
+    clock reports the real elapsed time instead of subtracting a call it never
+    made from a system-clock reading. ``None`` supplies the process clock,
+    which is what a caller with no injected time source gets.
     """
     try:
         # The process environment and home are supplied here rather than read
@@ -152,7 +161,7 @@ def start_decision_log(
                 stats=storage,
                 environ=process.environ,
             ),
-            clock=SystemClock(),
+            clock=clock or SystemClock(),
             run_id_factory=lambda: uuid.uuid4().hex,
             pid=os.getpid(),
             signal_name=signal_name,
@@ -168,7 +177,7 @@ def start_decision_log(
 
 def apply_config_settings(
     decision_log: DecisionLog | None,
-    config: Config | ConfigError,
+    config: Config | ConfigError | str,
     *,
     process: ProcessSnapshot,
 ) -> None:
@@ -179,18 +188,19 @@ def apply_config_settings(
     keeps a repository's larger window from deleting files that the startup
     default would not have kept.
 
-    A failed configuration load has no authoritative window or opt-out, so
-    retention is skipped entirely: applying the startup default could delete a
-    valid daily file the intended configuration would have kept. The hook still
-    records the configuration block; the environment settings the log was
-    created with remain in force.
+    Two outcomes skip retention entirely. A failed configuration load has no
+    authoritative window or opt-out. A non-repository invocation has no
+    configuration file at all, so the user's XDG settings were never read.
+    Pruning either with the startup default could delete a valid daily file the
+    intended configuration asked the hook to keep, so both leave retention
+    alone. The hook still records the block or the quiet stop, and the
+    environment settings the log was created with remain in force.
     """
     if decision_log is None:
         return
     if not isinstance(config, Config):
-        # The block this invocation emits is recorded by the caller. Nothing
-        # here may prune: the window the configuration meant to apply is
-        # unknown, and the fallback window is often shorter.
+        # A block is recorded by the caller; a non-repository stop writes
+        # nothing. Either way nothing here may prune.
         return
     log_settings = settings_from_env(
         config,
@@ -248,21 +258,28 @@ class DecisionLogRun:
         already able to write its terminal record. :meth:`DecisionLog.finish`
         delivers an undelivered start first, so an interruption in this
         interval cannot produce a finish before its start. An interruption
-        during start delivery restores the guard before it propagates: Python
-        skips ``__exit__`` when ``__enter__`` raises, and a caller that catches
-        the interruption must not inherit this run's signal dispositions.
+        during installation or start delivery restores the guard before it
+        propagates: Python skips ``__exit__`` when ``__enter__`` raises, and a
+        caller that catches the interruption must not inherit this run's signal
+        dispositions.
         """
         if self._log is not None:
-            self._guard = SignalGuard(self._log.record_signal)
-            self._guard.__enter__()
+            guard = SignalGuard(self._log.record_signal)
+            self._guard = guard
             try:
+                # Installation is inside the cleanup boundary: an interruption
+                # between installing one handler and the next raises out of
+                # ``guard.__enter__`` before the guard is fully installed, and
+                # the caller must still get its own dispositions back.
+                guard.__enter__()
                 self._log.write_start()
             except BaseException:
                 # Python does not call ``__exit__`` when ``__enter__`` raises,
-                # so an interruption while the start record is delivered would
-                # leave the caller's signal dispositions replaced. Restore them
-                # here and let the interruption reach the caller unchanged.
-                self._guard.__exit__(None, None, None)
+                # so an interruption while the guard is installed or the start
+                # record is delivered would leave the caller's signal
+                # dispositions replaced. Restore them here and let the
+                # interruption reach the caller unchanged.
+                guard.__exit__(None, None, None)
                 self._guard = None
                 raise
         return self
@@ -309,8 +326,13 @@ class DecisionLogRun:
                 field: hook_input.get(field) for field in _CORRELATION_FIELDS
             })
 
-    def apply_config(self, config: Config | ConfigError) -> None:
-        """Apply the configured log opt-out or retention window."""
+    def apply_config(self, config: Config | ConfigError | str) -> None:
+        """Apply the configured log opt-out or retention window.
+
+        A value that is not a :class:`Config` means configuration was not
+        loaded, so retention is skipped rather than applied from the startup
+        default.
+        """
         apply_config_settings(self._log, config, process=self._process)
 
     def mark_block(self, reason: str) -> None:
@@ -324,25 +346,29 @@ class DecisionLogRun:
 
 
 @contextlib.contextmanager
-def decision_log_run(
+def decision_log_run(  # ruff:ignore[too-many-arguments]  # each collaborator the caller may bind is a separate seam.
     *,
     start_dir: Path,
     base_ref: str,
     started: float,
     process: ProcessSnapshot | None = None,
+    clock: Clock | None = None,
 ) -> typ.Iterator[DecisionLogRun]:
     """Yield the decision-log lifecycle for one invocation.
 
     ``process`` is the environment, home and working-directory snapshot the
     caller already read. Supplying it lets ``main`` read the process exactly
     once and share it with the rest of the invocation; omitting it reads a
-    fresh snapshot, so a direct caller needs no composition.
+    fresh snapshot, so a direct caller needs no composition. ``clock`` is the
+    same time source ``started`` was read from, so the run's duration is
+    measured on one clock.
     """
     snapshot = process or ProcessSnapshot.read()
     log = start_decision_log(
         InvocationContext(correlation={}, start_dir=start_dir, base_ref=base_ref),
         started,
         process=snapshot,
+        clock=clock,
     )
     with DecisionLogRun(log, process=snapshot) as run:
         yield run

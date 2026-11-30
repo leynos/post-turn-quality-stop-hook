@@ -26,6 +26,8 @@ Claude Code can move quickly. This hook keeps that speed honest:
   output when the turn should not stop yet.
 - **Branch-state gates**: block when work is uncommitted, local commits are
   unpushed, or an open pull request needs rebasing onto its base branch.
+- **Disk-space guard**: skip the gates and allow the stop when a volume the
+  checks need is nearly full, while ordinary failures still block.
 
 ______________________________________________________________________
 
@@ -91,6 +93,24 @@ ______________________________________________________________________
   error, and nothing is created, changed, or deleted there, so a stop decides
   the same with logging on or off. A failed log write never changes the
   decision.
+
+## Disk-space guard
+
+A full volume makes every quality target fail for the same reason, and blocking
+the stop cannot help the agent free space. Before running targets, the hook
+measures the repository's volume and the temporary directory's volume. If
+either has fewer than `POST_TURN_MIN_FREE_MB` mebibytes free, it skips the
+gates, writes a notice to standard error, and allows the stop. The default is
+`100`; set the variable to `0` to disable the pre-check. Both
+`CLAUDE_CODE_TMPDIR` and `TMPDIR` are measured when a launch sets them, and the
+platform default applies when it sets neither.
+
+A gate that fails while its captured output reports `No space left on device`,
+`ENOSPC`, or `os error 28` is treated as indeterminate rather than failed, so
+the hook writes a notice and allows the stop. Any failure whose output contains
+none of those reports still produces the usual blocking response. A marker
+printed by a prerequisite can still make its target's invocation indeterminate;
+the users' guide records that acknowledged exception.
 
 ______________________________________________________________________
 

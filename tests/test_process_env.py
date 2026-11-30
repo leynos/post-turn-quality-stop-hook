@@ -124,6 +124,25 @@ class TestIsExecutableAvailable:
 
         which.assert_called_once_with("make", path="/opt/tools/bin")
 
+    def test_a_supplied_environment_decides_availability(self) -> None:
+        """A probe uses the snapshot, not a PATH the process changed since.
+
+        The embedding process can change ``PATH`` after the hook captured its
+        environment. A probe that read the live process would then reject an
+        executable the captured ``PATH`` still names, so the snapshot must
+        decide the answer.
+        """
+        captured = {"PATH": "/captured/bin", "HOME": "/captured/home"}
+        with (
+            mock.patch.dict(os.environ, {"PATH": "/live/bin"}),
+            mock.patch.object(
+                process_mod.shutil, "which", return_value="/captured/bin/make"
+            ) as which,
+        ):
+            assert process_mod.is_executable_available("make", environ=captured) is True
+
+        which.assert_called_once_with("make", path="/captured/bin")
+
     def test_the_answer_tracks_what_which_finds(self) -> None:
         """Availability is exactly whether which resolved the executable."""
         with (

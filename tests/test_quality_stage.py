@@ -7,10 +7,9 @@ the PR-rebase check remain covered by ``test_pipeline.py``.
 
 from __future__ import annotations
 
-import dataclasses
 import json
+import types
 import typing as typ
-from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -19,12 +18,11 @@ from hypothesis import given
 from hypothesis import strategies as st
 from observer_support import RecordingObserver
 from observer_support import no_warnings as _no_warnings
-from preparation_support import (
-    FakePreparation,
-    preparation_factory,
-)
+from preparation_support import FakePreparation, preparation_factory
 from quality_support import (
+    REPO,
     FakeRepositoryOperations,
+    QualityRun,
     UnusedRepositoryFacts,
     UnusedRepositoryOperations,
     UnusedRepositoryOperationsFactory,
@@ -48,10 +46,19 @@ from post_turn_quality_stop_hook.observer import NullObserver
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
+    from pathlib import Path
 
     from post_turn_quality_stop_hook.state import GitFacts
 
-REPO = Path("/fake/repo")
+
+def _usage(free: int) -> types.SimpleNamespace:
+    """Build the part of ``shutil.disk_usage``'s result the policy reads."""
+    return types.SimpleNamespace(total=free, used=0, free=free)
+
+
+#: Free space the shared autouse fixture reports: one tebibyte, far above any
+#: sane threshold.
+TESTING_FREE_BYTES = 1024**4
 
 
 def _unused_upstream_source(
@@ -217,27 +224,55 @@ class TestQualityUnits:
             f"{targets!r}"
         )
 
-    def test_execute_quality_targets_runs_code_then_markdown_after_failure(
-        self,
-    ) -> None:
-        """A code failure does not prevent the Markdown group from running."""
-        code_result = _command(kind="code", exit_code=1)
-        markdown_result = _command(kind="markdown")
+    def test_execute_quality_targets_runs_each_target_separately(self) -> None:
+        """A failure in one target does not prevent later targets from running."""
         selection = state_mod.TargetSelection(
-            code_targets=("check-fmt",),
+            code_targets=("check-fmt", "lint"),
             markdown_targets=("markdownlint",),
         )
-        run_targets = mock.Mock(side_effect=[code_result, markdown_result])
-        stage = _stage(run_commands=run_targets)
+
+        def run_target(
+            _repo: Path, request: exec_mod.BuildTargetRequest, _max_out: int
+        ) -> exec_mod.CommandResult:
+            """Fail lint and pass every other target."""
+            fail = request.targets == ["lint"]
+            return _command(
+                kind=request.kind,
+                exit_code=1 if fail else 0,
+                cmd=" ".join(request.targets),
+            )
+
+        stage = _stage(run_commands=run_target)
         commands = quality_mod.execute_quality_targets(stage, selection)
 
-        assert commands == (code_result, markdown_result), (
-            f"expected both command results in order but got {commands!r}"
+        assert [command.cmd for command in commands] == [
+            "check-fmt",
+            "lint",
+            "markdownlint",
+        ], f"expected one result per target in order but got {commands!r}"
+        assert [command.exit_code for command in commands] == [0, 1, 0], (
+            f"expected only lint to fail but got {commands!r}"
         )
-        kinds = [call.args[1].kind for call in run_targets.call_args_list]
-        assert kinds == ["code", "markdown"], (
-            f"expected code then markdown groups but got {kinds!r}"
+
+    def test_execute_quality_targets_passes_one_target_per_request(self) -> None:
+        """Attribution depends on each request carrying exactly one target."""
+        run_targets = mock.Mock(return_value=_command())
+        stage = _stage(run_commands=run_targets)
+        selection = state_mod.TargetSelection(
+            code_targets=("check-fmt", "lint", "typecheck"),
+            markdown_targets=("markdownlint", "nixie"),
         )
+
+        quality_mod.execute_quality_targets(stage, selection)
+
+        requests = [call.args[1] for call in run_targets.call_args_list]
+        assert [request.targets for request in requests] == [
+            ["check-fmt"],
+            ["lint"],
+            ["typecheck"],
+            ["markdownlint"],
+            ["nixie"],
+        ], f"expected one target per invocation but got {requests!r}"
 
     def test_execute_quality_targets_skips_empty_groups(self) -> None:
         """Groups with no present targets do not invoke the build driver."""
@@ -249,6 +284,58 @@ class TestQualityUnits:
 
         assert commands == (), f"expected no command results but got {commands!r}"
         run_targets.assert_not_called()
+
+
+class TestQualityExecutionProperties:
+    """Hypothesis properties for grouped target execution."""
+
+    @given(
+        st.lists(
+            st.sampled_from(["check-fmt", "lint", "typecheck"]),
+            unique=True,
+            max_size=3,
+        ),
+        st.lists(st.sampled_from(["markdownlint", "nixie"]), unique=True, max_size=2),
+        st.lists(st.integers(min_value=0, max_value=1), min_size=1, max_size=5),
+    )
+    def test_execute_quality_targets_orders_code_before_markdown(
+        self,
+        code_targets: list[str],
+        markdown_targets: list[str],
+        exit_codes: list[int],
+    ) -> None:
+        """Every code command precedes every Markdown command."""
+        selection = state_mod.TargetSelection(
+            code_targets=tuple(code_targets),
+            markdown_targets=tuple(markdown_targets),
+        )
+        codes = iter(exit_codes)
+        driver = driver_mod.BuildDriver("make", "make", "Makefile")
+
+        def fake_run(
+            _repo: Path, request: exec_mod.BuildTargetRequest, _max_out: int
+        ) -> exec_mod.CommandResult:
+            """Build one command result for the requested target group."""
+            return _command(
+                kind=request.kind,
+                exit_code=next(codes, 0),
+                cmd=" ".join(request.targets),
+            )
+
+        stage = quality_mod.QualityStage(
+            repo=REPO,
+            driver=driver,
+            max_out=12000,
+            enumerate_targets=_no_targets,
+            run_commands=fake_run,
+        )
+        commands = quality_mod.execute_quality_targets(stage, selection)
+
+        kinds = [command.kind for command in commands]
+        assert kinds == sorted(kinds, key=lambda kind: 0 if kind == "code" else 1), (
+            f"expected code targets before Markdown targets but got {kinds!r} "
+            f"for code={code_targets!r}, markdown={markdown_targets!r}"
+        )
 
 
 class TestTargetsRun:
@@ -722,17 +809,6 @@ class TestPrepareRunStopChecks:
         )
 
 
-@dataclasses.dataclass(slots=True)
-class QualityRun:
-    """Captured boundaries from one quality-stage run."""
-
-    rc: int
-    run_targets: mock.Mock
-    uncommitted: mock.Mock
-    unpushed: mock.Mock
-    rebase: mock.Mock
-
-
 def _run_stop_checks_with_quality(
     targets: set[str] | HookError,
     run_results: list[exec_mod.CommandResult],
@@ -795,7 +871,12 @@ class TestRunStopChecksQualityIntegration:
     def test_failed_code_build_blocks_before_branch_gates(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Mixed changes run code then Markdown and block on the code failure."""
+        """Mixed changes run code then Markdown and block on the code failure.
+
+        The contract moved with the disk-exhaustion work: each target runs as
+        its own invocation, so this run supplies one captured result per
+        target, in code-then-Markdown order, and asserts that order.
+        """
         targets = {
             "check-fmt",
             "lint",
@@ -806,38 +887,28 @@ class TestRunStopChecksQualityIntegration:
         result = _run_stop_checks_with_quality(
             targets,
             [
+                _command(kind="code", cmd="make --no-print-directory check-fmt"),
                 _command(
                     kind="code",
                     exit_code=1,
-                    cmd="make --no-print-directory check-fmt lint typecheck",
+                    cmd="make --no-print-directory lint",
                 ),
-                _command(
-                    kind="markdown",
-                    cmd="make --no-print-directory markdownlint nixie",
-                ),
+                _command(kind="code", cmd="make --no-print-directory typecheck"),
+                _command(kind="markdown", cmd="make --no-print-directory markdownlint"),
+                _command(kind="markdown", cmd="make --no-print-directory nixie"),
             ],
         )
 
         assert result.rc == 0, f"expected return 0 but got {result.rc!r}"
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
-        assert result.run_targets.call_args_list[0].args == (
-            REPO,
-            exec_mod.BuildTargetRequest(
-                driver, "code", ["check-fmt", "lint", "typecheck"]
-            ),
-            12000,
-        ), (
-            "expected the code group to be run first but got "
-            f"{result.run_targets.call_args_list[0].args!r}"
-        )
-        assert result.run_targets.call_args_list[1].args == (
-            REPO,
-            exec_mod.BuildTargetRequest(driver, "markdown", ["markdownlint", "nixie"]),
-            12000,
-        ), (
-            "expected the Markdown group to be run second but got "
-            f"{result.run_targets.call_args_list[1].args!r}"
-        )
+        actual_requests = [call.args[1] for call in result.run_targets.call_args_list]
+        assert actual_requests == [
+            exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"]),
+            exec_mod.BuildTargetRequest(driver, "code", ["lint"]),
+            exec_mod.BuildTargetRequest(driver, "code", ["typecheck"]),
+            exec_mod.BuildTargetRequest(driver, "markdown", ["markdownlint"]),
+            exec_mod.BuildTargetRequest(driver, "markdown", ["nixie"]),
+        ], f"expected one request per target in order but got {actual_requests!r}"
         payload = json.loads(capsys.readouterr().out)
         reason = payload["reason"]
         assert payload["decision"] == "block", (
@@ -852,12 +923,14 @@ class TestRunStopChecksQualityIntegration:
         assert "Targets run: check-fmt lint typecheck markdownlint nixie" in reason, (
             f"expected the executed targets in the reason but got {reason!r}"
         )
-        assert (
-            "Command failed (exit 1): "
-            "make --no-print-directory check-fmt lint typecheck"
-        ) in reason, f"expected the code failure in the reason but got {reason!r}"
-        assert "make --no-print-directory markdownlint nixie" not in reason, (
-            f"expected the passing Markdown group to be omitted but got {reason!r}"
+        assert "Command failed (exit 1): make --no-print-directory lint" in reason, (
+            f"expected the failing target in the reason but got {reason!r}"
+        )
+        assert "make --no-print-directory check-fmt" not in reason, (
+            f"expected the passing code target to be omitted but got {reason!r}"
+        )
+        assert "make --no-print-directory nixie" not in reason, (
+            f"expected the passing Markdown target to be omitted but got {reason!r}"
         )
         result.uncommitted.assert_not_called()
         result.unpushed.assert_not_called()
@@ -871,15 +944,14 @@ class TestRunStopChecksQualityIntegration:
         result = _run_stop_checks_with_quality(
             targets,
             [
+                _command(kind="code", cmd="make --no-print-directory check-fmt"),
                 _command(
                     kind="code",
                     exit_code=1,
-                    cmd="make --no-print-directory check-fmt lint typecheck",
+                    cmd="make --no-print-directory lint",
                 ),
-                _command(
-                    kind="markdown",
-                    cmd="make --no-print-directory markdownlint",
-                ),
+                _command(kind="code", cmd="make --no-print-directory typecheck"),
+                _command(kind="markdown", cmd="make --no-print-directory markdownlint"),
             ],
         )
 
@@ -970,10 +1042,20 @@ class TestRunStopChecksQualityIntegration:
     def test_passing_builds_stay_silent_and_run_branch_gates(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Passing quality checks continue to the branch-state gates."""
+        """Passing quality checks continue to the branch-state gates.
+
+        One result per target is required because each target now runs as its
+        own invocation, so the run supplies five captured results.
+        """
         result = _run_stop_checks_with_quality(
             {"check-fmt", "lint", "typecheck", "markdownlint", "nixie"},
-            [_command(kind="code"), _command(kind="markdown")],
+            [
+                _command(kind="code", cmd="check-fmt"),
+                _command(kind="code", cmd="lint"),
+                _command(kind="code", cmd="typecheck"),
+                _command(kind="markdown", cmd="markdownlint"),
+                _command(kind="markdown", cmd="nixie"),
+            ],
         )
 
         assert result.rc == 0, f"expected return 0 but got {result.rc!r}"
@@ -1025,86 +1107,3 @@ class TestRunStopChecksQualityIntegration:
         result.uncommitted.assert_not_called()
         result.unpushed.assert_not_called()
         result.rebase.assert_not_called()
-
-
-# ---------------------------------------------------------------------------
-# QualityEvaluation properties
-
-# ---------------------------------------------------------------------------
-
-
-class TestQualityEvaluationProperties:
-    """Hypothesis properties for the immutable quality result."""
-
-    @given(
-        st.lists(st.integers(min_value=-5, max_value=5)),
-        st.booleans(),
-    )
-    def test_blocked_follows_errors_and_exit_codes(
-        self, exit_codes: list[int], has_error: bool
-    ) -> None:
-        """The blocked flag is the error flag or any non-zero exit code."""
-        evaluation = state_mod.QualityEvaluation(
-            categories=frozenset({"code"}),
-            commands=tuple(_command(exit_code=code) for code in exit_codes),
-            error=HookError("test", "boom") if has_error else None,
-        )
-
-        expected = has_error or any(code != 0 for code in exit_codes)
-
-        assert evaluation.blocked is expected
-
-    @given(st.booleans())
-    def test_empty_commands_block_only_with_an_error(self, has_error: bool) -> None:
-        """No commands and no error never blocks."""
-        evaluation = state_mod.QualityEvaluation(
-            commands=(),
-            error=HookError("test", "boom") if has_error else None,
-        )
-
-        assert evaluation.blocked is has_error
-
-    @given(
-        st.lists(
-            st.sampled_from(["check-fmt", "lint", "typecheck"]),
-            unique=True,
-            max_size=3,
-        ),
-        st.lists(st.sampled_from(["markdownlint", "nixie"]), unique=True, max_size=2),
-        st.lists(st.integers(min_value=0, max_value=1), min_size=1, max_size=5),
-    )
-    def test_execute_quality_targets_orders_code_before_markdown(
-        self,
-        code_targets: list[str],
-        markdown_targets: list[str],
-        exit_codes: list[int],
-    ) -> None:
-        """Every code command precedes every Markdown command."""
-        selection = state_mod.TargetSelection(
-            code_targets=tuple(code_targets),
-            markdown_targets=tuple(markdown_targets),
-        )
-        codes = iter(exit_codes)
-        driver = driver_mod.BuildDriver("make", "make", "Makefile")
-
-        def fake_run(
-            _repo: Path, request: exec_mod.BuildTargetRequest, _max_out: int
-        ) -> exec_mod.CommandResult:
-            """Build one command result for the requested target group."""
-            return _command(
-                kind=request.kind,
-                exit_code=next(codes, 0),
-                cmd=" ".join(request.targets),
-            )
-
-        stage = quality_mod.QualityStage(
-            repo=REPO,
-            driver=driver,
-            max_out=12000,
-            enumerate_targets=_no_targets,
-            run_commands=fake_run,
-        )
-        commands = quality_mod.execute_quality_targets(stage, selection)
-
-        kinds = [command.kind for command in commands]
-        assert kinds == sorted(kinds, key=lambda kind: 0 if kind == "code" else 1)

@@ -67,11 +67,10 @@ class RepositoryFactsSource(typ.Protocol):
         ...
 
 
-def _unpushed_for_checkout(  # ruff:ignore[too-many-arguments,too-many-positional-arguments]  # source, checkout and record facts are distinct inputs.
+def _unpushed_for_checkout(  # source, checkout and record facts are distinct inputs.
     source: RepositoryFactsSource,
     repo: Path,
     branch: str | None,
-    head: str | None,
     facts: GitFacts | None,
 ) -> tuple[bool | None, list[HookError]]:
     """Return whether ``HEAD`` is ahead of the snapshot's upstream.
@@ -83,13 +82,9 @@ def _unpushed_for_checkout(  # ruff:ignore[too-many-arguments,too-many-positiona
     on a detached ``HEAD`` has no upstream to compare, and the adapter applies
     the same liveness rule.
 
-    The unpushed query compares the live ``HEAD`` with the upstream, so the
-    branch and commit are read again after it. If either has moved since the
-    facts the record will carry were read, the count describes a different
-    checkout; it is withheld rather than reported beside the wrong branch or
-    commit. This keeps the answer bound to the ``branch`` and ``head`` the
-    caller records, and it stays best-effort: a withheld count never changes a
-    gate decision, an exit code, or standard output.
+    Whether the checkout moved during the query is decided once, by
+    :func:`_associated_checkout`, so the count and the published pair cannot
+    disagree about which reads they describe.
 
     Returns
     -------
@@ -107,19 +102,45 @@ def _unpushed_for_checkout(  # ruff:ignore[too-many-arguments,too-many-positiona
     unpushed, error = source.is_ahead_of_upstream(repo, facts.upstream_ref)
     if error is not None:
         errors.append(error)
-    if unpushed is None:
-        return None, errors
+    return unpushed, errors
+
+
+def _associated_checkout(
+    source: RepositoryFactsSource,
+    repo: Path,
+    branch: str | None,
+    head: str | None,
+) -> tuple[bool, list[HookError]]:
+    """Return whether ``branch`` and ``head`` still describe one checkout.
+
+    The branch and ``HEAD`` are read by two separate Git queries, so a
+    checkout that moves between them can pair one branch with another's
+    commit. Reading both again and requiring the same pair makes that
+    mismatch detectable. The pair is withheld when it cannot be associated,
+    because a mixed pair is worse than none: a reader could otherwise join the
+    record to the wrong branch or commit. The same reread also decides whether
+    the unpushed count describes the checkout the record will name.
+
+    Returns
+    -------
+    tuple[bool, list[HookError]]
+        Whether the pair is safe to publish, and every failure the reread
+        encountered. A failure means the pair could not be associated, so it is
+        withheld.
+
+    """
+    errors: list[HookError] = []
     after_branch, branch_error = source.current_branch(repo)
     after_head, head_error = source.head_commit(repo)
     errors.extend(
         failure for failure in (branch_error, head_error) if failure is not None
     )
-    if after_branch != branch or after_head != head:
-        return None, errors
-    return unpushed, errors
+    if errors:
+        return False, errors
+    return (after_branch == branch and after_head == head), errors
 
 
-def observe_repository_facts(  # ruff:ignore[too-many-arguments,too-many-positional-arguments]  # observer, source, repository and record facts are distinct inputs.
+def observe_repository_facts(  # ruff:ignore[too-many-arguments,too-many-positional-arguments,too-many-locals]  # observer, source, repository and record facts are distinct inputs, and each fact and its failure is a separate answer.
     observer: PipelineObserver,
     source: RepositoryFactsSource,
     repo: Path,
@@ -161,9 +182,17 @@ def observe_repository_facts(  # ruff:ignore[too-many-arguments,too-many-positio
         branch, branch_error = source.current_branch(repo)
         head, head_error = source.head_commit(repo)
         dirty, dirty_error = source.has_uncommitted_changes(repo)
-        unpushed, unpushed_errors = _unpushed_for_checkout(
-            source, repo, branch, head, facts
+        unpushed, unpushed_errors = _unpushed_for_checkout(source, repo, branch, facts)
+        associated, association_errors = _associated_checkout(
+            source, repo, branch, head
         )
+        if not associated:
+            # Withhold both fields rather than publish a mixed pair. The
+            # unpushed count describes the same pair, so it is withheld too.
+            branch = None
+            head = None
+            unpushed = None
+        unpushed_errors = [*unpushed_errors, *association_errors]
     except OSError:
         observer.repository_observed({
             "repo_root": str(repo),
@@ -181,7 +210,9 @@ def observe_repository_facts(  # ruff:ignore[too-many-arguments,too-many-positio
     # quality checks run between preparation and the branch-state gates, so
     # each caller needs the repository state at its own point in time. A failed
     # query leaves its value as ``None``, which a reader treats as withheld
-    # rather than as a negative answer; the record names the failure once.
+    # rather than as a negative answer; the record names the failure once. A
+    # branch and commit that could not be associated are both withheld, so the
+    # record never pairs one branch with another's commit.
     fields: dict[str, object] = {
         "repo_root": str(repo),
         "branch": branch,

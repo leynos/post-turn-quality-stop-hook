@@ -22,7 +22,9 @@ payload may include a `cwd` field. Repository discovery uses this order:
 
 1. The payload `cwd`, when present and non-empty.
 2. The `CLAUDE_PROJECT_DIR` environment variable, when present and non-empty.
-3. The process current working directory.
+   A relative value is resolved against the working directory the hook read at
+   startup, before it began waiting for the payload.
+3. The process current working directory, as read at startup.
 
 Invalid or missing JSON is treated as an empty payload. If the selected working
 directory is not inside a Git repository, the hook exits successfully and
@@ -30,9 +32,11 @@ prints nothing. That keeps stop-hook behaviour quiet for unrelated invocations.
 
 The hook follows Claude Code's blocking contract:
 
-- Successful checks print nothing and exit with status `0`.
+- Successful checks print nothing on standard output and exit with status `0`.
 - Failed checks print JSON with `{"decision": "block", "reason": "..."}` and
   also exit with status `0`.
+- A check that cannot decide because the disk is exhausted allows the stop and
+  writes a short notice to standard error. Standard output stays empty.
 
 The command accepts one CLI option:
 
@@ -147,13 +151,23 @@ rebase gate records `pass` only when the base is known not to be ahead. If the
 current branch, remote URL, open pull request, base fetch, merge base, or
 ancestor comparison cannot be determined, it records `skip` with the reason, so
 a failed lookup is never mistaken for a passing check. The comparison is made
-against the commit the pull request was looked up for, and the gate records
-`skip` rather than reporting a result for another checkout when the branch or
-commit changes during the check.
+against the commit the pull request was looked up for, and both sides of it
+name the base commit the lookup reported rather than the remote-tracking ref
+the fetch advances, so a fetch that moves that ref cannot turn an ahead base
+into a recorded pass. The gate records `skip` rather than reporting a result
+for another checkout when the branch or commit changes during the check,
+including while the build targets for its hint are read.
 
 `session_id` matches the Claude Code session and joins the run to its
 transcript. Every record carries the same `run_id`; the `start` record predates
 the payload read, so it carries the `run_id` but not the session fields.
+
+The repository facts report the checked-out branch and `HEAD` together. They
+are read by two Git queries, so the hook reads both again and publishes the
+pair only when it is unchanged; if the checkout moved between the reads, both
+fields are withheld rather than pairing one branch with another commit's hash.
+A fact that cannot be read is withheld the same way, and the record names one
+bounded failure instead of the Git diagnostic.
 
 The log never contains command output, arbitrary environment variables, or
 other hook payload contents. It records only the documented fields: the base
@@ -278,26 +292,29 @@ for the configuration load so a configured window larger than the environment
 default never removes files it meant to keep. If the configuration cannot be
 loaded, the hook skips retention entirely: the window the configuration meant
 to apply is unknown, so the startup default must not delete a valid file. The
-configuration block is still recorded. A value of `0` keeps the current day's
-file, and any older file retention is not allowed to delete. Files without a
-`hook-YYYY-MM-DD.jsonl` name are left alone, and so are files that do not carry
-the hook's complete record structure: an expired daily file is removed only
-when every line carries the hook's producer marker, a known record type, and
-the fields every record has, the file ends with a newline, Git confirms the
-file is untracked, and the file either lies outside every worktree or is one
-Git confirms it ignores. Verification streams the file in bounded chunks, so a
-daily log of any total size is still recognized. One line longer than 1 MiB is
-treated as foreign content. The hook bounds its own records below that limit
-before appending, and bounds each correlation value such as `session_id` or
-`transcript_path` to 4096 characters, so an outsized payload cannot produce a
-line the reader would reject. Retention only scans the hook's own log
-directory, so a copy of a log stored anywhere else is never a candidate. An
-ignored file never appears in the changed-file query or the uncommitted-changes
-gate, so deleting it leaves both runs reporting the same visible state and
-keeps retention bounded for ignored logs when the state directory is inside a
-worktree. Any other file inside a worktree is kept even when this run created
-it, because deleting an untracked file would change what the
-uncommitted-changes gate reports and could turn a block into an allow; a
+configuration block is still recorded. A run outside every repository also
+skips retention: no configuration file was read there, so the user's XDG
+retention setting was never applied, and pruning with the startup default could
+delete a daily file that setting asks the hook to keep. A value of `0` keeps
+the current day's file, and any older file retention is not allowed to delete.
+Files without a `hook-YYYY-MM-DD.jsonl` name are left alone, and so are files
+that do not carry the hook's complete record structure: an expired daily file
+is removed only when every line carries the hook's producer marker, a known
+record type, and the fields every record has, the file ends with a newline, Git
+confirms the file is untracked, and the file either lies outside every worktree
+or is one Git confirms it ignores. Verification streams the file in bounded
+chunks, so a daily log of any total size is still recognized. One line longer
+than 1 MiB is treated as foreign content. The hook bounds its own records below
+that limit before appending, and bounds each correlation value such as
+`session_id` or `transcript_path` to 4096 characters, so an outsized payload
+cannot produce a line the reader would reject. Retention only scans the hook's
+own log directory, so a copy of a log stored anywhere else is never a
+candidate. An ignored file never appears in the changed-file query or the
+uncommitted-changes gate, so deleting it leaves both runs reporting the same
+visible state and keeps retention bounded for ignored logs when the state
+directory is inside a worktree. Any other file inside a worktree is kept even
+when this run created it, because deleting an untracked file would change what
+the uncommitted-changes gate reports and could turn a block into an allow; a
 logging-disabled run would never have created it. A Git query that cannot
 answer counts as "not confirmed", so the file is kept. Together these rules
 keep an unrelated untracked file with a matching name, even one that is
@@ -434,20 +451,31 @@ Requested targets that are absent from the selected driver are skipped. This
 allows small repositories to implement only the quality surface they actually
 support.
 
-Code targets and Markdown targets are run as separate command groups. For
-example, Python and Markdown changes in a Make repository can run:
+Each target runs as its own build invocation, so one target's output cannot be
+attributed to another target. Output from a shared prerequisite is still mixed
+into its target's invocation, as noted under disk exhaustion. For example,
+Python and Markdown changes in a Make repository run:
 
 ```bash
-make --no-print-directory check-fmt lint typecheck
-make --no-print-directory markdownlint nixie
+make --no-print-directory check-fmt
+make --no-print-directory lint
+make --no-print-directory typecheck
+make --no-print-directory markdownlint
+make --no-print-directory nixie
 ```
 
 With Netsuke selected, equivalent targets run through:
 
 ```bash
-netsuke build check-fmt lint typecheck
-netsuke build markdownlint nixie
+netsuke build check-fmt
+netsuke build lint
+netsuke build typecheck
+netsuke build markdownlint
+netsuke build nixie
 ```
+
+The extra invocations repeat driver startup and any shared prerequisites, but
+they keep one target's output from being attributed to another's failure.
 
 ## Blocking output
 
@@ -468,6 +496,122 @@ Command output is truncated from the middle when it exceeds the configured
 limit, preserving both the beginning and the end. Set
 `POST_TURN_MAX_OUTPUT_CHARS` to change the per-command capture limit. The
 default is `12000`.
+
+## Disk-space guard
+
+Blocking the stop cannot free a full disk, so the hook short-circuits instead
+of re-prompting the agent. Two independent checks apply.
+
+Before selecting or running any target, the hook measures free space on the
+repository's volume and on the temporary directory's volume. If either volume
+has fewer than `POST_TURN_MIN_FREE_MB` mebibytes free, the hook skips the
+quality gates, writes a notice to standard error, and allows the stop. The See
+the [0.2.0 migration note](migrations/0.2.0.md) for the upgrade impact. The
+notice names each low volume and its measured free space, for example:
+
+```text
+quality gates skipped: /data has 0 B free; free disk space and re-run
+```
+
+Temporary-directory candidates are read from `CLAUDE_CODE_TMPDIR` and `TMPDIR`.
+Both are measured when a launch sets them, so two variables pointing at
+different volumes cannot hide a full one. When neither is set, the hook probes
+the conventional candidates in the order `TEMP`, `TMP`, then the platform list.
+An inaccessible candidate is skipped, as the build skips it. A full candidate
+cannot serve the build, so it is not the effective fallback, but a gate may
+still write to it directly, so its volume is measured as well; the first
+selectable candidate is the build's effective fallback and is measured too.
+When no candidate is selectable, every full or cleanup-rejected candidate is
+measured, so a full temporary volume is not ignored. A candidate whose one-byte
+write succeeded but whose probe file could not be removed is rejected by
+`tempfile`, so the search continues; its volume is still measured and the
+cleanup failure is logged. When `TMPDIR` names a missing, inaccessible, or full
+directory, those same candidates are measured as the fallback. When `TMPDIR` is
+unset, the platform fallback is measured even if `CLAUDE_CODE_TMPDIR` is
+usable, because build tools still use the platform default. A relative `TMPDIR`
+is anchored to the repository before its usability is judged, and the
+conventional fallback is measured if the anchored directory cannot be written.
+Only `TMPDIR` decides that fallback; a missing Claude Code scratch directory
+does not cause an unrelated volume to be probed, and its value is used byte for
+byte, including any trailing space. A relative value is resolved against the
+repository root, which is the working directory of the build commands. When no
+candidate exists, is writable, or is full, the hook measures the repository
+volume alone rather than raising.
+
+`POST_TURN_MIN_FREE_MB` defaults to `100`. A value of `0` disables the
+pre-check. Negative or malformed values fall back to the default. A volume with
+exactly the threshold free is not treated as low. If a volume cannot be
+measured, the hook logs a warning and continues rather than assuming the worst.
+
+After a target runs, its captured standard output and standard error are
+classified. When the target exits non-zero and either stream reports disk
+exhaustion, the run is indeterminate rather than failed. The hook writes a
+notice naming the affected target groups and the repository, and allows the
+stop. Standard output stays empty.
+
+The recognized reports are `No space left on device` and `os error 28`, matched
+case-insensitively on any line. `ENOSPC` additionally has to be the reported
+error value: a whole line of its own, or introduced by a colon, equals sign,
+`errno`, or an opening bracket, wrapped or followed by a colon, following a
+write or failure verb, following `error`/`errno` (optionally with `code`), or
+in the npm form `npm ERR! code ENOSPC`, with an error, write, or disk word on
+the same line where the npm form does not already supply it. A bare
+`code ENOSPC` in an unrelated diagnostic does not count. Identifier diagnostics
+such as `Undefined name ENOSPC` do not count. Source excerpts are skipped:
+indented lines inside a Python traceback and pytest's `>`-marked failing source
+line, which may quote the phrase. The traceback's unindented exception line is
+still judged. A line that states an expected value —
+`assert message == "No space left on device"`, `Expected: …`, or an
+`assertion failed` header — is also skipped. An inotify watch-limit `ENOSPC`
+(`System limit for number of file watchers reached`, or an `inotify_add_watch`
+failure) is a different resource and does not count. That exclusion also covers
+an npm `code ENOSPC` line before the watch-limit detail, a report split across
+standard output and standard error, and colour escapes inside the reason. A
+quoted watch-limit phrase in a source excerpt or expectation line is not watch
+evidence, so it cannot suppress a genuine disk report on another stream. A
+watch failure in an earlier or later clause around recovery wording still
+counts; only a watch phrase inside the recovered condition itself is handled. A
+watch-limit diagnostic attributes an errno-only line to the watch limit, even
+if an operating-system `No space left on device` line follows it. A phrase
+clause still counts when that same clause names a write or create operation; a
+write verb in an unrelated clause does not. Beside a watch limit, an `ENOSPC`
+report outside the watch clause needs its write report in the same or
+immediately preceding clause; a report inside the watch clause does not count,
+and a create or write verb describing the watch operation itself is not a disk
+write. A recovered watch warning therefore does not hide a genuine write
+failure, while a bare `OSError: [Errno 28] ...` line stays attributed to the
+watch. A line that says the process recovered from or after the phrase, such as
+a prerequisite that retried successfully, describes handled evidence for that
+condition only. The rest of the line is still judged, so a write failure before
+or after the recovery counts while a phrase inside the recovered condition does
+not. Clauses outside a recovered condition are judged together, so a write
+error and its reported code stay connected across a sentence or semicolon
+break. An identifier mention such as `ENOSPC is not defined` is still excluded.
+A path that merely contains words such as `inotify`, `watch`, or `limit` does
+not suppress a genuine report, and `inotify_add_watch` counts only as a failed
+operation.
+
+One case is an acknowledged exception to "never mask real failures": when a
+single target invocation fails and its output contains a marker — including
+output from a prerequisite — the hook cannot tell from text which line caused
+the exit status. It allows the stop with a notice. A later turn may re-run that
+target, but a later turn is not guaranteed, so the masked failure may go
+unreported. Attributing within one invocation would need driver-specific
+prerequisite tracing; the alternative, refusing textual evidence, reintroduces
+the full-disk loop this change exists to remove. Any output without qualifying
+evidence still blocks.
+
+Classification reads the untruncated output both before and after ANSI escapes
+are stripped: the raw text keeps evidence that stripping would remove, and the
+stripped text rejoins a phrase split by an escape sequence. Truncation happens
+after both matches, so it cannot hide the evidence either.
+
+Each target is one build invocation and one failure unit, so a marker printed
+by a passing target cannot make another target's genuine failure look like
+exhaustion. Indeterminacy requires every failing target to show disk
+exhaustion. If any failure has another cause, the hook reports the usual
+blocking JSON payload. Branch gates are skipped only on the allowed-stop paths
+above.
 
 ## Branch-state gates
 
@@ -553,6 +697,7 @@ protected_branches = ["main", "stable"]
 | `POST_TURN_LOG_RETENTION_DAYS` | `14`          | Days of daily decision-log files to keep.                  |
 | `POST_TURN_MAKE_BIN`           | `make`        | Make executable name or path.                              |
 | `POST_TURN_MAX_OUTPUT_CHARS`   | `12000`       | Per-command output capture limit.                          |
+| `POST_TURN_MIN_FREE_MB`        | `100`         | Free-space floor in MiB; `0` disables the pre-check.       |
 | `POST_TURN_NETSUKE_BIN`        | `netsuke`     | Netsuke executable name or path.                           |
 
 _Table 2: Runtime configuration._
@@ -566,6 +711,15 @@ Boolean environment values are `1`, `true`, `yes`, and `on` for true, and `0`,
 
 No output is the success path. It can also mean the selected directory is not a
 Git repository, or no changed files match the supported extensions.
+
+### The hook skipped the quality gates
+
+A notice on standard error explains why. A notice that names a volume and its
+free space means the pre-check measured that volume below
+`POST_TURN_MIN_FREE_MB`; lower the threshold or free space. A notice that names
+a repository and disk exhaustion means a target failed for lack of space. Free
+disk space and run the turn again. Ordinary failures still appear as blocking
+JSON on standard output, not on standard error.
 
 ### The hook cannot find a build driver
 
