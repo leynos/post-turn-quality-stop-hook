@@ -5,10 +5,19 @@ from __future__ import annotations
 import contextlib
 import json
 import typing as typ
-from unittest import mock
 
 import pytest
-from quality_support import GIT_FACTS, REPO, _unused_upstream_source
+from branch_support import gate_ports
+from observer_support import no_warnings as _no_warnings
+from preparation_support import FakePreparation, preparation_factory
+from quality_support import (
+    REPO,
+    FakeRepositoryOperations,
+    UnusedRepositoryFacts,
+    UnusedRepositoryOperationsFactory,
+    _unused_upstream_source,
+    repository_factory,
+)
 
 from post_turn_quality_stop_hook import pipeline as pipeline_mod
 from post_turn_quality_stop_hook import state as state_mod
@@ -36,25 +45,17 @@ class TestPreparationOutcomes:
     def test_missing_working_directory_returns_stop(self, tmp_path: Path) -> None:
         """A missing working directory is a quiet non-repository stop."""
         start_cwd = tmp_path / "missing"
-        with (
-            mock.patch.object(
-                pipeline_mod, "_is_executable_available", return_value=True
-            ),
-            mock.patch.object(
-                pipeline_mod,
-                "repo_root",
-                return_value=(
-                    None,
-                    HookError("repo_root", "No such file or directory"),
-                ),
-            ),
-        ):
-            preparation = pipeline_mod.prepare_run_stop_checks(
-                start_cwd,
-                "origin/main",
-                always_fetch=False,
-                config=Config(),
-            )
+        preparation_port = FakePreparation(
+            root=None, root_error=HookError("repo_root", "No such file or directory")
+        )
+        preparation = pipeline_mod.prepare_run_stop_checks(
+            start_cwd,
+            "origin/main",
+            always_fetch=False,
+            config=Config(),
+            preparation=preparation_port,
+            repository_operations_for=UnusedRepositoryOperationsFactory(),
+        )
 
         match preparation:
             case state_mod.PreparationStop():
@@ -67,25 +68,17 @@ class TestPreparationOutcomes:
 
     def test_non_repository_directory_returns_stop(self, tmp_path: Path) -> None:
         """Git's not-a-repository diagnostic is also a quiet stop."""
-        with (
-            mock.patch.object(
-                pipeline_mod, "_is_executable_available", return_value=True
-            ),
-            mock.patch.object(
-                pipeline_mod,
-                "repo_root",
-                return_value=(
-                    None,
-                    HookError("repo_root", "fatal: not a git repository"),
-                ),
-            ),
-        ):
-            preparation = pipeline_mod.prepare_run_stop_checks(
-                tmp_path,
-                "origin/main",
-                always_fetch=False,
-                config=Config(),
-            )
+        preparation_port = FakePreparation(
+            root=None, root_error=HookError("repo_root", "fatal: not a git repository")
+        )
+        preparation = pipeline_mod.prepare_run_stop_checks(
+            tmp_path,
+            "origin/main",
+            always_fetch=False,
+            config=Config(),
+            preparation=preparation_port,
+            repository_operations_for=UnusedRepositoryOperationsFactory(),
+        )
 
         match preparation:
             case state_mod.PreparationStop():
@@ -98,15 +91,14 @@ class TestPreparationOutcomes:
 
     def test_missing_git_blocks_with_a_hook_error(self) -> None:
         """A missing Git executable is reported as a blocking hook error."""
-        with mock.patch.object(
-            pipeline_mod, "_is_executable_available", return_value=False
-        ):
-            preparation = pipeline_mod.prepare_run_stop_checks(
-                REPO,
-                "origin/main",
-                always_fetch=False,
-                config=Config(),
-            )
+        preparation = pipeline_mod.prepare_run_stop_checks(
+            REPO,
+            "origin/main",
+            always_fetch=False,
+            config=Config(),
+            preparation=FakePreparation(git_present=False),
+            repository_operations_for=UnusedRepositoryOperationsFactory(),
+        )
 
         match preparation:
             case state_mod.PreparationBlock():
@@ -132,33 +124,18 @@ class TestPreparationOutcomes:
     ) -> None:
         """A changed-file failure retains prepared facts in the block report."""
         options = state_mod.StopCheckOptions(always_fetch=True, max_out=12000)
-        patches = (
-            mock.patch.object(
-                pipeline_mod, "_is_executable_available", return_value=True
-            ),
-            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(
-                pipeline_mod, "collect_git_facts", return_value=GIT_FACTS
-            ),
-            mock.patch.object(
-                pipeline_mod, "ensure_base_ref", return_value=(True, None, True)
-            ),
-            mock.patch.object(
-                pipeline_mod, "merge_base", return_value=("abc123", None)
-            ),
-            mock.patch.object(
-                pipeline_mod,
-                "changed_files",
-                return_value=(None, HookError("changed_files", "git diff failed")),
-            ),
+        preparation_port = FakePreparation(root=REPO, fetched=True)
+        operations = FakeRepositoryOperations(
+            changed=None, changed_error=HookError("changed_files", "git diff failed")
         )
-        with _enter_patchers(patches):
-            preparation = pipeline_mod.prepare_run_stop_checks(
-                REPO,
-                "origin/main",
-                always_fetch=options.always_fetch,
-                config=options.config,
-            )
+        preparation = pipeline_mod.prepare_run_stop_checks(
+            REPO,
+            "origin/main",
+            always_fetch=options.always_fetch,
+            config=options.config,
+            preparation=preparation_port,
+            repository_operations_for=repository_factory(operations),
+        )
 
         match preparation:
             case state_mod.PreparationBlock():
@@ -187,10 +164,17 @@ class TestPreparationOutcomes:
             f"expected an unsuccessful snapshot but got {preparation.state.ok!r}"
         )
 
-        with _enter_patchers(patches):
-            rc = pipeline_mod.run_stop_checks(
-                REPO, "origin/main", options, _unused_upstream_source
-            )
+        rc = pipeline_mod.run_stop_checks(
+            REPO,
+            "origin/main",
+            options,
+            _unused_upstream_source,
+            branch_gate_ports_for=lambda _repo: gate_ports(),
+            preparation_for=preparation_factory(preparation_port),
+            repository_facts_source=UnusedRepositoryFacts(),
+            repository_operations_for=repository_factory(operations),
+            warn=_no_warnings,
+        )
 
         payload = json.loads(capsys.readouterr().out)
         assert rc == 0, f"expected return 0 but got {rc!r}"
@@ -207,34 +191,19 @@ class TestPreparationOutcomes:
 
     def test_base_ref_failure_blocks_without_running_commands(self) -> None:
         """A failed base-ref fetch blocks and records the fetch state."""
-        merge_base = mock.Mock()
-        patches = (
-            mock.patch.object(
-                pipeline_mod, "_is_executable_available", return_value=True
-            ),
-            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(
-                pipeline_mod, "collect_git_facts", return_value=GIT_FACTS
-            ),
-            mock.patch.object(
-                pipeline_mod,
-                "ensure_base_ref",
-                return_value=(
-                    False,
-                    HookError("ensure_base_ref", "fetch failed"),
-                    False,
-                ),
-            ),
-            mock.patch.object(pipeline_mod, "merge_base", merge_base),
+        preparation_port = FakePreparation(
+            root=REPO,
+            base_ok=False,
+            base_error=HookError("ensure_base_ref", "fetch failed"),
         )
-
-        with _enter_patchers(patches):
-            preparation = pipeline_mod.prepare_run_stop_checks(
-                REPO,
-                "origin/main",
-                always_fetch=False,
-                config=Config(),
-            )
+        preparation = pipeline_mod.prepare_run_stop_checks(
+            REPO,
+            "origin/main",
+            always_fetch=False,
+            config=Config(),
+            preparation=preparation_port,
+            repository_operations_for=UnusedRepositoryOperationsFactory(),
+        )
 
         match preparation:
             case state_mod.PreparationBlock():
@@ -256,37 +225,28 @@ class TestPreparationOutcomes:
         assert preparation.repo == REPO, (
             f"expected the resolved repository but got {preparation.repo!r}"
         )
-        merge_base.assert_not_called()
+        assert "merge_base" not in preparation_port.calls, (
+            "a failed base-ref check must stop before the merge base is read,"
+            f" but the port answered {preparation_port.calls!r}"
+        )
 
     def test_merge_base_failure_retains_the_fetch_fact(self) -> None:
         """A merge-base failure blocks before enumeration and keeps fetch state."""
-        changed_files = mock.Mock()
-        patches = (
-            mock.patch.object(
-                pipeline_mod, "_is_executable_available", return_value=True
-            ),
-            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(
-                pipeline_mod, "collect_git_facts", return_value=GIT_FACTS
-            ),
-            mock.patch.object(
-                pipeline_mod, "ensure_base_ref", return_value=(True, None, True)
-            ),
-            mock.patch.object(
-                pipeline_mod,
-                "merge_base",
-                return_value=(None, HookError("merge_base", "no merge base")),
-            ),
-            mock.patch.object(pipeline_mod, "changed_files", changed_files),
+        preparation_port = FakePreparation(
+            root=REPO,
+            fetched=True,
+            base_commit=None,
+            merge_error=HookError("merge_base", "no merge base"),
         )
-
-        with _enter_patchers(patches):
-            preparation = pipeline_mod.prepare_run_stop_checks(
-                REPO,
-                "origin/main",
-                always_fetch=False,
-                config=Config(),
-            )
+        operations = FakeRepositoryOperations()
+        preparation = pipeline_mod.prepare_run_stop_checks(
+            REPO,
+            "origin/main",
+            always_fetch=False,
+            config=Config(),
+            preparation=preparation_port,
+            repository_operations_for=repository_factory(operations),
+        )
 
         match preparation:
             case state_mod.PreparationBlock():
@@ -303,4 +263,7 @@ class TestPreparationOutcomes:
             f"expected the completed fetch to be retained but got "
             f"{preparation.state.fetched!r}"
         )
-        changed_files.assert_not_called()
+        assert operations.calls == [], (
+            "a merge-base failure must stop before changed paths are read,"
+            f" but the port answered {operations.calls!r}"
+        )

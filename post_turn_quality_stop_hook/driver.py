@@ -8,21 +8,31 @@ and parses build-tool output.
 from __future__ import annotations
 
 import dataclasses
-import shutil
 import typing as typ
 
 from post_turn_quality_stop_hook.exhaustion import (
     classified_error as hook_error,
 )
-from post_turn_quality_stop_hook.process import _subprocess_env, run
+from post_turn_quality_stop_hook.launch_status import LAUNCH_FAILURE_STATUS
+from post_turn_quality_stop_hook.process import (
+    command_launched,
+    is_executable_available,
+    run,
+)
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     from pathlib import Path
 
     from post_turn_quality_stop_hook.errors import HookError
     from post_turn_quality_stop_hook.state import StopCheckOptions
 
 SUPPORTED_BUILD_DRIVERS = {"auto", "netsuke", "make"}
+
+#: Fixed reasons recorded for a driver selected by configuration. The text is
+#: bounded and path-free, so a record never carries an executable path or an
+#: environment value.
+EXPLICIT_DRIVER_REASON = "selected by configuration"
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -37,12 +47,22 @@ class BuildDriver:
         Executable path or command name.
     manifest
         Repository manifest file that identifies the driver.
+    selection_reason
+        Fixed explanation of why this driver was selected, filled by
+        :func:`select_build_driver`. It never carries a path or an environment
+        value, so it is safe to record.
 
     """
 
     name: str
     executable: str
     manifest: str
+    selection_reason: str = ""
+
+
+def _automatic_driver_reason(driver: BuildDriver) -> str:
+    """Return the fixed explanation for an automatically selected driver."""
+    return f"selected automatically from the {driver.manifest}"
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -185,8 +205,45 @@ def parse_netsuke_targets(manifest_stdout: str) -> set[str]:
     return targets
 
 
-def get_make_targets(repo: Path) -> set[str] | HookError:
+@dataclasses.dataclass(slots=True, frozen=True)
+class TargetEnumeration:
+    """Declared build targets, with the status of the command that read them.
+
+    Attributes
+    ----------
+    available
+        Declared target names, or the failure that prevented reading them.
+    exit_status
+        Exit status the enumerating command reported. A Makefile is parsed
+        without running a command, so that read reports ``0`` and emits no
+        command record.
+    launched
+        Whether the enumerating command actually started. ``False`` marks a
+        read whose executable could not be launched at all, so there is no
+        child status to report.
+
+    """
+
+    available: frozenset[str] | HookError
+    exit_status: int = 0
+    launched: bool = True
+
+    @property
+    def recorded_exit_status(self) -> int:
+        """Status a command record should carry for this read.
+
+        A command that never started has no child status. Recording the shared
+        launch-failure value keeps it distinct from a status the child itself
+        returned.
+        """
+        return self.exit_status if self.launched else LAUNCH_FAILURE_STATUS
+
+
+def get_make_targets(repo: Path) -> TargetEnumeration:
     """Collect available Make targets from a repository.
+
+    A Makefile is read directly, so no command runs and no child status
+    exists; the enumeration reports ``0`` and records no command.
 
     Parameters
     ----------
@@ -195,23 +252,35 @@ def get_make_targets(repo: Path) -> set[str] | HookError:
 
     Returns
     -------
-    set[str] | HookError
+    TargetEnumeration
         Declared target names, or a read failure.
 
     """
     makefile = repo / "Makefile"
     if not makefile.is_file():
-        return set()
+        return TargetEnumeration(available=frozenset())
     try:
-        return parse_makefile(makefile)
+        return TargetEnumeration(available=frozenset(parse_makefile(makefile)))
     except (OSError, UnicodeError) as exc:
-        return hook_error("get_make_targets", f"could not read {makefile}: {exc}")
+        return TargetEnumeration(
+            available=hook_error(
+                "get_make_targets", f"could not read {makefile}: {exc}"
+            )
+        )
 
 
 def get_netsuke_targets(
-    repo: Path, executable: str = "netsuke"
-) -> set[str] | HookError:
+    repo: Path,
+    executable: str = "netsuke",
+    *,
+    environ: cabc.Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> TargetEnumeration:
     """Collect available Netsuke targets from a repository.
+
+    ``netsuke generate`` is a blocking command, so its own exit status is
+    carried with the answer. A launch failure has no child status and reports
+    the shared launch-failure value instead.
 
     Parameters
     ----------
@@ -219,31 +288,71 @@ def get_netsuke_targets(
         Repository root path.
     executable
         Netsuke executable to run.
+    environ
+        Environment the enumeration runs with. A composed run supplies the
+        snapshot it read, so the launch sees the same ``PATH`` the probe that
+        selected this driver saw. ``None`` resolves this process's environment,
+        which keeps a direct caller working.
+    home
+        Home directory the child's tool directories are added beneath.
+        ``None`` uses the ``HOME`` the supplied environment names.
 
     Returns
     -------
-    set[str] | HookError
-        Generated target names, or a generation failure.
+    TargetEnumeration
+        Generated target names, the generation failure, and the status of the
+        command that read them.
 
     """
     try:
-        p = run([executable, "generate"], repo)
+        p = run([executable, "generate"], repo, environ=environ, home=home)
     except FileNotFoundError:
-        return hook_error("get_netsuke_targets", f"{executable} not found on PATH")
-
-    if p.returncode != 0:
-        combined = f"{p.stderr.strip()}\n{p.stdout.strip()}".strip()
-        return hook_error(
-            "get_netsuke_targets",
-            combined or f"{executable} generate failed",
-            stdout=p.stdout,
-            stderr=p.stderr,
+        return TargetEnumeration(
+            available=hook_error(
+                "get_netsuke_targets", f"{executable} not found on PATH"
+            ),
+            launched=False,
+        )
+    except OSError as exc:
+        # Every other launch error must become the launch-failure result
+        # rather than escape: ``execve`` reports a missing shebang or execute
+        # bit as ``ENOEXEC``, and a refused working directory as
+        # ``EACCES``. No child ran in any of those cases, so the answer
+        # carries the launch-failure status rather than a child status. The
+        # operating system's own ``filename`` names the element that failed,
+        # which is either the executable or the working directory.
+        detail = _launch_failure_detail(exc, repo, executable)
+        return TargetEnumeration(
+            available=hook_error("get_netsuke_targets", detail),
+            launched=False,
         )
 
-    return parse_netsuke_targets(p.stdout)
+    launched = command_launched(p)
+    if p.returncode != 0:
+        combined = f"{p.stderr.strip()}\n{p.stdout.strip()}".strip()
+        return TargetEnumeration(
+            available=hook_error(
+                "get_netsuke_targets",
+                combined or f"{executable} generate failed",
+                stdout=p.stdout,
+                stderr=p.stderr,
+            ),
+            exit_status=p.returncode,
+            launched=launched,
+        )
+
+    return TargetEnumeration(
+        available=frozenset(parse_netsuke_targets(p.stdout)), exit_status=0
+    )
 
 
-def get_build_targets(repo: Path, driver: BuildDriver) -> set[str] | HookError:
+def get_build_targets(
+    repo: Path,
+    driver: BuildDriver,
+    *,
+    environ: cabc.Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> TargetEnumeration:
     """Collect available build targets for a selected driver.
 
     Parameters
@@ -252,21 +361,38 @@ def get_build_targets(repo: Path, driver: BuildDriver) -> set[str] | HookError:
         Repository root path.
     driver
         Build driver to use for target enumeration.
+    environ
+        Environment the enumeration runs with, forwarded to a driver that
+        starts a command. ``None`` resolves this process's environment.
+    home
+        Home directory the child's tool directories are added beneath.
 
     Returns
     -------
-    set[str] | HookError
-        Target set, or an enumeration failure.
+    TargetEnumeration
+        Target set or enumeration failure, with the status of the command that
+        read it.
 
     """
     if driver.name == "netsuke":
-        return get_netsuke_targets(repo, driver.executable)
+        return get_netsuke_targets(repo, driver.executable, environ=environ, home=home)
     return get_make_targets(repo)
 
 
-def _is_executable_available(executable: str) -> bool:
-    """Return whether an executable can be invoked."""
-    return shutil.which(executable, path=_subprocess_env()["PATH"]) is not None
+def _launch_failure_detail(exc: OSError, repo: Path, executable: str) -> str:
+    """Return the explanation for a launch that never produced a child.
+
+    ``execve`` names the element that failed in ``filename``, which is either
+    the executable or the working directory. The three cases are distinct
+    because the operator's next step differs: a refused working directory is
+    not a missing tool.
+    """
+    failed = exc.filename
+    if failed is not None and failed == str(repo):
+        return f"{repo} could not be used as the working directory: {exc}"
+    if failed is not None:
+        return f"{failed} cannot be executed: {exc}"
+    return f"{executable} could not be launched: {exc}"
 
 
 def _driver_error(driver: BuildDriver, *, reason: str) -> HookError:
@@ -279,12 +405,16 @@ def select_build_driver(
 ) -> BuildDriver | HookError | None:
     """Select the build driver for repository quality gates.
 
+    The availability probes run with the invocation's environment snapshot:
+    a ``PATH`` the process changes after the hook captured its environment
+    must not reject an executable the captured ``PATH`` still names.
+
     Parameters
     ----------
     repo
         Repository root path.
     options
-        Stop-hook runtime options.
+        Stop-hook runtime options, including the captured environment.
 
     Returns
     -------
@@ -294,6 +424,8 @@ def select_build_driver(
         be skipped.
 
     """
+    environ = options.environ
+    home = options.environment_home
     requested_driver = options.build_driver.strip().lower()
     if requested_driver not in SUPPORTED_BUILD_DRIVERS:
         supported = ", ".join(sorted(SUPPORTED_BUILD_DRIVERS))
@@ -309,15 +441,17 @@ def select_build_driver(
         make=make,
         has_netsukefile=(repo / netsuke.manifest).is_file(),
         has_makefile=(repo / make.manifest).is_file(),
-        has_netsuke=_is_executable_available(netsuke.executable),
-        has_make=_is_executable_available(make.executable),
+        has_netsuke=is_executable_available(
+            netsuke.executable, environ=environ, home=home
+        ),
+        has_make=is_executable_available(make.executable, environ=environ, home=home),
         has_unusable_netsukefile=(repo / netsuke.manifest).is_file()
-        and not _is_executable_available(netsuke.executable),
+        and not is_executable_available(netsuke.executable, environ=environ, home=home),
     )
     if requested_driver == "netsuke":
-        result = _select_required_driver(repo, netsuke)
+        result = _select_required_driver(repo, netsuke, environ=environ, home=home)
     elif requested_driver == "make":
-        result = _select_required_driver(repo, make)
+        result = _select_required_driver(repo, make, environ=environ, home=home)
     else:
         result = _select_auto_driver(availability)
 
@@ -345,9 +479,15 @@ def _select_auto_driver(
     error: HookError | None = None
 
     if availability.has_netsukefile and availability.has_netsuke:
-        selected = availability.netsuke
+        selected = dataclasses.replace(
+            availability.netsuke,
+            selection_reason=_automatic_driver_reason(availability.netsuke),
+        )
     elif availability.has_makefile and availability.has_make:
-        selected = availability.make
+        selected = dataclasses.replace(
+            availability.make,
+            selection_reason=_automatic_driver_reason(availability.make),
+        )
     elif not availability.has_netsukefile and not availability.has_makefile:
         selected = None
     elif availability.has_unusable_netsukefile and not availability.has_makefile:
@@ -365,7 +505,13 @@ def _select_auto_driver(
     return selected if error is None else error
 
 
-def _select_required_driver(repo: Path, driver: BuildDriver) -> BuildDriver | HookError:
+def _select_required_driver(
+    repo: Path,
+    driver: BuildDriver,
+    *,
+    environ: cabc.Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> BuildDriver | HookError:
     """Select an explicitly requested driver or explain why it cannot run.
 
     Parameters
@@ -374,6 +520,11 @@ def _select_required_driver(repo: Path, driver: BuildDriver) -> BuildDriver | Ho
         Repository root path.
     driver
         Requested build driver.
+    environ
+        Environment the executable probe runs with. ``None`` reads the live
+        process, which keeps a direct caller working.
+    home
+        Home directory the probe's tool directories are added beneath.
 
     Returns
     -------
@@ -383,6 +534,6 @@ def _select_required_driver(repo: Path, driver: BuildDriver) -> BuildDriver | Ho
     """
     if not (repo / driver.manifest).is_file():
         return _driver_error(driver, reason=f"{driver.manifest} is missing")
-    if not _is_executable_available(driver.executable):
+    if not is_executable_available(driver.executable, environ=environ, home=home):
         return _driver_error(driver, reason=f"{driver.executable} not found")
-    return driver
+    return dataclasses.replace(driver, selection_reason=EXPLICIT_DRIVER_REASON)

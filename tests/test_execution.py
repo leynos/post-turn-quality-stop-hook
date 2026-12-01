@@ -12,6 +12,7 @@ from hypothesis import strategies as st
 
 from post_turn_quality_stop_hook import driver as driver_mod
 from post_turn_quality_stop_hook import execution as exec_mod
+from post_turn_quality_stop_hook import process as process_mod
 from post_turn_quality_stop_hook import quality_policy as policy_mod
 
 # ---------------------------------------------------------------------------
@@ -109,8 +110,18 @@ class TestRunBuildTargets:
         with mock.patch.object(exec_mod, "run") as mock_run:
             mock_run.return_value = _completed(0, stdout="", stderr="")
             exec_mod.run_build_targets(REPO, request, 12000)
+        # The launch uses the absolute path the probe resolved, so a child
+        # cannot search a different ``PATH`` than the one the probe saw.
         mock_run.assert_called_once_with(
-            ["make", "--no-print-directory", "check-fmt", "lint"], REPO
+            [
+                mock.ANY,
+                "--no-print-directory",
+                "check-fmt",
+                "lint",
+            ],
+            REPO,
+            environ=None,
+            home=None,
         )
 
     def test_passes_correct_netsuke_command(self) -> None:
@@ -121,7 +132,10 @@ class TestRunBuildTargets:
             mock_run.return_value = _completed(0, stdout="", stderr="")
             exec_mod.run_build_targets(REPO, request, 12000)
         mock_run.assert_called_once_with(
-            ["netsuke", "build", "check-fmt", "lint"], REPO
+            [mock.ANY, "build", "check-fmt", "lint"],
+            REPO,
+            environ=None,
+            home=None,
         )
 
     def test_captures_stdout_and_stderr(self) -> None:
@@ -164,22 +178,108 @@ class TestRunBuildTargets:
         assert result.exit_code == 0, f"expected exit_code 0 but got {result.exit_code}"
         assert result.cmd == "", f"expected empty cmd but got {result.cmd!r}"
 
-    def test_handles_file_not_found(self) -> None:
-        """FileNotFoundError from run -> exit_code 127, error in stderr."""
+    @pytest.mark.parametrize(
+        "launch_error",
+        [
+            FileNotFoundError(2, "No such file or directory", "make"),
+            PermissionError(13, "Permission denied", "make"),
+            OSError(8, "Exec format error", "make"),
+        ],
+        ids=["missing", "not-executable", "bad-format"],
+    )
+    def test_handles_a_launch_failure(self, launch_error: OSError) -> None:
+        """Any launch OSError -> exit_code 127, a reason in stderr, unlaunched.
+
+        A selected executable can disappear, lose its execute bit, or have no
+        usable interpreter between the driver probe and the launch. All three
+        mean the command never ran, so all three must be reported the same way
+        rather than escaping to the caller.
+        """
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
         request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"])
-        with mock.patch.object(
-            exec_mod,
-            "run",
-            side_effect=FileNotFoundError(2, "No such file or directory", "make"),
-        ):
+        with mock.patch.object(exec_mod, "run", side_effect=launch_error):
             result = exec_mod.run_build_targets(REPO, request, 12000)
         enoent_exit = 127
         assert result.exit_code == enoent_exit, (
             f"expected exit_code {enoent_exit} but got {result.exit_code}"
         )
-        assert "make not found" in result.stderr, (
-            f"expected not-found error but got {result.stderr!r}"
+        assert "make could not be started" in result.stderr, (
+            f"expected a launch-failure reason but got {result.stderr!r}"
+        )
+        assert result.launched is False, (
+            "an executable that never started must be marked unlaunched so it "
+            "is not reported as a run target"
+        )
+
+    def test_an_unresolvable_executable_is_a_launch_failure(self) -> None:
+        """Resolution that fails after the probe agreed never falls back.
+
+        Passing a bare name on would let Windows resolve it against the
+        parent's ``PATH``, which is the disagreement the absolute path exists
+        to prevent.
+        """
+        driver = driver_mod.BuildDriver("make", "make", "Makefile")
+        request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"])
+        with (
+            mock.patch.object(exec_mod, "resolve_executable", return_value=None),
+            mock.patch.object(exec_mod, "run") as mock_run,
+        ):
+            result = exec_mod.run_build_targets(REPO, request, 12000)
+
+        mock_run.assert_not_called()
+        launch_failure_exit = 127
+        assert result.launched is False
+        assert result.exit_code == launch_failure_exit
+        assert "could not be started" in result.stderr
+
+    def test_a_child_that_exits_127_is_still_launched(self) -> None:
+        """Exit code 127 alone does not mean the executable was missing."""
+        driver = driver_mod.BuildDriver("make", "make", "Makefile")
+        request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"])
+        with mock.patch.object(exec_mod, "run") as mock_run:
+            mock_run.return_value = _completed(127, stderr="recipe exited 127")
+            result = exec_mod.run_build_targets(REPO, request, 12000)
+
+        child_127 = 127
+        assert result.exit_code == child_127, (
+            f"expected exit_code {child_127} but got {result.exit_code}"
+        )
+        assert result.launched is True, (
+            "a started command that returns 127 itself must stay launched"
+        )
+
+    def test_a_synthetic_launch_failure_from_run_is_carried_through(self) -> None:
+        """``process.run``'s own launch-failure result keeps the flag.
+
+        A runner that reports a failed launch with a synthetic result is just
+        as unlaunched as one that raises ``FileNotFoundError``, so the flag is
+        read from the result rather than assumed.
+        """
+        driver = driver_mod.BuildDriver("make", "make", "Makefile")
+        request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"])
+        synthetic = process_mod.LaunchedProcess(
+            args=["make", "check-fmt"],
+            returncode=1,
+            stdout="",
+            stderr="not executable",
+            launched=False,
+        )
+        with mock.patch.object(exec_mod, "run", return_value=synthetic):
+            result = exec_mod.run_build_targets(REPO, request, 12000)
+
+        assert result.launched is False, (
+            "a synthetic launch-failure result must not be reported as run"
+        )
+
+    def test_empty_targets_report_an_unlaunched_sentinel(self) -> None:
+        """A group with no targets started nothing, so it is not reported as run."""
+        driver = driver_mod.BuildDriver("make", "make", "Makefile")
+        request = exec_mod.BuildTargetRequest(driver, "code", [])
+
+        result = exec_mod.run_build_targets(REPO, request, 12000)
+
+        assert result.launched is False, (
+            "no executable started, so the sentinel must not claim otherwise"
         )
 
 

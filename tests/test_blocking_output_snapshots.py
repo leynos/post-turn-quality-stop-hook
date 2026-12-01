@@ -25,8 +25,12 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from branch_support import FakeBranchState
+from observer_support import RecordingObserver
+from quality_support import FakeRepositoryOperations
 from syrupy.assertion import SnapshotAssertion
 
+from post_turn_quality_stop_hook import compush as compush_mod
 from post_turn_quality_stop_hook import driver as driver_mod
 from post_turn_quality_stop_hook import execution as exec_mod
 from post_turn_quality_stop_hook import formatting as formatting_mod
@@ -249,7 +253,6 @@ class TestEnumerationErrorOutput:
         self,
         tmp_path: Path,
         capsys: pytest.CaptureFixture[str],
-        caplog: pytest.LogCaptureFixture,
         snapshot_redacted: SnapshotAssertion,
     ) -> None:
         """An unreadable Makefile blocks without running any quality target."""
@@ -260,21 +263,26 @@ class TestEnumerationErrorOutput:
         state = state_mod.HookState(changed_files=("app.py",))
         options = state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
+        observer = RecordingObserver()
         with (
-            caplog.at_level("WARNING"),
             mock.patch.object(pipeline_mod, "select_build_driver", return_value=driver),
             mock.patch.object(pipeline_mod, "run_build_targets") as run_targets,
             mock.patch.object(exec_mod, "run") as run_command,
         ):
-            report = pipeline_mod.run_quality_checks_if_needed(state, repo, options)
+            report = pipeline_mod.run_quality_checks_if_needed(
+                state, repo, options, observer=observer
+            )
 
         assert isinstance(report, state_mod.HookState), (
             f"expected a blocking report but got {report!r}"
         )
         run_targets.assert_not_called()
         run_command.assert_not_called()
-        assert "Could not enumerate build targets:" in caplog.text, (
-            f"enumeration failure must be logged once: {caplog.text!r}"
+        assert len(observer.warnings) == 1, (
+            f"enumeration failure must be reported once: {observer.warnings!r}"
+        )
+        assert "Could not enumerate build targets" in observer.warnings[0], (
+            f"enumeration failure must be reported as a warning: {observer.warnings!r}"
         )
 
         status = formatting_mod.block_and_print(report)
@@ -337,19 +345,21 @@ class TestLegacyCompushOutput:
     ) -> None:
         """Each legacy branch prints its historical reminder verbatim."""
         upstream = case.upstream
+        # The helper's Git queries live in ``compush`` rather than ``pipeline``;
+        # the compatibility import path is still the one under test.
         with (
             mock.patch.object(
-                pipeline_mod,
+                compush_mod,
                 "get_upstream_ref",
                 return_value=(upstream, None if upstream else "no upstream"),
             ),
             mock.patch.object(
-                pipeline_mod,
+                compush_mod,
                 "has_uncommitted_changes",
                 return_value=(case.dirty, None),
             ),
             mock.patch.object(
-                pipeline_mod,
+                compush_mod,
                 "has_unpushed_commits",
                 return_value=(case.ahead, None),
             ),
@@ -380,18 +390,12 @@ class TestActiveBranchGateOutput:
         snapshot_redacted: SnapshotAssertion,
     ) -> None:
         """A dirty unprotected branch blocks with the commit reminder."""
-        with (
-            mock.patch.object(
-                pipeline_mod, "current_branch", return_value=("feature", None)
-            ),
-            mock.patch.object(
-                pipeline_mod, "has_uncommitted_changes", return_value=(True, None)
-            ),
-        ):
-            decision = pipeline_mod.uncommitted_changes_gate(
-                REPO, state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
-            )
-            pipeline_mod._emit_branch_gate_decision(decision)
+        repository = FakeRepositoryOperations(branch="feature", dirty=True)
+        decision = pipeline_mod.uncommitted_changes_gate(
+            repository,
+            state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
+        )
+        formatting_mod.emit_decision_payload(decision)
 
         raw_stdout = capsys.readouterr().out
 
@@ -419,17 +423,17 @@ class TestActiveBranchGateOutput:
         )
         state = _state_with_upstream("feature")
         options = state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
-        with mock.patch.object(
-            pipeline_mod, "current_branch", return_value=("feature", None)
-        ):
-            refresh = pipeline_mod.refresh_upstream_head(
-                REPO, state.git_facts, options, _FixedUpstreamSource(comparison)
-            )
-            assert isinstance(refresh, upstream_port_mod.UpstreamComparison), (
-                f"the gate must decide from a refreshed comparison: {refresh!r}"
-            )
-            decision = pipeline_mod.unpushed_commits_gate(refresh)
-            pipeline_mod._emit_unpushed_block(refresh)
+        refresh = pipeline_mod.refresh_upstream_head(
+            state.git_facts,
+            options,
+            _FixedUpstreamSource(comparison),
+            branch_state=FakeBranchState(branch="feature"),
+        )
+        assert isinstance(refresh, upstream_port_mod.UpstreamComparison), (
+            f"the gate must decide from a refreshed comparison: {refresh!r}"
+        )
+        decision = pipeline_mod.unpushed_commits_gate(refresh)
+        formatting_mod.emit_unpushed_block(refresh)
 
         raw_stdout = capsys.readouterr().out
 

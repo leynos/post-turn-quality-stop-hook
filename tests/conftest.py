@@ -15,12 +15,17 @@ from __future__ import annotations
 
 import os
 import types
+import typing as typ
 
 import pytest
+from hook_support import make_repository, write_fake_make
 from hypothesis import HealthCheck, settings
 from workflow_support import Documents, fresh_documents
 
 from post_turn_quality_stop_hook import disk_probe as disk_probe_mod
+
+if typ.TYPE_CHECKING:
+    from pathlib import Path
 
 #: Free space the default fixture reports: one tebibyte, far above any sane
 #: threshold.
@@ -76,13 +81,95 @@ def _isolated_temp_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def isolated_xdg_state(
-    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Keep failure-streak state out of the developer's real state directory.
+def directory_symlinks(tmp_path: Path) -> None:
+    """Skip a test when the platform cannot create a directory symlink.
 
-    ``hook.main`` is the composition root that records consecutive blocks
-    under ``XDG_STATE_HOME``. Modules that drive ``main`` in-process request
-    this fixture; the breaker policy itself is tested with an in-memory store.
+    Windows needs Developer Mode or the symlink privilege for this, and a
+    plain file-symlink permission is not enough: the alias tests point a link
+    at a directory. The probe uses the fixture's own temporary directory, so a
+    capable platform still runs every assertion unchanged.
     """
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("xdg-state")))
+    target = tmp_path / "symlink-probe-target"
+    target.mkdir()
+    alias = tmp_path / "symlink-probe"
+    try:
+        alias.symlink_to(target, target_is_directory=True)
+    except OSError, NotImplementedError:
+        pytest.skip("the platform cannot create directory symlinks")
+    finally:
+        alias.unlink(missing_ok=True)
+
+
+@pytest.fixture
+def file_symlinks(tmp_path: Path) -> None:
+    """Skip a test when the platform cannot create a file symlink.
+
+    Directory-link permission and file-link permission are separate on
+    Windows, so a test that points a link at a file must probe that capability
+    rather than reusing the directory fixture.
+    """
+    target = tmp_path / "symlink-probe-file"
+    target.write_text("", encoding="utf-8")
+    link = tmp_path / "symlink-probe-link"
+    try:
+        link.symlink_to(target)
+    except OSError, NotImplementedError:
+        pytest.skip("the platform cannot create file symlinks")
+    finally:
+        link.unlink(missing_ok=True)
+
+
+@pytest.fixture
+def isolated_xdg_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keep all XDG state inside the test's temporary directory.
+
+    ``hook.main`` records both the decision log and the consecutive-failure
+    streak under ``XDG_STATE_HOME``, so one fixture owns that variable for
+    every in-process run. Two fixtures setting it left the winner dependent on
+    fixture ordering, which put the log where a test did not look for it.
+
+    Returns
+    -------
+    Path
+        The state home the run writes under.
+
+    """
+    state_home = tmp_path / "xdg-state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state_home))
+    return state_home
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """Return a clean feature-branch repository with one committed change."""
+    return make_repository(tmp_path)
+
+
+@pytest.fixture
+def fake_make(tmp_path: Path) -> Path:
+    """Return a stand-in quality command that reports success."""
+    return write_fake_make(tmp_path / "fake-make", exit_code=0)
+
+
+@pytest.fixture(autouse=True)
+def isolate_decision_log(
+    isolated_xdg_state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep decision-log writes inside the test's temporary state directory.
+
+    The hook logs by default, so without this isolation every test that runs
+    ``main`` would append to the developer's real XDG state directory. The
+    state home itself comes from ``isolated_xdg_state``, so the two features
+    that write under it can never disagree about where it is.
+
+    Parameters
+    ----------
+    isolated_xdg_state
+        The state home this test writes under; requested only for its setup.
+    monkeypatch
+        Used to clear the log's overriding environment variables.
+
+    """
+    del isolated_xdg_state
+    monkeypatch.delenv("POST_TURN_LOG", raising=False)
+    monkeypatch.delenv("POST_TURN_LOG_RETENTION_DAYS", raising=False)

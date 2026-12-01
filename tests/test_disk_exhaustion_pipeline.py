@@ -4,21 +4,41 @@ from __future__ import annotations
 
 import json
 import typing as typ
+from unittest import mock
 
 import pytest
-from quality_support import REPO
+from branch_support import gate_ports
+from decision_log_support import _make_log, _settings
+from observer_support import no_warnings
+from pipeline_logging_support import decision_records
+from preparation_support import FakePreparation, preparation_factory
+from quality_support import (
+    REPO,
+    FakeRepositoryOperations,
+    UnusedRepositoryFacts,
+    enumerated,
+    repository_factory,
+)
+from quality_support import (
+    _unused_upstream_source as quality_unused_upstream_source,
+)
 from quality_support import command as _command
 from quality_support import (
     run_stop_checks_with_quality as _run_stop_checks_with_quality,
 )
 
+from post_turn_quality_stop_hook import driver as driver_mod
+from post_turn_quality_stop_hook import pipeline as pipeline_mod
+from post_turn_quality_stop_hook import state as state_mod
+from post_turn_quality_stop_hook.recording import InvocationLog
+
 if typ.TYPE_CHECKING:
     from pathlib import Path
 
 
-def _unused_upstream_source(_repo: Path, _facts: object) -> object:
-    """Build a port that these paths must never consult."""
-    pytest.fail("the upstream port must not be consulted")
+# The shared stub returns a real adapter, because the port is only consulted
+# when a gate reaches it; these paths must stop before that.
+_unused_upstream_source = quality_unused_upstream_source
 
 
 class TestRunStopChecksDiskExhaustion:
@@ -137,6 +157,57 @@ class TestRunStopChecksDiskExhaustion:
             f"expected the genuine failure in the reason but got {payload['reason']!r}"
         )
         result.uncommitted.assert_not_called()
+
+    def test_the_disk_exhaustion_skip_is_recorded_once(self, tmp_path: Path) -> None:
+        """The whole pipeline writes one ``quality_gate_skip`` for one stop.
+
+        The quality stage records the skip, and the stop translation must not
+        record it again: two events for one decision would double every count
+        an operator filters on.
+        """
+        log = _make_log(_settings(tmp_path))
+        options = state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
+        exhausted = _command(
+            kind="code", exit_code=1, cmd="make lint", disk_exhausted=True
+        )
+        with (
+            mock.patch.object(
+                pipeline_mod,
+                "select_build_driver",
+                return_value=driver_mod.BuildDriver("make", "make", "Makefile"),
+            ),
+            mock.patch.object(
+                pipeline_mod, "get_build_targets", return_value=enumerated({"lint"})
+            ),
+            mock.patch.object(
+                pipeline_mod, "run_build_targets", return_value=exhausted
+            ),
+            mock.patch.object(pipeline_mod, "observe_repository_facts"),
+        ):
+            rc = pipeline_mod.run_stop_checks(
+                REPO,
+                "origin/main",
+                options,
+                _unused_upstream_source,
+                branch_gate_ports_for=lambda _repo: gate_ports(),
+                preparation_for=preparation_factory(FakePreparation(root=REPO)),
+                repository_facts_source=UnusedRepositoryFacts(),
+                repository_operations_for=repository_factory(
+                    FakeRepositoryOperations(changed=("src/app.py",))
+                ),
+                warn=no_warnings,
+                invocation=InvocationLog(recorder=log),
+            )
+        log.finish()
+
+        events = [
+            record["event"]
+            for record in decision_records(tmp_path / "state")
+            if record["record_type"] == "progress" and "event" in record
+        ]
+        skips = [event for event in events if event == "quality_gate_skip"]
+        assert rc == 0
+        assert len(skips) == 1, f"expected one quality skip, got {events!r}"
 
     def test_a_marker_beside_an_ordinary_failure_in_one_invocation_is_indeterminate(
         self, capsys: pytest.CaptureFixture[str]

@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
+import typing as typ
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from post_turn_quality_stop_hook import git as git_mod
+from post_turn_quality_stop_hook import process as process_mod
+from post_turn_quality_stop_hook.errors import HookError
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -215,3 +220,148 @@ class TestMergeBase:
             commit, err = git_mod.merge_base(REPO, "origin/main")
         assert commit is None, f"expected None for empty output but got {commit!r}"
         assert err is not None, "expected an error for empty merge-base output"
+
+
+class TestIsAncestor:
+    """Tests for is_ancestor().
+
+    ``git merge-base --is-ancestor`` answers with status ``0`` or ``1``, and a
+    launch failure is reported with the same status ``1``. The launch check is
+    what keeps "Git never ran" from being read as "not an ancestor".
+    """
+
+    def test_an_ancestor_answers_true(self) -> None:
+        """Status 0 reports an ancestor with no error."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0)
+            ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
+        assert (ancestor, err) == (True, None)
+        mock_run.assert_called_once_with(
+            ["git", "merge-base", "--is-ancestor", "base", "HEAD"], REPO
+        )
+
+    def test_a_launched_status_one_reports_not_an_ancestor(self) -> None:
+        """A launched command's status 1 is Git's own negative answer."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(1)
+            ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
+        assert (ancestor, err) == (False, None), (
+            "a launched status 1 must stay a definite negative answer"
+        )
+
+    def test_a_launch_failure_is_undetermined(self) -> None:
+        """A command Git never started cannot answer the comparison."""
+        failure = process_mod.LaunchedProcess(
+            args=["unit-test"],
+            returncode=1,
+            stderr="git could not be started",
+            launched=False,
+        )
+        with mock.patch.object(git_mod, "run", return_value=failure):
+            ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
+        assert ancestor is None, (
+            "a launch failure must not be read as the status 1 negative answer"
+        )
+        assert err is not None, "a launch failure must explain itself"
+        assert err.operation == "is_ancestor"
+
+    def test_another_status_is_reported_as_the_git_failure(self) -> None:
+        """Any other status keeps Git's diagnostic as the failure."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(128, stderr="fatal: bad revision")
+            ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
+        assert ancestor is None
+        assert err is not None, "another status must explain itself"
+        assert "fatal: bad revision" in str(err)
+
+
+class TestLaunchFailures:
+    """Every history query answers a launch failure instead of raising.
+
+    Git can become unavailable after preparation, for example when the
+    executable loses its execute bit. Each query returns an undetermined
+    answer so the gate that asked records a skip rather than crashing.
+    """
+
+    @pytest.mark.parametrize(
+        ("call", "operation"),
+        [
+            (lambda: git_mod.merge_base(REPO, "origin/main"), "merge_base"),
+            (lambda: git_mod.head_commit(REPO), "head_commit"),
+            (
+                lambda: git_mod.is_ancestor(REPO, "base", "HEAD"),
+                "is_ancestor",
+            ),
+        ],
+        ids=["merge-base", "head-commit", "is-ancestor"],
+    )
+    def test_a_launch_oserror_is_reported(
+        self, call: typ.Callable[[], tuple[object, object]], operation: str
+    ) -> None:
+        """A PermissionError becomes a HookError naming the operation."""
+        with mock.patch.object(
+            git_mod, "run", side_effect=PermissionError(13, "Permission denied")
+        ):
+            value, err = call()
+
+        assert value is None, "a query that never ran has no answer"
+        assert isinstance(err, HookError), f"expected a HookError, got {err!r}"
+        assert err.operation == operation
+
+
+class TestEnsureRemoteBranchRef:
+    """Tests for ensure_remote_branch_ref().
+
+    The third result reports a fetch that completed, never one that was merely
+    requested. ``always_fetch`` asks for a fetch; a request that fails or
+    cannot start must not be reported as a refresh of the tracking ref.
+    """
+
+    def _with_refs(
+        self,
+        *,
+        present: list[bool],
+        fetch_ok: bool,
+    ) -> typ.Any:  # noqa: ANN401 - a patched context manager
+        """Patch the ref check and the fetch, returning the four answers."""
+        answers = iter(present)
+        return mock.patch.multiple(
+            git_mod,
+            ref_exists=mock.Mock(side_effect=lambda *_: (next(answers), None)),
+            fetch_remote_branch=mock.Mock(
+                return_value=(fetch_ok, None if fetch_ok else _error())
+            ),
+        )
+
+    def test_a_forced_fetch_that_succeeds_reports_true(self) -> None:
+        """A completed fetch sets the third value."""
+        with self._with_refs(present=[True], fetch_ok=True):
+            ok, err, fetched = git_mod.ensure_remote_branch_ref(
+                REPO, "origin", "main", always_fetch=True
+            )
+        assert (ok, err, fetched) == (True, None, True)
+
+    def test_a_forced_fetch_that_fails_reports_false(self) -> None:
+        """A requested fetch that failed is not reported as completed."""
+        with self._with_refs(present=[], fetch_ok=False):
+            ok, err, fetched = git_mod.ensure_remote_branch_ref(
+                REPO, "origin", "main", always_fetch=True
+            )
+        assert ok is False
+        assert err is not None
+        assert fetched is False, (
+            "the request was not a completed fetch, so it must not be reported"
+        )
+
+    def test_an_already_present_ref_without_a_fetch_reports_false(self) -> None:
+        """An on-demand check that finds the ref fetches nothing."""
+        with self._with_refs(present=[True], fetch_ok=True):
+            ok, _err, fetched = git_mod.ensure_remote_branch_ref(
+                REPO, "origin", "main", always_fetch=False
+            )
+        assert (ok, fetched) == (True, False)
+
+
+def _error() -> object:
+    """Return the failure a rejected fetch would report."""
+    return git_mod.hook_error("fetch_remote_branch", "the fetch failed")

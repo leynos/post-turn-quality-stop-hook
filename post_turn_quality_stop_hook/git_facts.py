@@ -1,4 +1,10 @@
-"""Collected Git facts used by stop-hook gates."""
+"""Collect the Git facts stop-hook gates record and decide from.
+
+The :class:`~post_turn_quality_stop_hook.state.GitFacts` value lives in the
+shared domain module so a gate, the pipeline, or a port can name it without
+importing this adapter. This module collects it and re-exports it under the
+name existing callers already import.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +20,7 @@ from post_turn_quality_stop_hook.git import (
     resolve_upstream,
     verify_ref,
 )
+from post_turn_quality_stop_hook.state import GitFacts
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -22,49 +29,9 @@ if typ.TYPE_CHECKING:
     from post_turn_quality_stop_hook.errors import HookError
 
 
-@dataclasses.dataclass(slots=True, frozen=True)
-class GitFacts:
-    """Read-only facts about the repository and branch state.
-
-    Attributes
-    ----------
-    primary_remote
-        Remote name selected as authoritative, or ``None`` when unavailable.
-    upstream_ref
-        Local remote-tracking ref for the current branch's upstream, or
-        ``None``. This ref is a local cache and may not match the remote.
-    pr_base_local_ref
-        Local remote-tracking ref for the PR base branch, or ``None``.
-    local_base_commit
-        Merge-base commit used by branch-state checks, or ``None``.
-    three_way_merge_is_configured
-        Whether Git conflict style is configured for three-way markers.
-    upstream_remote
-        Configured upstream remote name or URL, or ``None``.
-    upstream_branch
-        Configured upstream branch name, or ``None``.
-    upstream_merge_ref
-        Fully qualified configured upstream ref, or ``None``. This is the ref
-        to fetch; ``upstream_branch`` is its short display name.
-    upstream_error
-        Hook error encountered while resolving the upstream, or ``None``.
-    branch
-        Branch that was checked out when these facts were collected, or
-        ``None`` for a detached HEAD. The unpushed gate uses it to refuse a
-        comparison whose two sides would belong to different branches.
-
-    """
-
-    primary_remote: str | None
-    upstream_ref: str | None
-    pr_base_local_ref: str | None
-    local_base_commit: str | None
-    three_way_merge_is_configured: bool
-    upstream_remote: str | None = None
-    upstream_branch: str | None = None
-    upstream_merge_ref: str | None = None
-    upstream_error: HookError | None = None
-    branch: str | None = None
+# ``GitFacts`` is imported for the collection below and re-exported, so the
+# existing callers that import it from this module keep working.
+__all__ = ["GitFacts", "collect_git_facts"]
 
 
 def collect_git_facts(

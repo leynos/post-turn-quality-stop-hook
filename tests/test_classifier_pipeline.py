@@ -8,7 +8,17 @@ import typing as typ
 from unittest import mock
 
 import pytest
-from quality_support import GIT_FACTS, REPO, _unused_upstream_source
+from branch_support import gate_ports
+from observer_support import no_warnings
+from preparation_support import FakePreparation, preparation_factory
+from quality_support import (
+    REPO,
+    FakeRepositoryOperations,
+    UnusedRepositoryFacts,
+    _unused_upstream_source,
+    enumerated,
+    repository_factory,
+)
 
 from post_turn_quality_stop_hook import driver as driver_mod
 from post_turn_quality_stop_hook import execution as exec_mod
@@ -27,31 +37,19 @@ class TestClassifierThroughPipeline:
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
         passing = pipeline_mod.BranchStateGateDecision(gate="test", outcome="pass")
 
-        def fake_run(cmd: list[str], _repo: Path) -> subprocess.CompletedProcess[str]:
+        def fake_run(
+            cmd: list[str], _repo: Path, **_kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
             """Return the supplied output with a failed exit status."""
             return subprocess.CompletedProcess(
                 args=cmd, returncode=1, stdout=stdout, stderr=stderr
             )
 
         with (
-            mock.patch.object(
-                pipeline_mod, "_is_executable_available", return_value=True
-            ),
-            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(
-                pipeline_mod, "collect_git_facts", return_value=GIT_FACTS
-            ),
-            mock.patch.object(
-                pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
-            ),
-            mock.patch.object(
-                pipeline_mod, "merge_base", return_value=("abc123", None)
-            ),
-            mock.patch.object(
-                pipeline_mod, "changed_files", return_value=(["src/app.py"], None)
-            ),
             mock.patch.object(pipeline_mod, "select_build_driver", return_value=driver),
-            mock.patch.object(pipeline_mod, "get_build_targets", return_value={"lint"}),
+            mock.patch.object(
+                pipeline_mod, "get_build_targets", return_value=enumerated({"lint"})
+            ),
             mock.patch.object(exec_mod, "run", fake_run),
             mock.patch.object(
                 pipeline_mod, "uncommitted_changes_gate", return_value=passing
@@ -66,6 +64,13 @@ class TestClassifierThroughPipeline:
                 "origin/main",
                 state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
                 _unused_upstream_source,
+                branch_gate_ports_for=lambda _repo: gate_ports(),
+                preparation_for=preparation_factory(FakePreparation(root=REPO)),
+                repository_facts_source=UnusedRepositoryFacts(),
+                repository_operations_for=repository_factory(
+                    FakeRepositoryOperations(changed=("src/app.py",))
+                ),
+                warn=no_warnings,
             )
 
     @pytest.mark.parametrize(

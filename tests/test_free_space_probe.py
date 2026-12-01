@@ -9,7 +9,8 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from quality_support import GIT_FACTS, REPO
+from preparation_support import FakePreparation
+from quality_support import REPO, FakeRepositoryOperations, repository_factory
 
 from post_turn_quality_stop_hook import disk_probe as probe_mod
 from post_turn_quality_stop_hook import disk_space as policy_mod
@@ -39,32 +40,22 @@ def _enter_patchers(
 
 
 @pytest.fixture
-def git_preparation() -> typ.Iterator[mock.Mock]:
-    """Patch the Git boundaries so preparation reaches the free-space outcome.
+def git_preparation() -> FakePreparation:
+    """Supply prepared Git answers so preparation reaches the free-space outcome.
 
-    Yields the Git fact collector so a test can assert that preparation
-    continued past the probe. Disk behaviour stays local to each test.
+    The port is the double the pipeline was refactored to accept, so no module
+    attribute is patched. Yields that port so a test can assert that
+    preparation continued past the probe by checking the questions it
+    answered. Disk behaviour stays local to each test.
     """
-    collect = mock.Mock(return_value=GIT_FACTS)
-    patches = (
-        mock.patch.object(pipeline_mod, "_is_executable_available", return_value=True),
-        mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-        mock.patch.object(pipeline_mod, "collect_git_facts", collect),
-        mock.patch.object(
-            pipeline_mod, "ensure_base_ref", return_value=(True, None, False)
-        ),
-        mock.patch.object(pipeline_mod, "merge_base", return_value=("abc123", None)),
-        mock.patch.object(pipeline_mod, "changed_files", return_value=((), None)),
-    )
-    with _enter_patchers(patches):
-        yield collect
+    return FakePreparation(root=REPO)
 
 
 class TestFreeSpaceProbe:
     """Probe outcomes at the preparation boundary."""
 
     def test_ample_space_proceeds_to_git_facts(
-        self, git_preparation: mock.Mock
+        self, git_preparation: FakePreparation
     ) -> None:
         """A threshold met by both volumes leaves preparation unchanged."""
         preparation = pipeline_mod.prepare_run_stop_checks(
@@ -72,6 +63,10 @@ class TestFreeSpaceProbe:
             "origin/main",
             always_fetch=False,
             config=Config(),
+            preparation=git_preparation,
+            repository_operations_for=repository_factory(
+                FakeRepositoryOperations(changed=())
+            ),
             free_space=policy_mod.FreeSpacePolicy(100, (Path("/scratch/tmp"),)),
         )
 
@@ -80,7 +75,13 @@ class TestFreeSpaceProbe:
                 pass
             case _:
                 pytest.fail(f"expected preparation to proceed but got {preparation!r}")
-        git_preparation.assert_called_once()
+        assert git_preparation.calls == [
+            "git_available",
+            "repository_root",
+            "collect_facts",
+            "ensure_base_ref",
+            "merge_base",
+        ], f"expected every preparation question but got {git_preparation.calls!r}"
 
     @pytest.mark.parametrize(
         "free_space",
@@ -92,7 +93,7 @@ class TestFreeSpaceProbe:
     )
     def test_probe_is_skipped_without_a_threshold(
         self,
-        git_preparation: mock.Mock,
+        git_preparation: FakePreparation,
         free_space: policy_mod.FreeSpacePolicy | None,
     ) -> None:
         """Omitting the policy, or setting a zero floor, never probes."""
@@ -103,6 +104,10 @@ class TestFreeSpaceProbe:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
+                preparation=git_preparation,
+                repository_operations_for=repository_factory(
+                    FakeRepositoryOperations(changed=())
+                ),
                 free_space=free_space,
             )
 
@@ -115,7 +120,7 @@ class TestFreeSpaceProbe:
 
     def test_probe_failure_is_logged_and_preparation_continues(
         self,
-        git_preparation: mock.Mock,
+        git_preparation: FakePreparation,
         caplog: pytest.LogCaptureFixture,
         tmp_path: Path,
     ) -> None:
@@ -128,6 +133,10 @@ class TestFreeSpaceProbe:
                 "origin/main",
                 always_fetch=False,
                 config=Config(),
+                preparation=git_preparation,
+                repository_operations_for=repository_factory(
+                    FakeRepositoryOperations(changed=())
+                ),
                 free_space=policy_mod.FreeSpacePolicy(100, (tmp_path,), tmp_path),
             )
 

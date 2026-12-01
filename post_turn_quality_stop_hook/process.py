@@ -9,24 +9,84 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import signal
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
+import sys
 import time
+import typing as typ
 from pathlib import Path
 
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
 
-def _subprocess_env() -> dict[str, str]:
+
+def _live_home() -> Path | None:
+    """Return the process's home directory for a caller that supplied no snapshot.
+
+    Only :func:`run` uses this, and only when its caller passed neither an
+    environment nor a home. Failing to resolve it must not stop a command: the
+    child then runs with the ``PATH`` it was given.
+    """
+    try:
+        return Path.home()
+    except OSError, RuntimeError:
+        return None
+
+
+def _home_for(environ: cabc.Mapping[str, str], home: Path | None) -> Path | None:
+    """Return the home directory the child's environment describes, or ``None``.
+
+    ``Path.home()`` reads the live process environment, which can name a home
+    the supplied snapshot does not describe. A child given the snapshot's
+    ``HOME`` could then be offered tool directories beneath a different home
+    and select an executable its own environment never named. The home
+    therefore comes from the environment the child receives, or from a home
+    the caller resolved explicitly; when neither names one, no tool
+    directories are added rather than a live lookup being made.
+    """
+    if home is not None:
+        return home
+    configured = environ.get("HOME")
+    return Path(configured) if configured else None
+
+
+def _subprocess_env(
+    unset: typ.Iterable[str] = (),
+    *,
+    environ: cabc.Mapping[str, str],
+    home: Path | None = None,
+) -> dict[str, str]:
     """Return a sanitized environment for subprocess execution.
 
     The hook may run under a restricted PATH (for example, when launched
     as a Claude Code hook).  Prepend standard user-local tool directories
     so that ``make`` and ``netsuke`` can find ``ruff``, ``ty``,
-    ``markdownlint-cli2``, and similar quality tools.
+    ``markdownlint-cli2``, and similar quality tools. The directories are
+    resolved under the home the child's own environment names, so a snapshot
+    and the ``PATH`` it produces describe the same home. A snapshot that names
+    no home adds none: this function never reads the live process environment.
 
     Remove ``FORCE_COLOR`` and ``CLICOLOR_FORCE`` and set ``NO_COLOR`` to
     ``"1"`` to request plain output; a tool may ignore the request, so
     ``run_build_targets`` also strips escape sequences before capture. ANSI
     escapes would otherwise corrupt commands that print paths.
+
+    Parameters
+    ----------
+    unset
+        Names to remove from the supplied environment. A caller whose
+        command must not inherit a process-global override (for example, a
+        ``GIT_INDEX_FILE`` naming another repository's index) drops it here
+        rather than mutating ``os.environ``.
+    environ
+        Environment to start from. It is required, so the environment a child
+        receives is always the one its caller chose. :func:`run` resolves the
+        process environment for a direct caller that supplies no snapshot.
+    home
+        Home directory to add tool directories beneath. ``None`` uses the
+        ``HOME`` the supplied environment names, and adds nothing when it
+        names none.
 
     Returns
     -------
@@ -35,28 +95,179 @@ def _subprocess_env() -> dict[str, str]:
         disabled.
 
     """
-    env = os.environ.copy()
-    home = Path.home()
-    extra_dirs = [
-        home / ".local" / "bin",
-        home / ".bun" / "bin",
-        home / ".cargo" / "bin",
-        home / ".lody" / "bin",
-        home / "go" / "bin",
-    ]
-    existing_path = env.get("PATH", "")
-    entries = existing_path.split(os.pathsep)
-    for d in extra_dirs:
-        d_str = str(d)
-        if d.is_dir() and d_str not in entries:
-            entries.insert(0, d_str)
-    env["PATH"] = os.pathsep.join(entries)
+    env = dict(environ)
+    for name in unset:
+        env.pop(name, None)
+    resolved_home = _home_for(environ, home)
+    if resolved_home is not None:
+        extra_dirs = [
+            resolved_home / ".local" / "bin",
+            resolved_home / ".bun" / "bin",
+            resolved_home / ".cargo" / "bin",
+            resolved_home / ".lody" / "bin",
+            resolved_home / "go" / "bin",
+        ]
+        existing_path = env.get("PATH", "")
+        entries = existing_path.split(os.pathsep)
+        for d in extra_dirs:
+            d_str = str(d)
+            if d.is_dir() and d_str not in entries:
+                entries.insert(0, d_str)
+        env["PATH"] = os.pathsep.join(entries)
     # Colour codes corrupt captured output, and tools that print paths can
     # turn a coloured path into part of a filesystem path.
     env.pop("FORCE_COLOR", None)
     env.pop("CLICOLOR_FORCE", None)
     env["NO_COLOR"] = "1"
     return env
+
+
+def command_launched(result: subprocess.CompletedProcess[str]) -> bool:
+    """Return whether ``result`` describes a command that actually started.
+
+    ``run`` answers a launch failure with a synthetic result whose status is
+    ``1``. Every caller that records whether a command ran needs the same
+    answer, so the rule lives here once: a result that is not a
+    :class:`LaunchedProcess` came from somewhere else and is taken at its word,
+    while a synthetic one reports its ``launched`` flag.
+    """
+    match result:
+        case LaunchedProcess(launched=launched):
+            return launched
+        case _:
+            return True
+
+
+def _which_in(
+    executable: str, path: str, environ: cabc.Mapping[str, str]
+) -> str | None:
+    """Return the executable's path, honouring the supplied ``PATHEXT``.
+
+    ``shutil.which`` reads the live ``PATHEXT`` on Windows even when a search
+    path is supplied, so a snapshot that describes a different one could reject
+    an executable it names. Windows is therefore walked here with the snapshot's
+    own suffixes; other platforms have no such variable and use ``which``.
+
+    A name that already contains a directory is not searched for: it names one
+    entry, and joining it into every ``PATH`` element would describe
+    directories the caller never named. On Windows an entry is a candidate
+    only when its own suffix is one ``PATHEXT`` permits, because the loader
+    would not run it otherwise.
+    """
+    if sys.platform != "win32":
+        return shutil.which(executable, path=path)
+    suffixes = [
+        suffix.lower()
+        for suffix in environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";")
+        if suffix
+    ]
+    if _has_directory(executable):
+        return _qualified_candidate(executable, suffixes)
+    names = _candidate_names(executable, suffixes)
+    return _search_path(names, [Path(d or ".") for d in path.split(os.pathsep)])
+
+
+def _has_directory(name: str) -> bool:
+    """Whether ``name`` already names a directory component."""
+    return os.sep in name or (os.altsep is not None and os.altsep in name)
+
+
+def _candidate_names(executable: str, suffixes: list[str]) -> list[str]:
+    """Return the file names the search may match, in order.
+
+    The name as written is tried only when the suffix it carries is one
+    ``PATHEXT`` permits. A suffixless name is not tried at all while suffixes
+    are configured, because the Windows loader would not run such a file: an
+    extensionless script beside a valid ``make.exe`` must not win the search.
+    """
+    names: list[str] = []
+    if Path(executable).suffix.lower() in suffixes:
+        names.append(executable)
+    names.extend(executable + suffix for suffix in suffixes)
+    return names
+
+
+def _search_path(names: list[str], directories: list[Path]) -> str | None:
+    """Return the first executable match for ``names`` in ``directories``."""
+    for directory in directories:
+        for name in names:
+            full = directory / name
+            if full.is_file() and os.access(full, os.X_OK):
+                return str(full.absolute())
+    return None
+
+
+def _qualified_candidate(executable: str, suffixes: list[str]) -> str | None:
+    """Return the one entry a directory-qualified name designates, if runnable."""
+    candidate = Path(executable)
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        suffix = candidate.suffix.lower()
+        return str(candidate.absolute()) if not suffix or suffix in suffixes else None
+    if candidate.suffix:
+        return None
+    return _search_path(
+        [candidate.name + suffix for suffix in suffixes], [candidate.parent or Path()]
+    )
+
+
+def is_executable_available(
+    executable: str,
+    *,
+    environ: cabc.Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> bool:
+    """Return whether an executable can be invoked from an environment.
+
+    The enriched ``PATH`` a child command would receive decides availability,
+    so the answer matches the command a caller will start. A composed run
+    supplies the environment snapshot it read, which keeps a probe and the
+    launch that follows it on the same view even if the process environment
+    changes between them. ``None`` resolves this process's environment, which
+    keeps a direct caller working without a composition step.
+
+    The environment builder adds no tool directories and returns no ``PATH``
+    when the environment names no home; the standard search path is then used,
+    as :func:`shutil.which` does by default, rather than the lookup failing
+    with a missing key. A direct caller that supplies no environment keeps the
+    live home, exactly as :func:`run` does for the same caller, so a probe and
+    the launch it authorises search the same directories.
+    """
+    return resolve_executable(executable, environ=environ, home=home) is not None
+
+
+def resolve_executable(
+    executable: str,
+    *,
+    environ: cabc.Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> str | None:
+    """Return the absolute path a launch should use for ``executable``.
+
+    ``subprocess.run`` resolves a bare name against the *parent's* ``PATH`` on
+    Windows even when a different environment is supplied, so a probe and a
+    launch could disagree about which tool runs. Resolving here, with the same
+    environment the child receives, gives both the one absolute path. A name
+    that already contains a directory is returned unchanged.
+    """
+    resolved = os.environ if environ is None else environ
+    available_home = home
+    is_direct_call = environ is None and not resolved.get("HOME")
+    if available_home is None and is_direct_call:
+        # Match what :func:`run` will do for the same caller. The probe must
+        # not reject an executable the launch that follows it can start, or a
+        # direct selection would skip the quality checks that command would
+        # have run.
+        available_home = _live_home()
+    path = _subprocess_env(environ=resolved, home=available_home).get(
+        "PATH", os.defpath
+    )
+    found = _which_in(executable, path, resolved)
+    if found is None:
+        return None
+    # ``which`` returns a relative answer when ``PATH`` names a relative
+    # directory. The launch runs in another working directory, so make the
+    # answer absolute here, against the directory the lookup used.
+    return str(Path(found).absolute())
 
 
 #: Seconds a timed-out command is given to exit after ``SIGTERM`` before the
@@ -193,8 +404,14 @@ def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
     _close_streams(proc)
 
 
-def _run_with_timeout(
-    cmd: list[str], cwd: Path, timeout: float
+def _run_with_timeout(  # ruff:ignore[too-many-arguments]  # command, directory, deadline, unset names, environment and home are distinct inputs.
+    cmd: list[str],
+    cwd: Path,
+    timeout: float,
+    unset: typ.Iterable[str] = (),
+    *,
+    environ: cabc.Mapping[str, str],
+    home: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run a command in its own process group so a timeout kills transports."""
     proc = subprocess.Popen(  # ruff:ignore[subprocess-without-shell-equals-true]  # valid: command and args are controlled (no shell, no user-supplied command strings).
@@ -205,7 +422,7 @@ def _run_with_timeout(
         errors="replace",
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=_subprocess_env(),
+        env=_subprocess_env(unset, environ=environ, home=home),
         start_new_session=True,
     )
     try:
@@ -223,8 +440,49 @@ def _run_with_timeout(
     )
 
 
-def run(
-    cmd: list[str], cwd: Path, *, timeout: float | None = None
+class LaunchedProcess(subprocess.CompletedProcess[str]):
+    """A completed process that records whether the command actually ran.
+
+    ``process.run`` answers a launch failure with a synthetic status so every
+    caller can keep its ordinary error handling. A caller that reads status
+    ``1`` as a command's own answer would then mistake "Git never started" for
+    "Git ran and said no". This class keeps the two apart: ``launched`` is
+    ``False`` only for the synthetic result, so a status alone is never
+    ambiguous.
+    """
+
+    #: Whether the command was started. The synthetic results set it ``False``.
+    launched: bool
+
+    def __init__(  # ruff:ignore[too-many-arguments]  # mirrors the stdlib result it extends.
+        self,
+        args: list[str],
+        returncode: int,
+        stdout: str = "",
+        stderr: str = "",
+        *,
+        launched: bool = True,
+    ) -> None:
+        """Store the process result and whether the command actually started."""
+        super().__init__(args, returncode, stdout, stderr)
+        self.launched = launched
+
+
+def _launch_failure(cmd: list[str], exc: OSError) -> LaunchedProcess:
+    """Return the synthetic result for a command that could not be started."""
+    return LaunchedProcess(
+        args=cmd, returncode=1, stdout="", stderr=str(exc), launched=False
+    )
+
+
+def run(  # ruff:ignore[too-many-arguments]  # command, directory, deadline, unset names, environment and home are distinct inputs.
+    cmd: list[str],
+    cwd: Path,
+    *,
+    timeout: float | None = None,
+    unset: typ.Iterable[str] = (),
+    environ: cabc.Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run a subprocess command in the given working directory.
 
@@ -241,17 +499,58 @@ def run(
         grace period. This stops transports such as SSH rather than leaving
         them running. A timed-out command is reported as a failed process with
         return code ``124`` so callers can apply their normal error handling.
+    unset
+        Names removed from the inherited environment for this command only.
+        A query that must read the repository it inspects drops an inherited
+        ``GIT_INDEX_FILE`` here instead of changing the environment every
+        other command runs with.
+    environ
+        Environment to start from. It is required for a composed run: the
+        entry point supplies the snapshot it read, so every command's child
+        sees the same view even if the process environment changes. ``None``
+        resolves this process's environment once, at this boundary, which keeps
+        a direct caller working without a composition step.
+    home
+        Home directory the child's tool directories are added beneath.
+        ``None`` uses the ``HOME`` the resolved environment names. When no
+        snapshot is supplied at all, a direct caller keeps the live home as a
+        last resort, but a supplied snapshot never reaches for it: the child
+        receives that snapshot, so tool directories beneath a home it does not
+        describe could select an executable it cannot run.
 
     Returns
     -------
     subprocess.CompletedProcess[str]
-        Completed process with captured output.
+        Completed process with captured output. A command that could not be
+        started is reported as a :class:`LaunchedProcess` whose ``launched`` is
+        ``False``, so a caller can tell a launch failure from a status the
+        command itself returned.
 
     """
+    # Resolve the process environment once, here rather than inside the
+    # environment builder, so the home a child receives always comes from the
+    # environment that child is given.
+    resolved_environ = os.environ if environ is None else environ
+    # A direct caller supplies no snapshot, so there is no child environment to
+    # disagree with: keeping the live home preserves the tool directories that
+    # caller relied on before composition existed. A supplied snapshot is
+    # different, and ``_home_for`` deliberately names no home for it rather
+    # than offering directories beneath a home its ``HOME`` does not name.
+    resolved_home = home
+    is_direct_call = environ is None and not resolved_environ.get("HOME")
+    if resolved_home is None and is_direct_call:
+        resolved_home = _live_home()
     try:
         if timeout is not None:
-            return _run_with_timeout(cmd, cwd, timeout)
-        return subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # valid: command and args are controlled (no shell, no user-supplied command strings).
+            return _run_with_timeout(
+                cmd,
+                cwd,
+                timeout,
+                unset,
+                environ=resolved_environ,
+                home=resolved_home,
+            )
+        completed = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # valid: command and args are controlled (no shell, no user-supplied command strings).
             cmd,
             cwd=str(cwd),
             text=True,
@@ -259,15 +558,17 @@ def run(
             errors="replace",
             capture_output=True,
             check=False,
-            env=_subprocess_env(),
+            env=_subprocess_env(unset, environ=resolved_environ, home=resolved_home),
+        )
+        return LaunchedProcess(
+            args=completed.args,
+            returncode=completed.returncode,
+            stdout=completed.stdout,
+            stderr=completed.stderr,
         )
     except FileNotFoundError as exc:
         if Path(exc.filename or "") != cwd:
             raise
-        return subprocess.CompletedProcess(
-            args=cmd, returncode=1, stdout="", stderr=str(exc)
-        )
+        return _launch_failure(cmd, exc)
     except NotADirectoryError as exc:
-        return subprocess.CompletedProcess(
-            args=cmd, returncode=1, stdout="", stderr=str(exc)
-        )
+        return _launch_failure(cmd, exc)

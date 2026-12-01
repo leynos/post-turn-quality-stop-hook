@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
+import typing as typ
 from pathlib import Path
 from unittest import mock
 
 from post_turn_quality_stop_hook import git as git_mod
+from post_turn_quality_stop_hook import process as process_mod
+
+if typ.TYPE_CHECKING:
+    from post_turn_quality_stop_hook.observer import CommandToken
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -24,6 +29,24 @@ def _completed(
 
 REPO = Path("/fake/repo")
 URL_REMOTE = "https://example.invalid/hub.git"
+
+
+class _RecordingFetchObserver:
+    """Fetch observer that records each callback it receives."""
+
+    def __init__(self) -> None:
+        """Start with no recorded callbacks."""
+        self.starts = 0
+        self.finishes: list[tuple[CommandToken | None, int]] = []
+
+    def fetch_started(self) -> CommandToken | None:
+        """Count one fetch start and return no token."""
+        self.starts += 1
+        return None
+
+    def fetch_finished(self, token: CommandToken | None, exit_code: int) -> None:
+        """Record one fetch finish with its token and status."""
+        self.finishes.append((token, exit_code))
 
 
 class TestHasUncommittedChanges:
@@ -103,6 +126,56 @@ class TestHasUncommittedChanges:
         )
         mock_run.assert_called_once_with(["git", "diff", "--quiet"], REPO)
 
+    def test_a_diff_that_never_started_is_an_error_not_dirty(self) -> None:
+        """A launch failure is the unknown answer, never a dirty worktree.
+
+        ``process.run`` reports a launch failure with the synthetic status
+        ``1``, which ``git diff --quiet`` also uses for a dirty worktree.
+        Reading that status as dirty would report a repository Git never
+        inspected as having uncommitted work, so the flag decides first.
+        """
+        unlaunched = process_mod.LaunchedProcess(
+            args=["git", "diff", "--quiet"],
+            returncode=1,
+            stdout="",
+            stderr="cannot enter the repository",
+            launched=False,
+        )
+        with mock.patch.object(git_mod, "run", return_value=unlaunched) as run:
+            dirty, err = git_mod.has_uncommitted_changes(REPO)
+
+        assert dirty is None, (
+            f"a launch failure must be unknown, not dirty, got {dirty!r}"
+        )
+        assert err is not None, "a launch failure must be reported as an error"
+        assert "could not be started" in str(err), (
+            f"expected the launch failure in the message but got {err!r}"
+        )
+        assert run.call_count == 1, (
+            "the first failed query must stop the check, not fall through to"
+            " the staged-diff query"
+        )
+
+    def test_a_staged_diff_launch_failure_is_also_an_error(self) -> None:
+        """The staged-diff query gets the same launch-failure handling."""
+        launched = process_mod.LaunchedProcess(
+            args=["git", "diff", "--quiet"], returncode=0, launched=True
+        )
+        unlaunched = process_mod.LaunchedProcess(
+            args=["git", "diff", "--cached", "--quiet"],
+            returncode=1,
+            stderr="cannot enter the repository",
+            launched=False,
+        )
+        with mock.patch.object(git_mod, "run", side_effect=[launched, unlaunched]):
+            dirty, err = git_mod.has_uncommitted_changes(REPO)
+
+        assert dirty is None
+        assert err is not None
+        assert "git diff --cached --quiet" in str(err), (
+            f"the failed query must be named, got {err!r}"
+        )
+
     def test_ls_files_error(self) -> None:
         """ls-files failure -> None + error."""
         with mock.patch.object(git_mod, "run") as mock_run:
@@ -125,6 +198,53 @@ class TestHasUncommittedChanges:
 # ---------------------------------------------------------------------------
 # get_upstream_ref
 # ---------------------------------------------------------------------------
+
+
+class TestFetchRemoteBranchLaunchFailure:
+    """A fetch whose transport cannot start still finishes its observation."""
+
+    def test_a_launch_oserror_finishes_the_observation(self) -> None:
+        """An ``OSError`` while starting Git is a failed fetch, not an escape.
+
+        The start is already reported when Git is launched, so an exception
+        here would leave an unmatched command in the log and would reach the
+        pull-request gate as an exception rather than a failed-fetch answer.
+        The launch failure is reported with the documented synthetic value.
+        """
+        observer = _RecordingFetchObserver()
+
+        with mock.patch.object(
+            git_mod, "run", side_effect=PermissionError("git lost its execute bit")
+        ):
+            ok, error = git_mod.fetch_remote_branch(
+                REPO, "origin", "main", observer=observer
+            )
+
+        assert ok is False
+        assert error is not None, "a launch failure must be reported"
+        assert "could not be started" in str(error)
+        assert observer.starts == 1
+        assert observer.finishes == [(None, git_mod.FETCH_LAUNCH_FAILURE_STATUS)], (
+            "a launch failure must finish the observation with the synthetic"
+            f" status, got {observer.finishes!r}"
+        )
+
+    def test_a_started_fetch_keeps_its_own_return_code(self) -> None:
+        """A Git that ran and failed reports its real status, not the sentinel."""
+        observer = _RecordingFetchObserver()
+
+        with mock.patch.object(
+            git_mod, "run", return_value=_completed(1, stderr="fatal: offline")
+        ):
+            ok, error = git_mod.fetch_remote_branch(
+                REPO, "origin", "main", observer=observer
+            )
+
+        assert ok is False
+        assert error is not None
+        assert observer.finishes == [(None, 1)], (
+            f"a started fetch must report its own status, got {observer.finishes!r}"
+        )
 
 
 class TestGetUpstreamRef:

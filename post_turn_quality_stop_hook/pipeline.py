@@ -1,32 +1,46 @@
 """Stop-hook orchestration pipeline.
 
 Coordinates repository preparation, change detection, build-driver
-selection, target execution, and the final pass/block decision. Branch-state
-gates split into two stages: `refresh_upstream_head` collects the refreshed
-upstream comparison through an `UpstreamHeadSource`, and
-`unpushed_commits_gate` decides from that value. The caller supplies the
-upstream port factory, so this module never imports the Git adapter. Entry
-points: prepare_run_stop_checks and run_stop_checks.
+selection, target execution, and the final pass/block decision. The pieces it
+composes are separate units:
+
+- :mod:`post_turn_quality_stop_hook.branch_gates` decides the branch-state and
+  pull-request rebase gates, returning values rather than printing;
+- :mod:`post_turn_quality_stop_hook.quality` composes target selection and
+  command execution from its ports;
+- :mod:`post_turn_quality_stop_hook.formatting` renders the JSON payloads;
+- :mod:`post_turn_quality_stop_hook.observation` speaks the observer protocol.
+
+This module owns the run's order, its stage boundaries, and the emission that
+follows a decision. Entry points: ``prepare_run_stop_checks`` and
+``run_stop_checks``.
+
+Every decision-relevant event — a gate outcome, the quality selection, the
+commands a stage runs, a fixed operator warning, and whether the run blocked —
+is reported through the run's :class:`~.observer.PipelineObserver`. The
+observer is built once at the ``run_stop_checks`` boundary from the optional
+decision-log recorder, so no gate holds the log itself. Every function that
+reports takes an observer, with no silent no-op default: a caller that does not
+care about observation passes a ``NullObserver`` explicitly, with the same
+warning channel the composition root binds.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import json
+import functools
 import logging
 import sys
 import typing as typ
 
-if typ.TYPE_CHECKING:
-    from pathlib import Path
-
-    from post_turn_quality_stop_hook.config import Config
-    from post_turn_quality_stop_hook.upstream_port import UpstreamHeadSource
-
-    #: Builds the upstream port for one repository state. The entry point
-    #: supplies it so the pipeline never constructs the Git adapter itself.
-    UpstreamSourceFactory = typ.Callable[[Path, "GitFacts | None"], UpstreamHeadSource]
-
+from post_turn_quality_stop_hook import formatting, observation
+from post_turn_quality_stop_hook.branch_gates import (
+    PrRebaseDecision,
+    pr_rebase_decision,
+    refresh_upstream_head,
+    uncommitted_changes_gate,
+    unpushed_commits_gate,
+)
 from post_turn_quality_stop_hook.disk_probe import (
     SystemTempFilesystem,
     TempFilesystem,
@@ -39,40 +53,30 @@ from post_turn_quality_stop_hook.disk_space import (
 )
 from post_turn_quality_stop_hook.driver import (
     BuildDriver,
-    _is_executable_available,
     get_build_targets,
     select_build_driver,
 )
 from post_turn_quality_stop_hook.errors import HookError
 from post_turn_quality_stop_hook.execution import run_build_targets
+from post_turn_quality_stop_hook.fetch_observation import ObserverFetchObserver
 from post_turn_quality_stop_hook.formatting import (
     block_and_print,
     disk_exhaustion_notice,
     low_space_notice,
 )
-from post_turn_quality_stop_hook.git import (
-    changed_files,
-    current_branch,
-    ensure_base_ref,
-    ensure_remote_branch_ref,
-    get_upstream_ref,
-    has_uncommitted_changes,
-    has_unpushed_commits,
-    is_ancestor,
-    merge_base,
-    remote_url,
-    repo_root,
-)
-from post_turn_quality_stop_hook.git_facts import GitFacts, collect_git_facts
-from post_turn_quality_stop_hook.github import PullRequestSummary, lookup_pr
+from post_turn_quality_stop_hook.observer import observer_for
 from post_turn_quality_stop_hook.quality import (
     QualityStage,
     evaluate_changes,
     evaluation_report,
     select_categories,
 )
-from post_turn_quality_stop_hook.redaction import redact_remote_safely
+from post_turn_quality_stop_hook.recording import InvocationLog
+from post_turn_quality_stop_hook.repository_facts import observe_repository_facts
 from post_turn_quality_stop_hook.state import (
+    BranchStateGateDecision,
+    CategorySelection,
+    GitFacts,
     HookState,
     PreparationBlock,
     PreparationReady,
@@ -81,74 +85,97 @@ from post_turn_quality_stop_hook.state import (
     QualityStop,
     StopCheckOptions,
 )
-from post_turn_quality_stop_hook.templates import render
 from post_turn_quality_stop_hook.upstream_port import UpstreamComparison
 
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+    from pathlib import Path
+
+    from post_turn_quality_stop_hook.branch_state_port import BranchGatePorts
+    from post_turn_quality_stop_hook.compush import compush_check as compush_check
+    from post_turn_quality_stop_hook.config import Config
+    from post_turn_quality_stop_hook.driver import TargetEnumeration
+    from post_turn_quality_stop_hook.observer import PipelineObserver
+    from post_turn_quality_stop_hook.preparation_port import (
+        RepositoryPreparation,
+        RepositoryPreparationFactory,
+    )
+    from post_turn_quality_stop_hook.quality_policy import (
+        BuildTargetRequest,
+        CommandResult,
+    )
+    from post_turn_quality_stop_hook.repository_facts import RepositoryFactsSource
+    from post_turn_quality_stop_hook.repository_port import (
+        RepositoryOperations,
+        RepositoryOperationsFactory,
+    )
+    from post_turn_quality_stop_hook.upstream_port import UpstreamHeadSource
+
+    #: Writes one fixed, output-free diagnostic for the operator. The entry
+    #: point binds the standard-error writer, so neither observer reaches a
+    #: stream itself.
+    Warn = cabc.Callable[[str], None]
+
+#: Free-space probe outcomes are operator diagnostics, not gate decisions, so
+#: they go through the standard-library logger the free-space guard uses.
+#: Nothing logged here changes a decision, an exit code, or standard output.
 logger = logging.getLogger(__name__)
 
+# The gate decisions a caller may import for their own reporting.
+__all__ = [
+    "BranchStateGateDecision",
+    # A star-import received this helper before it moved to ``compush``, so it
+    # stays listed. ``__getattr__`` below resolves it lazily; listing it keeps
+    # the historical ``from post_turn_quality_stop_hook.pipeline import *``
+    # surface without an eager Git adapter import.
+    "compush_check",
+    "pr_rebase_check",
+    "prepare_run_stop_checks",
+    "refresh_upstream_head",
+    "run_branch_state_gates",
+    "run_quality_checks_if_needed",
+    "run_stop_checks",
+    "uncommitted_changes_gate",
+    "unpushed_commits_gate",
+]
 
-@dataclasses.dataclass(slots=True, frozen=True)
-class BranchProtectionCheck:
-    """Result of comparing a branch name with configured protected branches.
 
-    Attributes
-    ----------
-    is_protected
-        Whether the branch matched the protected branch set.
-    branch
-        Branch name compared with ``protected_branches`` when available.
-    error
-        Hook error encountered while reading branch information.
+def __getattr__(name: str) -> object:
+    """Resolve the legacy ``compush_check`` helper on first use.
 
+    The helper is three direct Git queries, so it lives in
+    :mod:`.compush` rather than here: this module decides the gate order and
+    must not import the Git adapter. A lazy re-export keeps the historical
+    ``post_turn_quality_stop_hook.pipeline.compush_check`` path importable
+    without that import.
     """
+    if name == "compush_check":
+        from post_turn_quality_stop_hook.compush import (
+            compush_check as legacy_compush_check,
+        )
 
-    is_protected: bool
-    branch: str | None = None
-    error: HookError | None = None
-
-
-@dataclasses.dataclass(slots=True, frozen=True)
-class BranchStateGateDecision:
-    """Decision returned by a branch-state gate.
-
-    Attributes
-    ----------
-    gate
-        Stable gate name for logs and tests.
-    outcome
-        One of ``pass``, ``skip``, or ``block``.
-    payload
-        JSON payload to emit when the gate blocks.
-    matched_branch
-        Protected branch that caused a skip, when applicable.
-    match_kind
-        Whether the protected match came from the local or upstream branch.
-    error
-        Non-blocking hook error observed while evaluating the gate.
-
-    """
-
-    gate: str
-    outcome: typ.Literal["pass", "skip", "block"]
-    payload: dict[str, str] | None = None
-    matched_branch: str | None = None
-    match_kind: typ.Literal["local", "upstream"] | None = None
-    error: HookError | None = None
-
-    @property
-    def should_block(self) -> bool:
-        """Whether this decision should stop later gate evaluation."""
-        return self.outcome == "block"
+        return legacy_compush_check
+    message = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(message)
 
 
 def _blocked_preparation(
-    state: HookState, error: HookError, *, repo: Path | None = None
+    state: HookState,
+    error: HookError,
+    *,
+    reason: str,
+    repo: Path | None = None,
 ) -> PreparationBlock:
-    """Return a blocking preparation outcome for an immutable snapshot."""
+    """Return a blocking preparation outcome for an immutable snapshot.
+
+    ``reason`` is the fixed decision-log explanation; the failure's message is
+    kept only on the state, where it is rendered for the user.
+    """
     return PreparationBlock(
         state=dataclasses.replace(state, ok=False, error=str(error)),
         repo=repo,
         error=error,
+        reason=reason,
     )
 
 
@@ -158,10 +185,10 @@ def _missing_repository(error: HookError | None) -> bool:
 
 
 def _prepare_repository(
-    state: HookState, start_cwd: Path
+    state: HookState, start_cwd: Path, preparation: RepositoryPreparation
 ) -> Path | PreparationStop | PreparationBlock:
     """Resolve the repository root or a quiet stop/block outcome."""
-    repo, err = repo_root(start_cwd)
+    repo, err = preparation.repository_root(start_cwd)
     if repo is not None:
         return repo
     if not start_cwd.exists() or _missing_repository(err):
@@ -169,15 +196,18 @@ def _prepare_repository(
     return _blocked_preparation(
         state,
         err or HookError("repo_root", "not a git repository"),
+        reason="could not resolve repository root",
     )
 
 
-def prepare_run_stop_checks(  # noqa: PLR0911, PLR0913 - one return per outcome
+def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals,too-many-return-statements]  # start directory, base ref, fetch policy, config, ports and the free-space policy are distinct inputs, and each guard returns its own outcome.
     start_cwd: Path,
     base_ref: str,
     *,
     always_fetch: bool,
     config: Config,
+    preparation: RepositoryPreparation,
+    repository_operations_for: RepositoryOperationsFactory,
     free_space: FreeSpacePolicy | None = None,
     filesystem: TempFilesystem | None = None,
 ) -> PreparationReady | PreparationStop | PreparationBlock:
@@ -193,9 +223,20 @@ def prepare_run_stop_checks(  # noqa: PLR0911, PLR0913 - one return per outcome
         Whether to always fetch the base ref.
     config
         Merged hook configuration used for primary remote resolution.
+    preparation
+        Repository questions preparation asks. The Git adapter arrives from
+        the entry point, bound to the run's observer, so this module probes no
+        executable and imports no Git helper and a test supplies prepared
+        answers. The base-ref fetch it runs is reported through the observer
+        the adapter was built with.
+    repository_operations_for
+        Builds the repository-operations port for the resolved root. The entry
+        point supplies the Git adapter, so this module asks which paths
+        changed without importing Git and a test supplies prepared paths.
     free_space
         Free-space policy for the repository and temporary volumes, or
-        ``None`` to skip the probe.
+        ``None`` to skip the probe. The probe runs once the repository is
+        known, because a relative temporary directory is anchored to it.
     filesystem
         Port used for volume measurements and write probes. Defaults to the
         real filesystem.
@@ -210,13 +251,14 @@ def prepare_run_stop_checks(  # noqa: PLR0911, PLR0913 - one return per outcome
     """
     state = HookState(base_ref=base_ref)
 
-    if not _is_executable_available("git"):
+    if not preparation.git_available():
         return _blocked_preparation(
             state,
             HookError("prepare_run_stop_checks", "git not found on PATH"),
+            reason="git not found on PATH",
         )
 
-    match _prepare_repository(state, start_cwd):
+    match _prepare_repository(state, start_cwd, preparation):
         case PreparationStop() | PreparationBlock() as outcome:
             return outcome
         case repo:
@@ -228,9 +270,9 @@ def prepare_run_stop_checks(  # noqa: PLR0911, PLR0913 - one return per outcome
     if low_space is not None:
         return low_space
 
-    facts = collect_git_facts(repo, config)
+    facts = preparation.collect_facts(repo, config)
     state = dataclasses.replace(state, git_facts=facts)
-    ok, err, fetched = ensure_base_ref(
+    ok, err, fetched = preparation.ensure_base_ref(
         repo,
         base_ref,
         always_fetch=always_fetch,
@@ -241,23 +283,27 @@ def prepare_run_stop_checks(  # noqa: PLR0911, PLR0913 - one return per outcome
         return _blocked_preparation(
             state,
             err or HookError("ensure_base_ref", "base ref unavailable"),
+            reason="could not ensure base ref",
             repo=repo,
         )
 
-    base_commit, err = merge_base(repo, base_ref)
+    base_commit, err = preparation.merge_base(repo, base_ref)
     if base_commit is None:
         return _blocked_preparation(
             state,
             err or HookError("merge_base", "merge base unavailable"),
+            reason="could not find merge base",
             repo=repo,
         )
     state = dataclasses.replace(state, base_commit=base_commit)
 
-    files, err = changed_files(repo, base_commit)
+    operations = repository_operations_for(repo)
+    files, err = operations.changed_paths_since(base_commit)
     if files is None:
         return _blocked_preparation(
             state,
             err or HookError("changed_files", "changed files unavailable"),
+            reason="could not list changed files",
             repo=repo,
         )
     state = dataclasses.replace(state, changed_files=tuple(files))
@@ -336,383 +382,46 @@ def _free_space_stop(
         )
     if not space.low:
         return None
-    return PreparationStop(state=state, notice=low_space_notice(space.low))
-
-
-def compush_check(repo: Path) -> int:
-    """Retain the historical commit/push reminder for downstream imports.
-
-    This compatibility helper is not part of ``run_stop_checks``. The active
-    hook uses its separate configuration-driven branch-state gates.
-
-    Parameters
-    ----------
-    repo
-        Repository root path.
-
-    Returns
-    -------
-    int
-        Exit code for the hook (always zero per the legacy contract).
-
-    """
-    upstream, _err = get_upstream_ref(repo)
-    upstream_label = upstream or "origin (upstream not configured)"
-
-    dirty, err = has_uncommitted_changes(repo)
-    if err is not None:
-        return 0
-    if dirty:
-        payload = {
-            "decision": "block",
-            "reason": f"Please commit and push to {upstream_label}",
-        }
-        print(json.dumps(payload))
-        return 0
-
-    if upstream is None:
-        return 0
-
-    ahead, err = has_unpushed_commits(repo, upstream)
-    if err is not None or not ahead:
-        return 0
-
-    payload = {
-        "decision": "block",
-        "reason": f"Please push committed changes to {upstream_label}",
-    }
-    print(json.dumps(payload))
-    return 0
-
-
-def uncommitted_changes_gate(
-    repo: Path, options: StopCheckOptions
-) -> BranchStateGateDecision:
-    """Block when the working tree has uncommitted changes.
-
-    Parameters
-    ----------
-    repo
-        Repository path to check for uncommitted changes.
-    options
-        Runtime options whose config controls whether this gate runs.
-
-    Returns
-    -------
-    BranchStateGateDecision
-        Decision describing whether the gate passed, skipped, or blocked.
-
-    """
-    gate = "uncommitted_changes"
-    if not options.config.gate_uncommitted_changes:
-        return BranchStateGateDecision(gate=gate, outcome="skip")
-    local_protection = _current_branch_protection(
-        repo, options.config.protected_branches
+    return PreparationStop(
+        state=state,
+        notice=low_space_notice(space.low),
+        reason="free space below the configured floor",
     )
-    if local_protection.error is not None:
-        return BranchStateGateDecision(
-            gate=gate,
-            outcome="pass",
-            error=local_protection.error,
-        )
-    if local_protection.is_protected:
-        _log_branch_gate_outcome(gate, "skip", local_protection.branch, "local")
-        return BranchStateGateDecision(
-            gate=gate,
-            outcome="skip",
-            matched_branch=local_protection.branch,
-            match_kind="local",
-        )
-    dirty, err = has_uncommitted_changes(repo)
-    if err is not None:
-        return BranchStateGateDecision(
-            gate=gate,
-            outcome="pass",
-            error=err,
-        )
-    if not dirty:
-        return BranchStateGateDecision(gate=gate, outcome="pass")
-    payload = {
-        "decision": "block",
-        "reason": render("uncommitted_required.j2"),
-    }
-    _log_branch_gate_outcome(gate, "block", None, None)
-    return BranchStateGateDecision(gate=gate, outcome="block", payload=payload)
 
 
-def _upstream_label(comparison: UpstreamComparison) -> str:
-    """Render the upstream target for the blocking message and warnings.
-
-    A configured remote name reads naturally as ``origin/feature``. A URL or
-    filesystem path does not, so it is shown as ``feature on <url>`` with its
-    userinfo removed. A remote that cannot be rendered safely, and a local
-    upstream branch, are shown by branch name alone so no part of a
-    credential-bearing URL can reach a payload.
-    """
-    if comparison.remote == ".":
-        return comparison.branch
-    names = comparison.remote_names
-    if names is not None and comparison.remote in names:
-        return f"{comparison.remote}/{comparison.branch}"
-    safe_remote = redact_remote_safely(comparison.remote)
-    if safe_remote is None:
-        return comparison.branch
-    return f"{comparison.branch} on {safe_remote}"
-
-
-def refresh_upstream_head(
+def pr_rebase_check(  # ruff:ignore[too-many-arguments]  # state, options, observer and gate ports are distinct inputs.
     repo: Path,
-    facts: GitFacts | None,
+    state: HookState,
     options: StopCheckOptions,
-    source: UpstreamHeadSource,
-) -> BranchStateGateDecision | UpstreamComparison:
-    """Collect the refreshed upstream state the unpushed gate decides from.
-
-    This command step settles the preflight outcomes (disabled gate, missing
-    facts, an unreadable upstream, or a protected branch) and then asks the
-    upstream port for a refreshed comparison. The port performs the transport
-    work and the HEAD comparison; this function logs a failed comparison and
-    returns the value. Keeping this split lets ``unpushed_commits_gate`` stay a
-    pure mapping from collected state to a decision.
-
-    Parameters
-    ----------
-    repo
-        Repository path.
-    facts
-        Collected Git facts, or ``None`` when collection failed.
-    options
-        Runtime options and configuration for the refresh.
-    source
-        Refreshed-upstream port supplied by the caller. The entry point builds
-        the Git adapter in ``hook.main``; a test supplies a fake one.
-
-    Returns
-    -------
-    BranchStateGateDecision | UpstreamComparison
-        Terminal decision, or the refreshed upstream comparison.
-
-    """
-    gate = "unpushed_commits"
-    if not options.config.gate_unpushed_commits:
-        return BranchStateGateDecision(gate=gate, outcome="skip")
-
-    preflight = _unpushed_preflight(repo, facts, options)
-    if preflight is not None:
-        return preflight
-
-    comparison = source.refresh_comparison()
-    if comparison is None:
-        return BranchStateGateDecision(gate=gate, outcome="pass")
-    if comparison.error is not None:
-        logger.warning(
-            "unpushed gate could not verify the upstream %s: %s",
-            _upstream_label(comparison),
-            comparison.error,
-        )
-    return comparison
-
-
-def _emit_unpushed_block(comparison: UpstreamComparison) -> None:
-    """Render, log, and print the unpushed block for a blocked comparison."""
-    label = _upstream_label(comparison)
-    payload = {
-        "decision": "block",
-        "reason": render("unpushed_required.j2", upstream_ref=label),
-    }
-    _log_branch_gate_outcome("unpushed_commits", "block", None, None)
-    _emit_branch_gate_decision(
-        BranchStateGateDecision(
-            gate="unpushed_commits", outcome="block", payload=payload
-        )
-    )
-
-
-def _unpushed_preflight(
-    repo: Path, facts: GitFacts | None, options: StopCheckOptions
-) -> BranchStateGateDecision | None:
-    """Return a terminal decision, or ``None`` when the gate should proceed.
-
-    Missing facts, an unreadable upstream, or a protected branch settles the
-    gate here, before any transport work or comparison.
-    """
-    gate = "unpushed_commits"
-    if facts is None:
-        return BranchStateGateDecision(gate=gate, outcome="pass")
-    if facts.upstream_error is not None:
-        logger.warning(
-            "unpushed gate could not resolve the upstream: %s",
-            facts.upstream_error,
-        )
-        return BranchStateGateDecision(
-            gate=gate,
-            outcome="pass",
-            error=facts.upstream_error,
-        )
-    if facts.upstream_remote is None or facts.upstream_branch is None:
-        return BranchStateGateDecision(gate=gate, outcome="pass")
-    return _protected_upstream_decision(repo, facts.upstream_branch, options, gate)
-
-
-def _protected_upstream_decision(
-    repo: Path, branch: str, options: StopCheckOptions, gate: str
-) -> BranchStateGateDecision | None:
-    """Skip the gate when either side of the comparison is protected."""
-    local_decision = _protected_branch_skip_decision(
-        gate,
-        _current_branch_protection(repo, options.config.protected_branches),
-        "local",
-    )
-    if local_decision is not None:
-        _log_branch_gate_error(local_decision)
-        return local_decision
-    return _protected_branch_skip_decision(
-        gate,
-        BranchProtectionCheck(
-            is_protected=branch in options.config.protected_branches,
-            branch=branch,
-        ),
-        "upstream",
-    )
-
-
-def unpushed_commits_gate(
-    refresh: BranchStateGateDecision | UpstreamComparison,
-) -> BranchStateGateDecision:
-    """Decide the unpushed gate from collected upstream state.
-
-    The refresh step has already resolved the upstream, fetched its head, and
-    compared it with HEAD. This decision function performs no I/O, no port
-    call, no rendering, and no logging, so it can be exercised with a prepared
-    comparison and its result inspected directly. ``_emit_unpushed_block``
-    renders and logs the block when the hook reports it.
-
-    Parameters
-    ----------
-    refresh
-        Terminal preflight decision or collected upstream comparison.
-
-    Returns
-    -------
-    BranchStateGateDecision
-        Decision describing whether the gate passed, skipped, or blocked.
-
-    """
-    gate = "unpushed_commits"
-    if isinstance(refresh, BranchStateGateDecision):
-        return refresh
-    if refresh.error is not None:
-        return BranchStateGateDecision(
-            gate=gate,
-            outcome="pass",
-            error=refresh.error,
-        )
-    if not refresh.ahead:
-        return BranchStateGateDecision(gate=gate, outcome="pass")
-    return BranchStateGateDecision(gate=gate, outcome="block")
-
-
-def _emit_branch_gate_decision(decision: BranchStateGateDecision) -> None:
-    """Emit a blocking gate payload when the decision carries one."""
-    if decision.payload is not None:
-        print(json.dumps(decision.payload))
-
-
-def _current_branch_protection(
-    repo: Path, protected_branches: tuple[str, ...]
-) -> BranchProtectionCheck:
-    """Return protected-branch status for the current local branch."""
-    branch, err = current_branch(repo)
-    if err is not None:
-        return BranchProtectionCheck(
-            is_protected=False,
-            error=err,
-        )
-    if branch is None:
-        return BranchProtectionCheck(is_protected=False)
-    return BranchProtectionCheck(
-        is_protected=branch in protected_branches,
-        branch=branch,
-    )
-
-
-def _protected_branch_skip_decision(
-    gate: str,
-    protection: BranchProtectionCheck,
-    match_kind: typ.Literal["local", "upstream"],
-) -> BranchStateGateDecision | None:
-    """Return a skip/pass decision when branch protection decides the gate."""
-    if protection.error is not None:
-        return BranchStateGateDecision(
-            gate=gate,
-            outcome="pass",
-            error=protection.error,
-        )
-    if not protection.is_protected:
-        return None
-    _log_branch_gate_outcome(gate, "skip", protection.branch, match_kind)
-    return BranchStateGateDecision(
-        gate=gate,
-        outcome="skip",
-        matched_branch=protection.branch,
-        match_kind=match_kind,
-    )
-
-
-def _log_branch_gate_outcome(
-    gate: str,
-    outcome: typ.Literal["skip", "block"],
-    matched_branch: str | None,
-    match_kind: typ.Literal["local", "upstream"] | None,
-) -> None:
-    """Log bounded branch-state gate telemetry without changing hook stdout."""
-    logger.info(
-        "branch_state_gate_%s",
-        outcome,
-        extra={
-            "gate": gate,
-            "outcome": outcome,
-            "matched_branch": matched_branch,
-            "match_kind": match_kind,
-        },
-    )
-
-
-def _log_branch_gate_error(decision: BranchStateGateDecision) -> None:
-    """Log a non-blocking Git read failure while leaving the gate fail-open."""
-    if decision.error is None:
-        return
-    logger.warning(
-        "Branch-state gate %s failed at %s: %s",
-        decision.gate,
-        decision.error.operation,
-        decision.error.message,
-    )
-
-
-def _log_quality_gate_skip() -> None:
-    """Log bounded quality-gate skip telemetry without changing hook stdout."""
-    logger.info(
-        "quality_gate_skip",
-        extra={
-            "operation": "quality_gate_skip",
-            "build_driver": "auto",
-            "manifests_missing": True,
-        },
-    )
-
-
-def pr_rebase_check(repo: Path, state: HookState, options: StopCheckOptions) -> int:
+    *,
+    observer: PipelineObserver,
+    ports: BranchGatePorts,
+) -> int:
     """Block the stop when the open pull request base is ahead of this branch.
 
+    The decision comes from :func:`~.branch_gates.pr_rebase_decision`; this
+    function reports the outcome through the observer and emits the payload.
+    It is also where the gate's zero-argument target reader is bound, so the
+    gate never imports the driver adapter.
+
     Parameters
     ----------
     repo
-        Repository path.
+        Repository path the target reader is bound to. The gate's own questions
+        go through the ports, which the composition root bound to the same
+        root.
     state
         Hook state containing collected Git facts.
     options
-        Runtime options and configuration used for PR lookup and rendering.
+        Runtime options and configuration used for PR lookup.
+    observer
+        Receives the gate's outcome. It is required, so a caller cannot drop
+        the outcome this gate is the only reporter of. The base fetch is
+        reported through the branch-state adapter, which the entry point bound
+        to this same observer.
+    ports
+        Gate adapters the composition root bound: the branch-state questions,
+        the pull-request lookup with its timeout, and the target reader.
 
     Returns
     -------
@@ -720,86 +429,60 @@ def pr_rebase_check(repo: Path, state: HookState, options: StopCheckOptions) -> 
         Hook exit code, always ``0`` per the stop-hook contract.
 
     """
-    context = _pr_rebase_context(repo, state, options)
-    if context is None:
-        return 0
-    facts, summary = context
-
-    match get_build_targets(repo, BuildDriver("make", options.make_bin, "Makefile")):
-        case HookError() as available_targets:
-            logger.warning("Could not enumerate build targets: %s", available_targets)
-            makefile_has_typecheck_target = False
-        case available_targets:
-            makefile_has_typecheck_target = "typecheck" in available_targets
-    payload = {
-        "decision": "block",
-        "reason": render(
-            "rebase_required.j2",
-            primary_remote=facts.primary_remote,
-            base_branch=summary.base_branch,
-            three_way_merge_is_configured=facts.three_way_merge_is_configured,
-            makefile_has_typecheck_target=makefile_has_typecheck_target,
+    outcome: PrRebaseDecision = pr_rebase_decision(
+        state,
+        options,
+        branch_state=ports.branch_state,
+        lookup_pr=ports.lookup_pull_request,
+        enumerate_targets=functools.partial(
+            ports.enumerate_build_targets,
+            repo,
+            BuildDriver("make", options.make_bin, "Makefile"),
         ),
-    }
-    print(json.dumps(payload))
+        fetch_observer=ObserverFetchObserver(observer),
+    )
+    if outcome.target_error is not None:
+        observation.warn_build_targets_unavailable(observer, outcome.target_error)
+    observation.record_gate_decision(observer, outcome.decision)
+    formatting.emit_decision_payload(outcome.decision)
     return 0
 
 
-def _pr_rebase_context(
-    repo: Path, state: HookState, options: StopCheckOptions
-) -> tuple[GitFacts, PullRequestSummary] | None:
-    """Return the git facts and PR summary when the PR base is ahead.
+def _enumerating_with_environment(
+    environ: cabc.Mapping[str, str] | None,
+    home: Path | None,
+) -> cabc.Callable[[Path, BuildDriver], TargetEnumeration]:
+    """Bind the environment snapshot to the target-enumeration port.
 
-    Return None when the gate is off, no remote or branch is known, or no PR matches.
+    The stage calls its ports positionally, so the snapshot cannot be passed
+    through the call. Binding it here keeps that contract and still makes an
+    enumeration that launches ``netsuke generate`` use the environment the
+    invocation read.
     """
-    context: tuple[GitFacts, PullRequestSummary] | None = None
-    facts = _pr_rebase_facts(options, state.git_facts)
-    if facts is not None:
-        remote = facts.primary_remote
-        if remote is None:
-            return context
-        branch, _err = current_branch(repo)
-        if branch is not None:
-            url, _err = remote_url(repo, remote)
-            if url is not None:
-                summary = lookup_pr(
-                    url, branch, timeout=options.config.github_timeout_seconds
-                )
-                if summary is not None and _pr_base_is_ahead(repo, remote, summary):
-                    context = facts, summary
-    return context
+
+    def bound(repo: Path, driver: BuildDriver) -> TargetEnumeration:
+        """Enumerate with the invocation's environment."""
+        return get_build_targets(repo, driver, environ=environ, home=home)
+
+    return bound
 
 
-def _pr_rebase_facts(
-    options: StopCheckOptions, facts: GitFacts | None
-) -> GitFacts | None:
-    """Return the git facts when the PR rebase gate applies, otherwise None.
+def _running_with_environment(
+    environ: cabc.Mapping[str, str] | None,
+    home: Path | None,
+) -> cabc.Callable[[Path, BuildTargetRequest, int], CommandResult]:
+    """Bind the environment snapshot to the build-execution port.
 
-    The gate applies when it is enabled and a primary remote is known.
+    The wrapped callable keeps the stage's three-positional-argument contract
+    while every build command runs with the environment the invocation read,
+    so the launch and the driver probe that selected it agree.
     """
-    if not options.config.gate_pr_rebase or facts is None:
-        return None
-    return facts if facts.primary_remote else None
 
+    def bound(repo: Path, request: BuildTargetRequest, max_out: int) -> CommandResult:
+        """Run one target with the invocation's environment."""
+        return run_build_targets(repo, request, max_out, environ=environ, home=home)
 
-def _pr_base_is_ahead(repo: Path, remote: str, summary: PullRequestSummary) -> bool:
-    """Return whether the PR base has commits beyond the local merge base.
-
-    The remote base branch is fetched first, and a failure reported by the Git
-    helpers returns False.
-    """
-    ok, _err, _fetched = ensure_remote_branch_ref(
-        repo, remote, summary.base_branch, always_fetch=True
-    )
-    if not ok:
-        return False
-
-    local_base, _err = merge_base(repo, f"{remote}/{summary.base_branch}")
-    if local_base is None or local_base == summary.base_oid:
-        return False
-
-    ancestor, _err = is_ancestor(repo, local_base, summary.base_oid)
-    return ancestor is True
+    return bound
 
 
 def _failed_groups(evaluation: QualityEvaluation) -> tuple[str, ...]:
@@ -812,7 +495,11 @@ def _failed_groups(evaluation: QualityEvaluation) -> tuple[str, ...]:
 
 
 def run_quality_checks_if_needed(
-    state: HookState, repo: Path, options: StopCheckOptions
+    state: HookState,
+    repo: Path,
+    options: StopCheckOptions,
+    *,
+    observer: PipelineObserver,
 ) -> HookState | QualityStop | None:
     """Run quality checks when changed files select build targets.
 
@@ -824,6 +511,11 @@ def run_quality_checks_if_needed(
         Repository path.
     options
         Runtime options used for driver selection and command output capture.
+    observer
+        Receives the quality gate's decision, the selection facts, and the
+        commands the stage runs. It is required, so no caller silently drops
+        the gate outcome; a caller that does not observe passes a
+        ``NullObserver``.
 
     Returns
     -------
@@ -835,14 +527,27 @@ def run_quality_checks_if_needed(
 
     """
     if not options.config.gate_quality_checks:
+        observation.record_quality_decision(
+            observer, "quality_checks", "skip", "gate disabled by configuration"
+        )
         return None
 
     selection = select_categories(state.changed_files)
     if not selection.targets_requested:
+        observation.record_quality_decision(
+            observer, "quality_checks", "skip", "no quality targets for changed files"
+        )
         return None
 
     match select_build_driver(repo, options):
         case HookError() as error:
+            _publish_requested_targets(observer, selection)
+            observation.record_quality_decision(
+                observer, "quality_checks", "block", "could not select build driver"
+            )
+            # The error names the requested driver, which comes from the
+            # environment, so the response keeps the detail while the record
+            # keeps the fixed reason above.
             return dataclasses.replace(
                 state,
                 ok=False,
@@ -851,31 +556,131 @@ def run_quality_checks_if_needed(
                 error=str(error),
             )
         case None:
-            _log_quality_gate_skip()
+            _publish_requested_targets(observer, selection)
+            observation.record_quality_decision(
+                observer,
+                "quality_checks",
+                "skip",
+                "no supported build driver available",
+            )
             return None
         case driver:
+            # Both ports are bound to the invocation's environment snapshot,
+            # so enumeration and execution see the same ``PATH`` the driver
+            # probe saw, even if the process environment changes mid-run.
             stage = QualityStage(
                 repo=repo,
                 driver=driver,
                 max_out=options.max_out,
-                enumerate_targets=get_build_targets,
-                run_commands=run_build_targets,
+                enumerate_targets=_enumerating_with_environment(
+                    options.environ, options.environment_home
+                ),
+                run_commands=_running_with_environment(
+                    options.environ, options.environment_home
+                ),
+                observer=observer,
             )
             evaluation = evaluate_changes(stage, selection)
             if evaluation.indeterminate:
+                # Disk exhaustion is not a verdict on the change: the stop is
+                # allowed with a notice instead of re-prompting the agent,
+                # which cannot free space for itself.
+                _record_quality_outcome(observer, evaluation)
                 return QualityStop(
                     notice=disk_exhaustion_notice(repo, _failed_groups(evaluation))
                 )
+            _record_quality_outcome(observer, evaluation)
             return (
                 None if not evaluation.blocked else evaluation_report(state, evaluation)
             )
 
 
-def run_branch_state_gates(
+def _publish_requested_targets(
+    observer: PipelineObserver, selection: CategorySelection
+) -> None:
+    """Publish the request list when driver selection stops the gate.
+
+    Driver selection can fail or find no supported driver before any target is
+    enumerated. The request list is still known, so it is published without a
+    selected driver or enumerated targets; otherwise the record cannot
+    distinguish "targets were requested but could not run" from "no targets
+    were requested".
+    """
+    observation.publish_quality_selection(
+        observer,
+        observation.quality_observation_fields(
+            build_driver="",
+            build_driver_reason="",
+            targets_requested=selection.targets_requested,
+            targets=None,
+            commands=(),
+        ),
+    )
+
+
+def _record_quality_outcome(
+    observer: PipelineObserver, evaluation: QualityEvaluation
+) -> None:
+    """Record the quality gate outcome one evaluation settled on.
+
+    A passed gate is recorded only when a requested target actually ran. When
+    enumeration succeeded but the driver declares none of the requested
+    targets, no command ran, so the gate is recorded as a skip stating that.
+    The fixed "quality checks passed" text would otherwise claim checks that
+    never executed. Blocking decisions and output are unaffected.
+
+    An indeterminate evaluation is recorded as a skip before anything else:
+    disk exhaustion is not a verdict on the change, so neither a ``block`` nor
+    a ``pass`` would describe what happened. The stop is allowed with a
+    notice, and the record must say why rather than claim a gate that never
+    reached a verdict.
+    """
+    if evaluation.indeterminate:
+        observation.record_quality_decision(
+            observer,
+            "quality_checks",
+            "skip",
+            "disk exhausted during the quality checks",
+        )
+        return
+    if evaluation.error is not None:
+        observation.record_quality_decision(
+            observer,
+            "quality_checks",
+            "block",
+            "could not enumerate build targets",
+        )
+        return
+    if evaluation.blocked:
+        observation.record_quality_decision(
+            observer,
+            "quality_checks",
+            "block",
+            "quality checks failed",
+        )
+        return
+    if not evaluation.commands:
+        observation.record_quality_decision(
+            observer,
+            "quality_checks",
+            "skip",
+            "no requested target is declared by the build driver",
+        )
+        return
+    observation.record_quality_decision(
+        observer, "quality_checks", "pass", "quality checks passed"
+    )
+
+
+def run_branch_state_gates(  # ruff:ignore[too-many-arguments]  # repo, state, options, the upstream port, the repository port, the gate ports and the observer are distinct inputs.
     repo: Path,
     state: HookState,
     options: StopCheckOptions,
     upstream_source: UpstreamHeadSource,
+    *,
+    observer: PipelineObserver,
+    ports: BranchGatePorts,
+    repository: RepositoryOperations,
 ) -> int:
     """Run branch-state gates in precedence order.
 
@@ -889,6 +694,15 @@ def run_branch_state_gates(
         Runtime options and configuration for gate evaluation.
     upstream_source
         Refreshed-upstream port the unpushed gate decides from.
+    observer
+        Receives each gate's stage boundary and decision, and is passed to the
+        final gate so its own outcome and base fetch are recorded too. It is
+        required, so no caller silently drops a gate outcome.
+    ports
+        Gate adapters the composition root bound.
+    repository
+        Repository operations bound to ``repo``, which the uncommitted gate
+        asks its branch and dirtiness questions.
 
     Returns
     -------
@@ -904,38 +718,73 @@ def run_branch_state_gates(
     next gate. ``pr_rebase_check`` returns the final hook exit code.
 
     """
-    uncommitted_decision = uncommitted_changes_gate(repo, options)
-    _log_branch_gate_error(uncommitted_decision)
+    with observation.record_stage_start(observer, "gate_uncommitted_changes"):
+        uncommitted_decision = uncommitted_changes_gate(repository, options)
+    observation.record_gate_decision(observer, uncommitted_decision)
     if uncommitted_decision.should_block:
-        _emit_branch_gate_decision(uncommitted_decision)
+        formatting.emit_decision_payload(uncommitted_decision)
         return 0
-    refresh = refresh_upstream_head(repo, state.git_facts, options, upstream_source)
-    unpushed_decision = unpushed_commits_gate(refresh)
+    with observation.record_stage_start(observer, "gate_unpushed_commits"):
+        refresh = refresh_upstream_head(
+            state.git_facts,
+            options,
+            upstream_source,
+            branch_state=ports.branch_state,
+        )
+        unpushed_decision = unpushed_commits_gate(refresh)
+    observation.record_gate_decision(observer, unpushed_decision)
     if unpushed_decision.should_block:
         if isinstance(refresh, UpstreamComparison):
-            _emit_unpushed_block(refresh)
+            formatting.emit_unpushed_block(refresh)
         else:
-            _emit_branch_gate_decision(unpushed_decision)
+            formatting.emit_decision_payload(unpushed_decision)
         return 0
-    return pr_rebase_check(repo, state, options)
+    with observation.record_stage_start(observer, "gate_pr_rebase"):
+        # The rebase check can block in a network fetch. The two earlier
+        # decisions were recorded above, before the fetch starts, so a signal
+        # that interrupts it still leaves a finish record naming them rather
+        # than reporting passed gates as never reached. The run's observer is
+        # passed on so the fetch and the gate's own outcome are recorded too.
+        return pr_rebase_check(repo, state, options, observer=observer, ports=ports)
 
 
-def _allow_stop(notice: str | None) -> int:
-    """Write a non-blocking stop notice, when present, and allow the stop.
+def _allow_stop(
+    observer: PipelineObserver, notice: str | None, reason: str | None
+) -> int:
+    """Record the stop's reason, write its notice, and allow the stop.
 
     Standard output stays reserved for the blocking JSON contract, so notices
-    go to standard error. A ``None`` notice keeps a quiet stop quiet.
+    go to standard error. A ``None`` notice keeps a quiet stop quiet. The
+    reason is what the durable record keeps: an allowed stop with every gate
+    ``not_reached`` would otherwise be indistinguishable from a run that
+    reached no gate because a directory was not a repository.
     """
+    if reason is not None:
+        # Only the preparation short-circuit passes a reason; the quality stop
+        # recorded its own. The reason belongs on ``quality_checks``, which is
+        # in the record's fixed order, and the quality helper is used so the
+        # telemetry keeps the ``quality_gate_*`` event family operators filter
+        # on.
+        observation.record_quality_decision(observer, "quality_checks", "skip", reason)
     if notice is not None:
         print(notice, file=sys.stderr)
     return 0
 
 
-def run_stop_checks(
+def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, base ref, options, adapters and recorder are distinct inputs.
     start_cwd: Path,
     base_ref: str,
     options: StopCheckOptions,
-    upstream_source_for: UpstreamSourceFactory,
+    upstream_source_for: cabc.Callable[
+        [Path, GitFacts | None, PipelineObserver], UpstreamHeadSource
+    ],
+    *,
+    branch_gate_ports_for: cabc.Callable[[Path], BranchGatePorts],
+    preparation_for: RepositoryPreparationFactory,
+    repository_facts_source: RepositoryFactsSource,
+    repository_operations_for: RepositoryOperationsFactory,
+    invocation: InvocationLog | None = None,
+    warn: Warn,
 ) -> int:
     """Run stop-hook checks for a given working directory.
 
@@ -948,9 +797,39 @@ def run_stop_checks(
     options
         Runtime options for fetch, output capture, and commit/push reminders.
     upstream_source_for
-        Builds the upstream port for the prepared repository and facts. The
-        entry point supplies it, which keeps this module free of the Git
-        adapter and lets a caller substitute another implementation.
+        Builds the upstream port for the prepared repository, its facts, and
+        the run's observer. The entry point supplies it, which keeps this
+        module free of the upstream adapter and lets a caller substitute
+        another implementation.
+    branch_gate_ports_for
+        Builds the branch-state, pull-request and build-target adapters for the
+        prepared root. The entry point supplies the factory, so the branch-state
+        adapter can bind the root preparation resolved rather than a path the
+        gate functions pass around. They keep the gate module free of Git,
+        GitHub, driver and template imports, and let a test decide every gate
+        from prepared answers.
+    preparation_for
+        Builds the repository questions preparation asks. The entry point
+        supplies the Git adapter, so this module probes no executable and
+        imports no Git helper; a test supplies prepared answers.
+    repository_facts_source
+        Query port for the log-only repository facts. The entry point supplies
+        the Git adapter, so the observation's domain unit depends only on the
+        port and a test can supply prepared answers.
+    repository_operations_for
+        Builds the repository-operations port for a resolved root. Preparation
+        uses it to learn which paths changed, and the uncommitted gate uses it
+        to ask about outstanding work; the entry point supplies the Git
+        adapter, so no gate imports Git or names a path to exclude.
+    invocation
+        Decision-log recorder for this run, if one is active. It is read here
+        and nowhere else: the pipeline receives only the observer built from
+        it, so gate functions never see the recorder.
+    warn
+        Writes one fixed warning for the operator. The entry point binds the
+        standard-error writer, so an observer never reaches a stream itself
+        and a run with logging disabled reports a warning exactly as a
+        recording run does.
 
     Returns
     -------
@@ -959,29 +838,61 @@ def run_stop_checks(
         returns ``0`` after writing a notice to standard error.
 
     """
-    match prepare_run_stop_checks(
-        start_cwd,
-        base_ref,
-        always_fetch=options.always_fetch,
-        config=options.config,
-        free_space=FreeSpacePolicy(
-            options.min_free_mb, options.temp_dirs, options.build_temp_dir
-        ),
-    ):
-        case PreparationStop(notice=notice):
-            return _allow_stop(notice)
-        case PreparationBlock() as blocked:
-            return block_and_print(blocked.state)
-        case PreparationReady(state=state, repo=repo):
-            pass
+    observer = observer_for(invocation or InvocationLog(), warn=warn)
+    preparation = preparation_for(observer)
+    with observation.record_stage_start(observer, "prepare"):
+        match prepare_run_stop_checks(
+            start_cwd,
+            base_ref,
+            always_fetch=options.always_fetch,
+            config=options.config,
+            preparation=preparation,
+            repository_operations_for=repository_operations_for,
+            free_space=FreeSpacePolicy(
+                options.min_free_mb, options.temp_dirs, options.build_temp_dir
+            ),
+        ):
+            case PreparationStop(notice=notice, reason=reason):
+                return _allow_stop(observer, notice, reason)
+            case PreparationBlock() as blocked:
+                observation.mark_blocked(
+                    observer, blocked.reason or "preparation failed"
+                )
+                return block_and_print(blocked.state)
+            case PreparationReady(state=state, repo=repo):
+                pass
 
-    match run_quality_checks_if_needed(state, repo, options):
+    # Facts exist only for the durable record; observing them here keeps
+    # preparation free of log-only work, and a failure inside the observer
+    # is reported rather than aborting the run.
+    observe_repository_facts(
+        observer, repository_facts_source, repo, base_ref, state.git_facts
+    )
+
+    with observation.record_stage_start(observer, "quality_checks"):
+        quality_report = run_quality_checks_if_needed(
+            state, repo, options, observer=observer
+        )
+    match quality_report:
         case QualityStop(notice=notice):
-            return _allow_stop(notice)
-        case HookState() as quality_report:
+            # The quality stage recorded its own skip before returning, so the
+            # translation passes no reason: recording again would write the
+            # same decision and a second ``quality_gate_skip`` event.
+            return _allow_stop(observer, notice, None)
+        case HookState():
             return block_and_print(quality_report)
         case None:
             pass
 
-    upstream_source = upstream_source_for(repo, state.git_facts)
-    return run_branch_state_gates(repo, state, options, upstream_source)
+    repository = repository_operations_for(repo)
+    upstream_source = upstream_source_for(repo, state.git_facts, observer)
+    with observation.record_stage_start(observer, "branch_state_gates"):
+        return run_branch_state_gates(
+            repo,
+            state,
+            options,
+            upstream_source,
+            observer=observer,
+            ports=branch_gate_ports_for(repo),
+            repository=repository,
+        )

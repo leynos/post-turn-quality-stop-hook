@@ -12,6 +12,7 @@ import dataclasses
 import typing as typ
 from pathlib import Path
 
+from post_turn_quality_stop_hook.launch_status import LAUNCH_FAILURE_STATUS
 from post_turn_quality_stop_hook.state import CODE_EXTS, MARKDOWN_EXTS
 
 if typ.TYPE_CHECKING:
@@ -51,6 +52,17 @@ class CommandResult:
         Whether a non-zero exit was caused by disk exhaustion. The adapter
         decides this from the untruncated streams, so truncation cannot hide
         the evidence.
+    launched
+        Whether the executable actually started. ``False`` marks a result
+        reported for a command that never ran, so a caller never has to infer
+        a launch failure from ``exit_code``: a child that did start and exit
+        with ``127`` is still ``True``.
+    targets
+        The targets this one invocation ran. Each target is its own command, so
+        a result names exactly one target in a composed run; the empty tuple
+        marks a synthetic result that started nothing. Naming them here is what
+        lets a record report the targets that actually ran rather than every
+        target in the group.
 
     """
 
@@ -60,6 +72,20 @@ class CommandResult:
     stdout: str
     stderr: str
     disk_exhausted: bool = False
+    launched: bool = True
+    targets: tuple[str, ...] = ()
+
+    @property
+    def recorded_exit_status(self) -> int:
+        """Status a record should carry for this result.
+
+        A command that never started has no child status. Recording the shared
+        launch-failure value keeps it distinct from a child that started and
+        exited with the same number, exactly as
+        :attr:`~post_turn_quality_stop_hook.driver.TargetEnumeration.\
+recorded_exit_status` does for the enumerating command.
+        """
+        return self.exit_code if self.launched else LAUNCH_FAILURE_STATUS
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -160,7 +186,7 @@ def targets_for_categories(
 
 
 def select_targets(
-    categories: cabc.Set[str], available_targets: cabc.Set[str]
+    categories: cabc.Set[str], available_targets: cabc.Container[str]
 ) -> list[str]:
     """Return existing targets selected by detected categories."""
     requested = targets_for_categories(categories)

@@ -10,9 +10,12 @@ from unittest import mock
 
 import pytest
 from netsuke_install_rules import SEMVER
+from quality_support import enumerated
 
 from post_turn_quality_stop_hook import driver as driver_mod
 from post_turn_quality_stop_hook import execution as exec_mod
+from post_turn_quality_stop_hook import launch_status as launch_status_mod
+from post_turn_quality_stop_hook import process as process_mod
 from post_turn_quality_stop_hook import quality as quality_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook.errors import HookError
@@ -107,8 +110,13 @@ class TestGetMakeTargets:
         """Make target enumeration reads Makefile text directly."""
         (tmp_path / "Makefile").write_text("check-fmt:\nlint:\n", encoding="utf-8")
         with mock.patch.object(driver_mod, "run") as mock_run:
-            targets = driver_mod.get_make_targets(tmp_path)
-        assert targets == {"check-fmt", "lint"}
+            enumeration = driver_mod.get_make_targets(tmp_path)
+        assert enumeration.available == {"check-fmt", "lint"}, (
+            f"expected the declared targets but got {enumeration.available!r}"
+        )
+        assert enumeration.exit_status == 0, (
+            "a Makefile read runs no command, so it reports no child status"
+        )
         mock_run.assert_not_called()
 
     def test_make_target_enumeration_does_not_run_default_goal(
@@ -132,9 +140,12 @@ class TestGetMakeTargets:
         )
 
         with mock.patch.object(driver_mod, "run") as mock_run:
-            targets = driver_mod.get_make_targets(tmp_path)
+            enumeration = driver_mod.get_make_targets(tmp_path)
 
-        assert isinstance(targets, set), f"expected a target set but got {targets!r}"
+        targets = enumeration.available
+        assert isinstance(targets, frozenset), (
+            f"expected a target set but got {targets!r}"
+        )
         assert "check-fmt" in targets, (
             f"expected check-fmt among the targets but got {targets!r}"
         )
@@ -146,17 +157,17 @@ class TestGetMakeTargets:
 
     def test_missing_makefile_yields_empty_targets(self, tmp_path: Path) -> None:
         """A repository without a Makefile enumerates no targets and no error."""
-        targets = driver_mod.get_make_targets(tmp_path)
+        enumeration = driver_mod.get_make_targets(tmp_path)
 
-        assert targets == set()
+        assert enumeration.available == frozenset()
 
     def test_makefile_directory_yields_empty_targets(self, tmp_path: Path) -> None:
         """A directory named ``Makefile`` is not a Makefile, so no targets."""
         (tmp_path / "Makefile").mkdir()
 
-        targets = driver_mod.get_make_targets(tmp_path)
+        enumeration = driver_mod.get_make_targets(tmp_path)
 
-        assert targets == set()
+        assert enumeration.available == frozenset()
 
     @pytest.mark.parametrize(
         "exc",
@@ -174,7 +185,7 @@ class TestGetMakeTargets:
         makefile.write_text("lint:\n", encoding="utf-8")
 
         with mock.patch.object(driver_mod, "parse_makefile", side_effect=exc):
-            targets = driver_mod.get_make_targets(tmp_path)
+            targets = driver_mod.get_make_targets(tmp_path).available
 
         assert isinstance(targets, HookError), (
             f"expected a HookError but got {targets!r}"
@@ -204,24 +215,35 @@ class TestGetNetsukeTargets:
                     "build lint: phony",
                 ]),
             )
-            targets = driver_mod.get_netsuke_targets(REPO)
-        assert targets == {"check-fmt", "lint"}, (
-            f"expected target set but got {targets!r}"
+            enumeration = driver_mod.get_netsuke_targets(REPO)
+        assert enumeration.available == {"check-fmt", "lint"}, (
+            f"expected target set but got {enumeration.available!r}"
         )
-        mock_run.assert_called_once_with(["netsuke", "generate"], REPO)
+        assert enumeration.exit_status == 0, (
+            f"expected a successful status but got {enumeration.exit_status!r}"
+        )
+        mock_run.assert_called_once_with(
+            ["netsuke", "generate"], REPO, environ=None, home=None
+        )
 
     def test_returns_error_on_failure(self) -> None:
         """Non-zero exit from netsuke -> error message."""
         with mock.patch.object(driver_mod, "run") as mock_run:
             mock_run.return_value = _completed(1, stderr="netsuke: not found")
-            targets = driver_mod.get_netsuke_targets(REPO)
+            enumeration = driver_mod.get_netsuke_targets(REPO)
+        targets = enumeration.available
         assert isinstance(targets, HookError), (
             f"expected an enumeration error but got {targets!r}"
         )
         assert "netsuke: not found" in str(targets), (
             f"expected error message but got {targets!r}"
         )
-        mock_run.assert_called_once_with(["netsuke", "generate"], REPO)
+        assert enumeration.exit_status == 1, (
+            "the record must carry the status the child itself returned"
+        )
+        mock_run.assert_called_once_with(
+            ["netsuke", "generate"], REPO, environ=None, home=None
+        )
 
     def test_a_coloured_watch_limit_is_not_disk_exhaustion(self) -> None:
         """An escape inside the watch phrase does not hide the watch limit."""
@@ -233,7 +255,7 @@ class TestGetNetsukeTargets:
                     "\x1b[31mwatchers\x1b[0m reached"
                 ),
             )
-            targets = driver_mod.get_netsuke_targets(REPO)
+            targets = driver_mod.get_netsuke_targets(REPO).available
         assert isinstance(targets, HookError), (
             f"expected an enumeration error but got {targets!r}"
         )
@@ -248,7 +270,7 @@ class TestGetNetsukeTargets:
                 1,
                 stderr=("write failed: No space left on \x1b[31mdevice\x1b[0m"),
             )
-            targets = driver_mod.get_netsuke_targets(REPO)
+            targets = driver_mod.get_netsuke_targets(REPO).available
         assert isinstance(targets, HookError), (
             f"expected an enumeration error but got {targets!r}"
         )
@@ -263,13 +285,81 @@ class TestGetNetsukeTargets:
             "run",
             side_effect=FileNotFoundError(2, "No such file or directory", "netsuke"),
         ):
-            targets = driver_mod.get_netsuke_targets(REPO)
+            enumeration = driver_mod.get_netsuke_targets(REPO)
+        targets = enumeration.available
         assert isinstance(targets, HookError), (
             f"expected an enumeration error when netsuke is missing but got {targets!r}"
         )
         assert "netsuke not found on PATH" in str(targets), (
             f"expected missing-executable error but got {targets!r}"
         )
+        assert (
+            enumeration.recorded_exit_status == launch_status_mod.LAUNCH_FAILURE_STATUS
+        ), "a command that never started has no child status to record"
+
+    def test_returns_a_launch_failure_when_the_executable_cannot_run(self) -> None:
+        """PermissionError -> error message, no targets, launch-failure status."""
+        with mock.patch.object(
+            driver_mod,
+            "run",
+            side_effect=PermissionError(13, "Permission denied", "netsuke"),
+        ):
+            enumeration = driver_mod.get_netsuke_targets(REPO)
+        targets = enumeration.available
+        assert isinstance(targets, HookError), (
+            f"expected an enumeration error but got {targets!r}"
+        )
+        assert "cannot be executed" in str(targets), (
+            f"expected the execution failure to be named but got {targets!r}"
+        )
+        assert enumeration.launched is False, (
+            "an executable that never ran must not be reported as launched"
+        )
+        assert (
+            enumeration.recorded_exit_status == launch_status_mod.LAUNCH_FAILURE_STATUS
+        ), "a launch failure is not a child status"
+
+    def test_any_launch_os_error_becomes_a_launch_failure(self) -> None:
+        """Every ``OSError`` from launching is a launch failure, not a crash.
+
+        ``execve`` reports a file with no shebang and no execute bit as
+        ``ENOEXEC``, which is neither ``FileNotFoundError`` nor
+        ``PermissionError``. No child ran, so the answer is the launch-failure
+        result and the message names the file that failed.
+        """
+        launch_error = OSError(8, "Exec format error", "netsuke")
+        with mock.patch.object(driver_mod, "run", side_effect=launch_error):
+            enumeration = driver_mod.get_netsuke_targets(REPO)
+
+        targets = enumeration.available
+        assert isinstance(targets, HookError), (
+            f"expected a launch failure but got an escaping error: {targets!r}"
+        )
+        assert "netsuke cannot be executed" in str(targets), (
+            f"the message must name the executable that failed: {targets!r}"
+        )
+        assert enumeration.launched is False
+        assert (
+            enumeration.recorded_exit_status == launch_status_mod.LAUNCH_FAILURE_STATUS
+        ), "a command that never started has no child status to record"
+
+    def test_a_working_directory_failure_names_the_directory(self) -> None:
+        """A refused working directory is named instead of the executable."""
+        launch_error = PermissionError(13, "Permission denied", str(REPO))
+        with mock.patch.object(driver_mod, "run", side_effect=launch_error):
+            enumeration = driver_mod.get_netsuke_targets(REPO)
+
+        targets = enumeration.available
+        assert isinstance(targets, HookError), (
+            f"expected a launch failure but got an escaping error: {targets!r}"
+        )
+        assert str(REPO) in str(targets), (
+            f"the message must name the directory that failed: {targets!r}"
+        )
+        assert "netsuke cannot be executed" not in str(targets), (
+            f"the executable did not fail, so it must not be blamed: {targets!r}"
+        )
+        assert enumeration.launched is False
 
 
 # ---------------------------------------------------------------------------
@@ -439,6 +529,105 @@ class TestBuildDriverSelection:
             f"expected no driver without a manifest but got {driver!r}"
         )
 
+    @pytest.mark.parametrize("requested", ["make", "netsuke"])
+    def test_an_explicit_selection_records_a_fixed_reason(
+        self, tmp_path: Path, requested: str
+    ) -> None:
+        """An explicit selection records why it was chosen, without a path."""
+        manifest = "Makefile" if requested == "make" else "Netsukefile"
+        (tmp_path / manifest).write_text("all:\n", encoding="utf-8")
+        with mock.patch.object(shutil, "which", return_value="/usr/bin/tool"):
+            driver = driver_mod.select_build_driver(
+                tmp_path,
+                state_mod.StopCheckOptions(
+                    always_fetch=False,
+                    max_out=12000,
+                    build_driver=requested,
+                    make_bin="/opt/tools/make",
+                    netsuke_bin="/opt/tools/netsuke",
+                ),
+            )
+
+        assert isinstance(driver, driver_mod.BuildDriver), (
+            f"expected the explicit driver but got {driver!r}"
+        )
+        assert driver.selection_reason == driver_mod.EXPLICIT_DRIVER_REASON, (
+            f"expected the fixed explicit reason but got {driver.selection_reason!r}"
+        )
+        assert "/opt/tools" not in driver.selection_reason, (
+            "the reason must not carry an executable path"
+        )
+
+    @pytest.mark.parametrize(
+        ("manifest", "driver_name"),
+        [("Makefile", "make"), ("Netsukefile", "netsuke")],
+        ids=["make", "netsuke"],
+    )
+    def test_an_automatic_selection_records_a_fixed_reason(
+        self, tmp_path: Path, manifest: str, driver_name: str
+    ) -> None:
+        """An automatic selection names the manifest, never a path."""
+        (tmp_path / manifest).write_text("all:\n", encoding="utf-8")
+        with mock.patch.object(shutil, "which", return_value="/opt/tools/tool"):
+            driver = driver_mod.select_build_driver(
+                tmp_path,
+                state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
+            )
+
+        assert isinstance(driver, driver_mod.BuildDriver), (
+            f"expected an automatic driver but got {driver!r}"
+        )
+        assert driver.name == driver_name
+        assert driver.selection_reason == (
+            f"selected automatically from the {manifest}"
+        ), f"expected a fixed manifest-based reason, got {driver.selection_reason!r}"
+        assert "/opt/tools" not in driver.selection_reason, (
+            "the reason must not carry an executable path"
+        )
+
+
+class TestInvocationEnvironment:
+    """Driver probes and launches read the invocation's environment once."""
+
+    def test_the_probe_uses_the_supplied_environment(self, tmp_path: Path) -> None:
+        """A captured PATH decides selection, not a PATH changed since.
+
+        An embedding process that edits ``PATH`` after the hook captured its
+        environment must not make the probe reject a ``make`` the captured
+        ``PATH`` still names.
+        """
+        (tmp_path / "Makefile").write_text("all:\n", encoding="utf-8")
+        captured = {"PATH": "/captured/bin", "HOME": "/captured/home"}
+        options = state_mod.StopCheckOptions(
+            always_fetch=False, max_out=12000, environ=captured
+        )
+
+        with mock.patch.object(
+            process_mod.shutil, "which", return_value="/captured/bin/make"
+        ) as which:
+            driver = driver_mod.select_build_driver(tmp_path, options)
+
+        assert isinstance(driver, driver_mod.BuildDriver), (
+            f"expected the make driver but got {driver!r}"
+        )
+        assert driver.name == "make"
+        assert all(
+            call.kwargs["path"] == "/captured/bin" for call in which.call_args_list
+        ), f"every probe must use the captured PATH, got {which.call_args_list!r}"
+
+    def test_netsuke_enumeration_launches_with_the_supplied_environment(
+        self,
+    ) -> None:
+        """Enumeration passes the snapshot on, so probe and launch agree."""
+        captured = {"PATH": "/captured/bin", "HOME": "/captured/home"}
+        with mock.patch.object(driver_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0, stdout="build lint: phony\n")
+            driver_mod.get_netsuke_targets(REPO, environ=captured)
+
+        mock_run.assert_called_once_with(
+            ["netsuke", "generate"], REPO, environ=captured, home=None
+        )
+
 
 class TestNetsukeTargets:
     """Tests for Netsuke target enumeration and execution."""
@@ -464,7 +653,7 @@ class TestNetsukeTargets:
             repo=REPO,
             driver=driver,
             max_out=12000,
-            enumerate_targets=lambda _repo, _driver: {"build"},
+            enumerate_targets=lambda _repo, _driver: enumerated({"build"}),
             run_commands=mock_run_targets,
         )
         evaluation = quality_mod.evaluate_changes(
@@ -508,11 +697,11 @@ class TestNetsukeTargets:
             repo=REPO,
             driver=driver,
             max_out=12000,
-            enumerate_targets=lambda _repo, _driver: {
+            enumerate_targets=lambda _repo, _driver: enumerated({
                 "check-fmt",
                 "lint",
                 "markdownlint",
-            },
+            }),
             run_commands=mock_run_targets,
         )
         evaluation = quality_mod.evaluate_changes(
@@ -549,11 +738,11 @@ class TestNetsukeTargets:
             repo=REPO,
             driver=driver,
             max_out=12000,
-            enumerate_targets=lambda _repo, _driver: {
+            enumerate_targets=lambda _repo, _driver: enumerated({
                 "check-fmt",
                 "lint",
                 "markdownlint",
-            },
+            }),
             run_commands=mock_run_targets,
         )
         evaluation = quality_mod.evaluate_changes(
@@ -593,7 +782,11 @@ class TestNetsukeTargets:
             repo=REPO,
             driver=driver,
             max_out=12000,
-            enumerate_targets=lambda _repo, _driver: {"check-fmt", "lint", "typecheck"},
+            enumerate_targets=lambda _repo, _driver: enumerated({
+                "check-fmt",
+                "lint",
+                "typecheck",
+            }),
             run_commands=mock_run_targets,
         )
         evaluation = quality_mod.evaluate_changes(
@@ -629,7 +822,7 @@ class TestNetsukeTargets:
             repo=REPO,
             driver=driver,
             max_out=12000,
-            enumerate_targets=lambda _repo, _driver: {"markdownlint"},
+            enumerate_targets=lambda _repo, _driver: enumerated({"markdownlint"}),
             run_commands=lambda _repo, _request, _max_out: exec_mod.CommandResult(
                 kind="markdown",
                 cmd="netsuke build markdownlint",

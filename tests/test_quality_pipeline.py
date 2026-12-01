@@ -6,7 +6,16 @@ import json
 from unittest import mock
 
 import pytest
-from quality_support import GIT_FACTS, REPO, _unused_upstream_source
+from branch_support import gate_ports
+from observer_support import no_warnings
+from preparation_support import FakePreparation, preparation_factory
+from quality_support import (
+    REPO,
+    FakeRepositoryOperations,
+    UnusedRepositoryFacts,
+    _unused_upstream_source,
+    repository_factory,
+)
 from quality_support import command as _command
 from quality_support import (
     run_stop_checks_with_quality as _run_stop_checks_with_quality,
@@ -15,9 +24,9 @@ from quality_support import (
 from post_turn_quality_stop_hook import driver as driver_mod
 from post_turn_quality_stop_hook import execution as exec_mod
 from post_turn_quality_stop_hook import pipeline as pipeline_mod
-from post_turn_quality_stop_hook import quality as quality_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook.errors import HookError
+from post_turn_quality_stop_hook.observer import NullObserver
 
 
 class TestRunStopChecksQualityIntegration:
@@ -158,6 +167,7 @@ class TestRunStopChecksQualityIntegration:
                 state,
                 REPO,
                 state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
+                observer=NullObserver(warn=no_warnings),
             )
 
         assert isinstance(report, state_mod.HookState), (
@@ -177,23 +187,8 @@ class TestRunStopChecksQualityIntegration:
         """The orchestrator emits the driver-selection block and stops."""
         error = HookError("select_build_driver", "netsuke not found")
         passing = pipeline_mod.BranchStateGateDecision(gate="test", outcome="pass")
+        operations = FakeRepositoryOperations(changed=("app.py",))
         with (
-            mock.patch.object(
-                pipeline_mod, "_is_executable_available", return_value=True
-            ),
-            mock.patch.object(pipeline_mod, "repo_root", return_value=(REPO, None)),
-            mock.patch.object(
-                pipeline_mod, "collect_git_facts", return_value=GIT_FACTS
-            ),
-            mock.patch.object(
-                pipeline_mod, "ensure_base_ref", return_value=(True, None, True)
-            ),
-            mock.patch.object(
-                pipeline_mod, "merge_base", return_value=("abc123", None)
-            ),
-            mock.patch.object(
-                pipeline_mod, "changed_files", return_value=(["app.py"], None)
-            ),
             mock.patch.object(pipeline_mod, "select_build_driver", return_value=error),
             mock.patch.object(pipeline_mod, "evaluate_changes") as evaluate,
             mock.patch.object(
@@ -209,6 +204,11 @@ class TestRunStopChecksQualityIntegration:
                 "origin/main",
                 state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
                 _unused_upstream_source,
+                branch_gate_ports_for=lambda _repo: gate_ports(),
+                preparation_for=preparation_factory(FakePreparation(root=REPO)),
+                repository_facts_source=UnusedRepositoryFacts(),
+                repository_operations_for=repository_factory(operations),
+                warn=no_warnings,
             )
 
         payload = json.loads(capsys.readouterr().out)
@@ -264,17 +264,24 @@ class TestRunStopChecksQualityIntegration:
         result.uncommitted.assert_called_once()
 
     def test_enumeration_failure_blocks_with_one_warning(
-        self, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+        self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """An enumeration failure emits one warning and one block payload."""
+        """An enumeration failure emits one warning and one block payload.
+
+        The warning is reported through the run's observer, which is this
+        branch's only telemetry channel, so the capture is the channel the
+        composition root binds rather than the standard-library logger.
+        """
         error = HookError("get_make_targets", "permission denied")
         result = _run_stop_checks_with_quality(error, [])
 
         assert result.rc == 0, f"expected return 0 but got {result.rc!r}"
-        records = [r for r in caplog.records if r.name == quality_mod.__name__]
-        assert [(r.levelname, r.getMessage()) for r in records] == [
-            ("WARNING", "Could not enumerate build targets: permission denied")
-        ], f"expected exactly one warning record but got {records!r}"
+        assert result.warnings == [
+            (
+                "Could not enumerate build targets (get_make_targets): "
+                "the declared targets are unavailable"
+            )
+        ], f"expected exactly one warning but got {result.warnings!r}"
         payload = json.loads(capsys.readouterr().out)
         assert payload["decision"] == "block", (
             f"expected a blocking decision but got {payload['decision']!r}"

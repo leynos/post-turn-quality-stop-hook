@@ -28,7 +28,7 @@ class TestMainFailureLimit:
     """main() wraps the stop checks in the consecutive-failure breaker."""
 
     @staticmethod
-    def _block(*_args: object) -> int:
+    def _block(*_args: object, **_kwargs: object) -> int:
         """Emit a blocking decision as run_stop_checks would."""
         print('{"decision": "block", "reason": "broken"}')
         return 0
@@ -117,7 +117,10 @@ class TestMainFailureLimit:
         failed lookup without a path.
         """
         monkeypatch.delenv("XDG_STATE_HOME", raising=False)
-        monkeypatch.setattr(hook.Path, "home", self._no_home)
+        snapshot = hook.ProcessSnapshot(environ={}, home=tmp_path.__class__(), cwd=None)
+        monkeypatch.setattr(
+            hook.ProcessSnapshot, "read", classmethod(lambda _cls: snapshot)
+        )
         outputs: list[str] = []
         with (
             mock.patch.object(
@@ -145,10 +148,9 @@ class TestMainFailureLimit:
         capsys: pytest.CaptureFixture[str],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """With the limit at zero, neither the home directory nor state is used."""
+        """With the limit at zero, no streak state is located or written."""
         monkeypatch.delenv("XDG_STATE_HOME", raising=False)
-        home = mock.Mock(side_effect=self._no_home)
-        monkeypatch.setattr(hook.Path, "home", home)
+        state = mock.Mock(side_effect=AssertionError("state must not be located"))
         config = Config(max_consecutive_failures=0)
         with (
             mock.patch.object(hook, "parse_cli_args", return_value=hook.CliOptions()),
@@ -156,9 +158,10 @@ class TestMainFailureLimit:
             mock.patch.object(hook, "resolve_start_cwd", return_value=tmp_path),
             mock.patch.object(hook, "load_runtime_config", return_value=config),
             mock.patch.object(hook, "run_stop_checks", side_effect=self._block),
+            mock.patch.object(hook, "state_root", state),
         ):
             for _ in range(Config().max_consecutive_failures + 1):
                 hook.main()
                 assert '"block"' in capsys.readouterr().out
 
-        home.assert_not_called()
+        state.assert_not_called()

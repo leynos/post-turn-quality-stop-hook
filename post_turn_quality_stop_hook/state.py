@@ -1,7 +1,8 @@
 """Shared data structures for the stop hook.
 
 Defines the hook reporting snapshot (HookState), immutable stage results
-used by quality evaluation, preparation results (PreparationReady,
+used by quality evaluation, branch-state gate decisions
+(BranchStateGateDecision), preparation results (PreparationReady,
 PreparationStop, PreparationBlock), runtime options (StopCheckOptions), and
 shared constants.
 """
@@ -15,10 +16,10 @@ from post_turn_quality_stop_hook import failure_policy
 from post_turn_quality_stop_hook.config import DEFAULT_MIN_FREE_MB, Config
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     from pathlib import Path
 
     from post_turn_quality_stop_hook.errors import HookError
-    from post_turn_quality_stop_hook.git_facts import GitFacts
     from post_turn_quality_stop_hook.quality_policy import CommandResult
 
 CODE_EXTS = frozenset({
@@ -50,6 +51,55 @@ CODE_EXTS = frozenset({
 })
 
 MARKDOWN_EXTS = frozenset({".md", ".mdx", ".markdown"})
+
+
+@dataclasses.dataclass(slots=True, frozen=True)
+class GitFacts:
+    """Read-only facts about the repository and branch state.
+
+    The value belongs here rather than with the collection it accompanies:
+    gates annotate with it, the pipeline accepts it in its adapter factories,
+    and none of them should import a module that runs Git to name a type.
+
+    Attributes
+    ----------
+    primary_remote
+        Remote name selected as authoritative, or ``None`` when unavailable.
+    upstream_ref
+        Local remote-tracking ref for the current branch's upstream, or
+        ``None``. This ref is a local cache and may not match the remote.
+    pr_base_local_ref
+        Local remote-tracking ref for the PR base branch, or ``None``.
+    local_base_commit
+        Merge-base commit used by branch-state checks, or ``None``.
+    three_way_merge_is_configured
+        Whether Git conflict style is configured for three-way markers.
+    upstream_remote
+        Configured upstream remote name or URL, or ``None``.
+    upstream_branch
+        Configured upstream branch name, or ``None``.
+    upstream_merge_ref
+        Fully qualified configured upstream ref, or ``None``. This is the ref
+        to fetch; ``upstream_branch`` is its short display name.
+    upstream_error
+        Hook error encountered while resolving the upstream, or ``None``.
+    branch
+        Branch that was checked out when these facts were collected, or
+        ``None`` for a detached HEAD. The unpushed gate uses it to refuse a
+        comparison whose two sides would belong to different branches.
+
+    """
+
+    primary_remote: str | None
+    upstream_ref: str | None
+    pr_base_local_ref: str | None
+    local_base_commit: str | None
+    three_way_merge_is_configured: bool
+    upstream_remote: str | None = None
+    upstream_branch: str | None = None
+    upstream_merge_ref: str | None = None
+    upstream_error: HookError | None = None
+    branch: str | None = None
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -107,6 +157,74 @@ class HookState:
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
+class BlockPayload:
+    """A block's template and the facts it renders from.
+
+    A gate decides which payload applies and which domain facts it names, but
+    does not render it. :func:`post_turn_quality_stop_hook.formatting.emit`
+    turns this value into the hook's JSON, so no decision unit imports a
+    template engine.
+
+    Attributes
+    ----------
+    template
+        Bundled template file name the formatter renders.
+    variables
+        Domain facts the template reads. They are values the gate already
+        decided from, so rendering cannot change the decision.
+
+    """
+
+    template: str
+    variables: cabc.Mapping[str, object] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass(slots=True, frozen=True)
+class BranchStateGateDecision:
+    """Decision returned by a branch-state gate.
+
+    This is the value the gate policy returns and the observation seam records;
+    it carries no output of its own, so a gate can describe what it decided
+    without printing or logging.
+
+    Attributes
+    ----------
+    gate
+        Stable gate name for logs and tests.
+    outcome
+        One of ``pass``, ``skip``, or ``block``.
+    payload
+        Template and facts the formatter renders when the gate blocks.
+    matched_branch
+        Protected branch that caused a skip, when applicable.
+    match_kind
+        Whether the protected match came from the local or upstream branch.
+    error
+        Non-blocking hook error observed while evaluating the gate.
+    reason
+        Short, output-free explanation recorded in the decision log.
+    warning
+        Fixed, output-free text the boundary emits as standard telemetry.
+        Gates describe what the operator should see; the boundary writes it.
+
+    """
+
+    gate: str
+    outcome: typ.Literal["pass", "skip", "block"]
+    payload: BlockPayload | None = None
+    matched_branch: str | None = None
+    match_kind: typ.Literal["local", "upstream"] | None = None
+    error: HookError | None = None
+    reason: str | None = None
+    warning: str | None = None
+
+    @property
+    def should_block(self) -> bool:
+        """Whether this decision should stop later gate evaluation."""
+        return self.outcome == "block"
+
+
+@dataclasses.dataclass(slots=True, frozen=True)
 class PreparationReady:
     """Preparation succeeded and quality checks may proceed.
 
@@ -138,11 +256,18 @@ class PreparationStop:
     notice
         Operator-facing explanation written to stderr, or ``None`` for a
         quiet exit.
+    reason
+        Fixed, output-free explanation recorded in the decision log, or
+        ``None`` when the stop has nothing to record. A quiet non-repository
+        exit records nothing; a free-space short-circuit records its own fixed
+        reason, so the durable record does not read as an unexplained
+        ``allow`` with every gate ``not_reached``.
 
     """
 
     state: HookState
     notice: str | None = None
+    reason: str | None = None
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -153,10 +278,13 @@ class QualityStop:
     ----------
     notice
         Operator-facing explanation written to stderr.
+    reason
+        Fixed, output-free explanation recorded in the decision log.
 
     """
 
     notice: str
+    reason: str = "disk exhausted during the quality checks"
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -171,12 +299,17 @@ class PreparationBlock:
         Failure that blocked preparation.
     repo
         Repository root discovered before the failure, when available.
+    reason
+        Fixed, output-free explanation recorded in the decision log. The
+        failure's message can carry command output, so it is rendered for the
+        user but never recorded.
 
     """
 
     state: HookState
     error: HookError
     repo: Path | None = None
+    reason: str | None = None
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -212,6 +345,13 @@ class TargetSelection:
         Present code targets, in request order.
     markdown_targets
         Present Markdown targets, in request order.
+    targets_available
+        Every target the driver declared, in sorted order. This is the full
+        enumeration, not the requested subset: a driver may declare targets
+        that the detected categories never select, and a record that reuses
+        ``targets_present`` would report selected availability instead. The
+        field is kept apart from ``targets_present``, which stays the list the
+        run selects from and executes.
 
     """
 
@@ -220,6 +360,7 @@ class TargetSelection:
     targets_skipped: tuple[str, ...] = ()
     code_targets: tuple[str, ...] = ()
     markdown_targets: tuple[str, ...] = ()
+    targets_available: tuple[str, ...] = ()
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -305,6 +446,15 @@ class StopCheckOptions:
     build_temp_dir
         The directory named by ``TMPDIR`` for the build, when set. Only this
         value decides whether the build falls back to a platform directory.
+    environ
+        Environment snapshot the invocation read before it waited for its
+        payload. Driver probes, target enumeration, and build commands run
+        with this view, so a ``PATH`` the process changes mid-run cannot make
+        one step disagree with the next. ``None`` resolves the live process
+        environment, which keeps a direct caller working.
+    environment_home
+        Home directory the child's tool directories are added beneath.
+        ``None`` uses the ``HOME`` the supplied environment names.
 
     """
 
@@ -318,3 +468,5 @@ class StopCheckOptions:
     min_free_mb: int = DEFAULT_MIN_FREE_MB
     temp_dirs: tuple[Path, ...] = ()
     build_temp_dir: Path | None = None
+    environ: cabc.Mapping[str, str] | None = None
+    environment_home: Path | None = None

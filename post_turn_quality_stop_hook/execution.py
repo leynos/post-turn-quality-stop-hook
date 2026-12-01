@@ -7,19 +7,25 @@ module is the adapter that turns subprocess results into those types.
 
 from __future__ import annotations
 
+import dataclasses
 import typing as typ
 
 from post_turn_quality_stop_hook.exhaustion import (
     streams_report_exhaustion,
     strip_ansi,
 )
-from post_turn_quality_stop_hook.process import run
+from post_turn_quality_stop_hook.process import (
+    command_launched,
+    resolve_executable,
+    run,
+)
 from post_turn_quality_stop_hook.quality_policy import (
     BuildTargetRequest,
     CommandResult,
 )
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     from pathlib import Path
 
     from post_turn_quality_stop_hook.driver import BuildDriver
@@ -54,10 +60,13 @@ def truncate(text: str, max_chars: int) -> str:
     return text[:head] + marker + text[-tail:]
 
 
-def run_build_targets(
+def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its limit, the environment and its home are distinct inputs.
     repo: Path,
     request: BuildTargetRequest,
     max_out: int,
+    *,
+    environ: cabc.Mapping[str, str] | None = None,
+    home: Path | None = None,
 ) -> CommandResult:
     """Run build targets and capture output.
 
@@ -66,9 +75,17 @@ def run_build_targets(
     repo
         Repository root path.
     request
-        Grouped build-target request.
+        Target request: the driver, its category, and the one target it runs.
     max_out
         Maximum number of output characters to capture.
+    environ
+        Environment the build command runs with. A composed run supplies the
+        snapshot it read, so the launch sees the same ``PATH`` the driver
+        probe saw. ``None`` resolves this process's environment, which keeps a
+        direct caller working.
+    home
+        Home directory the child's tool directories are added beneath.
+        ``None`` uses the ``HOME`` the supplied environment names.
 
     Returns
     -------
@@ -77,24 +94,56 @@ def run_build_targets(
 
     """
     if not request.targets:
+        # No executable was started, so this sentinel reports ``launched`` as
+        # false as well: a group with no targets must not be claimed as run.
         return CommandResult(
             kind=request.kind,
             cmd="",
             exit_code=0,
             stdout="",
             stderr="",
+            launched=False,
         )
 
-    cmd = build_command(request.driver, request.targets)
+    # Launch the absolute path the probe resolved, so a Windows child cannot
+    # resolve a bare name against a different ``PATH`` than the one supplied.
+    executable = resolve_executable(
+        request.driver.executable, environ=environ, home=home
+    )
+    if executable is None:
+        # The probe said this tool resolves; resolution now disagrees. The
+        # command never ran, so it is reported as a launch failure rather than
+        # falling back to a bare name Windows would resolve against the
+        # parent's ``PATH``.
+        return CommandResult(
+            kind=request.kind,
+            cmd="",
+            exit_code=127,
+            stdout="",
+            stderr=f"{request.driver.executable} could not be started",
+            launched=False,
+            targets=tuple(request.targets),
+        )
+    cmd = build_command(
+        dataclasses.replace(request.driver, executable=executable), request.targets
+    )
     try:
-        p = run(cmd, repo)
-    except FileNotFoundError as exc:
+        p = run(cmd, repo, environ=environ, home=home)
+    except OSError as exc:
+        # Every launch failure is reported the same way, not only a missing
+        # executable: an executable that loses its execute bit raises
+        # ``PermissionError``, and one without a usable interpreter raises
+        # ``ENOEXEC``. ``launched`` keeps all of these apart from a child that
+        # started and exited with 127 itself, and only the unstarted group is
+        # excluded from the targets a record reports as run.
         return CommandResult(
             kind=request.kind,
             cmd=" ".join(cmd),
             exit_code=127,
             stdout="",
-            stderr=f"{request.driver.executable} not found on PATH: {exc}",
+            stderr=f"{request.driver.executable} could not be started: {exc}",
+            launched=False,
+            targets=tuple(request.targets),
         )
     exit_code = int(p.returncode)
     return CommandResult(
@@ -103,7 +152,16 @@ def run_build_targets(
         exit_code=exit_code,
         stdout=truncate(strip_ansi(p.stdout), max_out),
         stderr=truncate(strip_ansi(p.stderr), max_out),
+        # The classification reads the untruncated streams, so the capture
+        # limit cannot hide a disk-exhaustion report.
         disk_exhausted=exit_code != 0 and streams_report_exhaustion(p.stdout, p.stderr),
+        # The invocation names the targets it ran, so a record can report the
+        # ones that started instead of every target in the group.
+        targets=tuple(request.targets),
+        # ``run`` answers a launch failure with a synthetic result as well, so
+        # the flag is carried through rather than assumed. Anything that is not
+        # one of those results started.
+        launched=command_launched(p),
     )
 
 
