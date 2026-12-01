@@ -34,7 +34,7 @@ if typ.TYPE_CHECKING:
 
 
 @contextlib.contextmanager
-def _no_mask() -> cabc.Iterator[None]:
+def _no_mask() -> cabc.Generator[None]:
     """Hold no signal, so a test sees only the delivery claim at work."""
     yield
 
