@@ -195,9 +195,16 @@ class FileStreakStore:
                 _release(handle)
 
     def load(self, streak: StreakId) -> int:
-        """Return the recorded count for ``streak``, or 0 when absent."""
-        with _store_errors("load"):
-            return read_streak(self.path_for(streak))
+        """Return the recorded count for ``streak``, or 0 when absent.
+
+        The read holds the streak lock. ``erase_streak`` falls back to
+        overwriting the record in place when the directory cannot be written,
+        so a lock-free read could observe that file mid-write. Taking the lock
+        keeps every read consistent with every write, however the write
+        commits.
+        """
+        with _store_errors("load"), self._locked(streak) as path:
+            return read_streak(path)
 
     def increment(self, streak: StreakId) -> int:
         """Add one to the stored count and return it.

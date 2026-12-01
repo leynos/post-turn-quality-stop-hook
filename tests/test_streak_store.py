@@ -198,9 +198,124 @@ class TestStreakFile:
 
         assert list(root.iterdir()) == [], "the temporary file must be removed"
 
+    def test_failed_close_removes_the_temporary_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A close-time flush that fails also leaves no temporary file.
+
+        The write returns before the buffered data reaches the disk, so the
+        failure can surface when the context closes the file rather than from
+        ``write`` itself.
+        """
+        root = tmp_path / "state"
+        root.mkdir()
+
+        class _FlushFailsOnClose:
+            """Stand in for a temporary file whose close-time flush fails."""
+
+            def __init__(self, name: str) -> None:
+                """Create the temporary file the failing close is about."""
+                Path(name).touch()
+                self.name = name
+
+            def __enter__(self) -> _FlushFailsOnClose:
+                """Enter the context, as the real temporary file does."""
+                return self
+
+            def write(self, _text: str) -> int:
+                """Accept the bytes; the failure comes at close time."""
+                return 1
+
+            def __exit__(self, *_exc: object) -> bool:
+                """Fail as a flush on close would."""
+                message = "input/output error"
+                raise OSError(errno.EIO, message)
+
+        monkeypatch.setattr(
+            ss.tempfile,
+            "NamedTemporaryFile",
+            lambda *_args, **_kwargs: _FlushFailsOnClose(str(root / "streak.tmp")),
+        )
+
+        with pytest.raises(OSError, match=r".+"):
+            ss.write_streak(root / "streak.json", 1)
+
+        assert list(root.iterdir()) == [], "the temporary file must be removed"
+
+    def test_a_failing_cleanup_preserves_the_write_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An unlink that fails must not replace the error that caused it.
+
+        The caller acts on why the record was not written; an error removing
+        the leftover file says nothing about that.
+        """
+        root = tmp_path / "state"
+        root.mkdir()
+
+        class _DiskFullTemporaryFile:
+            """Stand in for ``NamedTemporaryFile`` on a full disk."""
+
+            def __init__(self, name: str) -> None:
+                """Create the temporary file that cleanup will also fail on."""
+                Path(name).touch()
+                self.name = name
+
+            def __enter__(self) -> _DiskFullTemporaryFile:
+                """Enter the context, as the real temporary file does."""
+                return self
+
+            def write(self, _text: str) -> int:
+                """Fail with the real cause: the disk is full."""
+                message = "no space left on device"
+                raise OSError(errno.ENOSPC, message)
+
+            def __exit__(self, *_exc: object) -> bool:
+                """Let the write failure propagate."""
+                return False
+
+        def refuse_unlink(*_args: object, **_kwargs: object) -> None:
+            """Fail the cleanup as a read-only directory would."""
+            message = "operation not permitted"
+            raise OSError(errno.EPERM, message)
+
+        monkeypatch.setattr(
+            ss.tempfile,
+            "NamedTemporaryFile",
+            lambda *_args, **_kwargs: _DiskFullTemporaryFile(str(root / "streak.tmp")),
+        )
+        monkeypatch.setattr(ss.Path, "unlink", refuse_unlink)
+
+        with pytest.raises(OSError, match=r"no space left on device") as raised:
+            ss.write_streak(root / "streak.json", 1)
+
+        assert raised.value.errno == errno.ENOSPC, (
+            f"expected the write error, got {raised.value!r}"
+        )
+
 
 class TestFileStreakStore:
     """The adapter implements the port's atomic operations."""
+
+    def test_load_takes_the_streak_lock(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A read holds the streak lock, so an in-place zero cannot tear it.
+
+        ``erase_streak`` falls back to overwriting the record when the
+        directory cannot be written. Without the lock a concurrent ``load``
+        could read that file mid-write.
+        """
+        store = ss.FileStreakStore(tmp_path / "state")
+        calls: list[str] = []
+        monkeypatch.setattr(ss, "_acquire", lambda _handle: calls.append("acquire"))
+        monkeypatch.setattr(ss, "_release", lambda _handle: calls.append("release"))
+
+        assert store.load(STREAK) == 0
+
+        assert calls == ["acquire", "release"], (
+            f"expected the load to take the streak lock, got {calls!r}"
+        )
 
     def test_increment_load_and_clear(self, tmp_path: Path) -> None:
         """Increments accumulate and load back until cleared."""

@@ -228,6 +228,38 @@ def test_low_free_space_skips_the_targets(tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("git_env")
+def test_a_disk_guard_skip_clears_the_failure_streak(tmp_path: Path) -> None:
+    """A stop the disk guard allows is a pass, so it resets the breaker.
+
+    The guard runs inside the breaker's check callback. Its allowed stop
+    prints no blocking decision, so it must clear the count rather than
+    count towards a short circuit.
+    """
+    repo = _init_repo(tmp_path)
+    _write_makefile(repo, fails=True)
+    (repo / ".post-turn-quality.toml").write_text(
+        _DISABLED_GATES + "gate_quality_checks = true\nmax_consecutive_failures = 2\n",
+        encoding="utf-8",
+    )
+
+    first = json.loads(_run_hook(repo).stdout)
+    assert first["decision"] == "block", f"expected a block, got {first!r}"
+
+    skipped = _run_hook(repo, POST_TURN_MIN_FREE_MB=str(_EXCEEDS_ANY_VOLUME_MB))
+
+    assert skipped.returncode == 0, skipped.stderr
+    assert skipped.stdout == "", f"expected no payload but got {skipped.stdout!r}"
+    assert "quality gates skipped" in skipped.stderr, (
+        f"expected the skip notice on stderr but got {skipped.stderr!r}"
+    )
+
+    third = json.loads(_run_hook(repo).stdout)
+    assert third["decision"] == "block", (
+        "the allowed stop must reset the streak, not trip the breaker"
+    )
+
+
+@pytest.mark.usefixtures("git_env")
 def test_repeated_failures_short_circuit_the_hook(tmp_path: Path) -> None:
     """After the configured number of blocks the hook lets the agent stop once."""
     repo = _init_repo(tmp_path)
