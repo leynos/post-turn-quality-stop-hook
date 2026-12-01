@@ -274,8 +274,11 @@ class TestStreakFile:
                 """Let the write failure propagate."""
                 return False
 
-        def refuse_unlink(*_args: object, **_kwargs: object) -> None:
+        unlink_attempts: list[object] = []
+
+        def refuse_unlink(*args: object, **_kwargs: object) -> None:
             """Fail the cleanup as a read-only directory would."""
+            unlink_attempts.append(args)
             message = "operation not permitted"
             raise OSError(errno.EPERM, message)
 
@@ -292,6 +295,7 @@ class TestStreakFile:
         assert raised.value.errno == errno.ENOSPC, (
             f"expected the write error, got {raised.value!r}"
         )
+        assert unlink_attempts, "cleanup must be attempted even when it fails"
 
 
 class TestFileStreakStore:
@@ -307,15 +311,32 @@ class TestFileStreakStore:
         could read that file mid-write.
         """
         store = ss.FileStreakStore(tmp_path / "state")
-        calls: list[str] = []
-        monkeypatch.setattr(ss, "_acquire", lambda _handle: calls.append("acquire"))
-        monkeypatch.setattr(ss, "_release", lambda _handle: calls.append("release"))
+        held = {"locked": False}
+        read_while_locked: list[bool] = []
+
+        def acquire(_handle: object) -> None:
+            """Record that the lock is held."""
+            held["locked"] = True
+
+        def release(_handle: object) -> None:
+            """Record that the lock was released."""
+            held["locked"] = False
+
+        def read(_path: Path) -> int:
+            """Record whether the lock was held when the record was read."""
+            read_while_locked.append(held["locked"])
+            return 0
+
+        monkeypatch.setattr(ss, "_acquire", acquire)
+        monkeypatch.setattr(ss, "_release", release)
+        monkeypatch.setattr(ss, "read_streak", read)
 
         assert store.load(STREAK) == 0
 
-        assert calls == ["acquire", "release"], (
-            f"expected the load to take the streak lock, got {calls!r}"
+        assert read_while_locked == [True], (
+            "the record must be read while the streak lock is held"
         )
+        assert held["locked"] is False, "the lock must be released afterwards"
 
     def test_increment_load_and_clear(self, tmp_path: Path) -> None:
         """Increments accumulate and load back until cleared."""

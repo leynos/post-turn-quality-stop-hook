@@ -58,10 +58,13 @@ or crash the hook that reports it.
 - Storage failures must not block a stop.
 - Concurrent hook processes in one directory must neither lose blocked counts
   nor both short-circuit the same tripped streak.
-- A read must never observe a partially written record, however the write
-  commits. Reads therefore take the same per-streak lock as mutations: the
-  zeroing fallback in `erase_streak` writes the existing file in place when the
-  directory cannot be modified, and only the lock makes that safe.
+- A concurrent read must never observe a partially written record, however
+  the write commits. Reads therefore take the same per-streak lock as
+  mutations: the zeroing fallback in `erase_streak` writes the existing file in
+  place when the directory cannot be modified, and the lock serializes that
+  overwrite with readers. The lock cannot undo a write that fails part-way: a
+  record left truncated by, for example, a full disk is treated as corrupt and
+  counts as no streak.
 
 ## Options considered
 

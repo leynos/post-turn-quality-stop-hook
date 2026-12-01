@@ -253,10 +253,48 @@ def test_a_disk_guard_skip_clears_the_failure_streak(tmp_path: Path) -> None:
         f"expected the skip notice on stderr but got {skipped.stderr!r}"
     )
 
+    # Two more blocks must fit under the limit. If the allowed stop had not
+    # cleared the first block, the second of these would trip the breaker.
     third = json.loads(_run_hook(repo).stdout)
-    assert third["decision"] == "block", (
-        "the allowed stop must reset the streak, not trip the breaker"
+    fourth = json.loads(_run_hook(repo).stdout)
+
+    assert third["decision"] == "block", f"expected a block, got {third!r}"
+    assert fourth["decision"] == "block", (
+        "the allowed stop must reset the streak, not leave it one block short"
     )
+
+
+@pytest.mark.usefixtures("git_env")
+def test_a_tripped_streak_short_circuits_before_the_disk_guard(
+    tmp_path: Path,
+) -> None:
+    """A tripped breaker skips the checks, so the disk guard never runs.
+
+    The guard lives inside the check callback. The breaker decides first, so
+    a tripped streak short-circuits without probing free space or running a
+    build target.
+    """
+    repo = _init_repo(tmp_path)
+    _write_makefile(repo, fails=True)
+    (repo / ".post-turn-quality.toml").write_text(
+        _DISABLED_GATES + "gate_quality_checks = true\nmax_consecutive_failures = 1\n",
+        encoding="utf-8",
+    )
+
+    blocked = json.loads(_run_hook(repo).stdout)
+    assert blocked["decision"] == "block", f"expected a block, got {blocked!r}"
+    _sentinel(repo).unlink()
+
+    tripped = _run_hook(repo, POST_TURN_MIN_FREE_MB=str(_EXCEEDS_ANY_VOLUME_MB))
+
+    assert tripped.returncode == 0, tripped.stderr
+    payload = json.loads(tripped.stdout)
+    assert "decision" not in payload, f"expected no block but got {payload!r}"
+    assert "1 consecutive" in payload["systemMessage"]
+    assert "quality gates skipped" not in tripped.stderr, (
+        "a short circuit must not reach the disk guard"
+    )
+    assert not _sentinel(repo).exists(), "a short circuit must not run build targets"
 
 
 @pytest.mark.usefixtures("git_env")
