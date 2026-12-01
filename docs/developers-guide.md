@@ -26,27 +26,21 @@ small pipeline:
 2. Create the per-invocation decision log and install its signal handlers, then
    write its `start` record. The start record is delivered with catchable
    signals held, and a terminal record always delivers an undelivered start
-   first, so a `finish` never precedes its start. A signal that arrives before
-   the handlers are installed cannot be caught; the run then leaves no record
-   at all, because the start record is written only afterwards. All of this
-   runs before the hook input, the repository, or the configuration is read.
+   first, so a `finish` never precedes its start. All of this runs before the
+   hook input, the repository, or the configuration is read.
 3. Read hook input and load the configuration, then apply the configured log
    opt-out or retention window and resolve the remaining environment values.
-4. Ask the preparation port to resolve the repository root from the hook
-   working directory.
-5. Ask the same port to measure free space on the repository and temporary
-   volumes, and allow the stop without blocking when either is below the
-   configured floor. The probe runs immediately after root discovery because a
-   relative `TMPDIR` is anchored to the repository, and it runs before Git
-   facts are collected so a full disk costs one probe rather than a fetch.
-6. Ask the same port to collect best-effort Git facts: the primary remote,
-   upstream ref, configured upstream remote and fully qualified merge ref, and
-   merge-conflict style.
-7. Ask the same port to ensure the configured base ref is resolvable and to
-   compute the merge base with `HEAD`. A fetch the port runs is reported to the
-   run's observer by the adapter the entry point bound.
-8. Ask the repository-operations port which paths changed from that merge
-   base.
+   The remaining steps run behind the per-directory consecutive-failure breaker
+   in `post_turn_quality_stop_hook/failure_breaker.py`, which allows the stop
+   instead of re-blocking once the same failure has repeated.
+4. Resolve the repository root from the hook working directory.
+5. Measure free space on the repository and temporary volumes, and allow the
+   stop without blocking when either is below the configured floor.
+6. Collect best-effort Git facts, including primary remote, upstream ref,
+   configured upstream remote and fully qualified merge ref, and merge-conflict
+   style.
+7. Ensure the configured base ref is resolvable.
+8. Compute the merge base with `HEAD`, then the changed files from it.
 9. Select a build driver.
 10. In automatic driver mode, skip repository quality targets when neither
     `Netsukefile` nor `Makefile` exists.
@@ -846,6 +840,60 @@ Preserve these rules:
   error,
 - avoid raising uncaught filesystem or Git exceptions from normal hook paths,
 - keep non-repository invocations quiet.
+
+The one deliberate exception to "print only the blocking payload" is the
+consecutive-failure breaker, which prints a non-blocking `systemMessage` when
+it short-circuits.
+
+### Consecutive-failure breaker
+
+The breaker wraps everything `hook.main` does after it resolves the working
+directory, including configuration-error blocks. It follows the same split as
+the upstream port: a pure policy, a storage port, and adapters that `hook.main`
+composes.
+
+- `failure_breaker.py` holds the policy and the port. `decide`,
+  `action_after_reset` and `update_for` are pure functions of the stored count,
+  the limit and a `CheckOutcome` (`PASSED` or `BLOCKED`), so the trip,
+  reset-before-trip and update rules are tested without a filesystem or
+  environment. A streak is named by an opaque `StreakId`; the policy never sees
+  a path. `StreakStore` is the port: a protocol with `load`, `increment`,
+  `clear` and `reset_if_tripped`, each atomic for its streak and raising
+  `StreakStoreError` when storage fails. `run_with_failure_limit` takes the
+  identity, the store and a callable returning a `CheckResult`, and returns
+  either that result or a `ShortCircuit`. It is the fail-open boundary and the
+  only place that logs breaker decisions. The module imports no file,
+  environment or output code.
+- `streak_store.py` holds the file-system adapter, `FileStreakStore`, with the
+  JSON format, the atomic write and the per-streak lock. `directory_streak_id`
+  derives the identity from a directory and `state_root` resolves the XDG
+  location from an environment mapping and a home directory that the caller
+  passes in. The adapter reports failures; it does not decide what they mean.
+- `hook_output.py` adapts the hook's wire format. Gates emit their decisions by
+  printing JSON at several sites in `pipeline.py`, so `capture_check_result`
+  captures standard output around the run, forwards it unchanged, and
+  translates any JSON object line whose `decision` is `block` into
+  `CheckOutcome.BLOCKED`. This keeps the gates unaware of the breaker; a gate
+  that adds a new emission site is counted with no further change.
+  `short_circuit_message` renders the non-blocking `systemMessage`.
+- `hook.main` is the composition root. It derives the `StreakId` from the
+  start directory and builds the `FileStreakStore` from `os.environ`, passing
+  `Path.home` as a resolver that `state_root` calls only when `XDG_STATE_HOME`
+  is unusable. With the limit at zero it builds no store at all. If the home
+  directory cannot be resolved (`RuntimeError`), it logs a path-free warning
+  and runs the checks without the breaker. It wraps the checks in
+  `capture_check_result`, and prints the short-circuit message when the policy
+  returns `ShortCircuit`. Tests of the policy use an in-memory store, with
+  Hypothesis properties over generated outcome sequences in
+  `tests/test_failure_breaker_properties.py`; only tests that drive `hook.main`
+  in-process request the `isolated_xdg_state` fixture.
+
+Its design decisions are recorded in
+[ADR-003](adrs/adr-0003-consecutive-failure-breaker.md), which covers the
+opaque per-directory streak key, state under `XDG_STATE_HOME`, fail-open
+bookkeeping, the per-streak operating-system lock, increment-based block
+recording, and the rule that the breaker resets before it trips. Change the ADR
+when changing those rules, and keep this guide to the operating detail above.
 
 ## Development environment
 

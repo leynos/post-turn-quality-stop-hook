@@ -120,6 +120,26 @@ def file_symlinks(tmp_path: Path) -> None:
 
 
 @pytest.fixture
+def isolated_xdg_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keep all XDG state inside the test's temporary directory.
+
+    ``hook.main`` records both the decision log and the consecutive-failure
+    streak under ``XDG_STATE_HOME``, so one fixture owns that variable for
+    every in-process run. Two fixtures setting it left the winner dependent on
+    fixture ordering, which put the log where a test did not look for it.
+
+    Returns
+    -------
+    Path
+        The state home the run writes under.
+
+    """
+    state_home = tmp_path / "xdg-state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state_home))
+    return state_home
+
+
+@pytest.fixture
 def repo(tmp_path: Path) -> Path:
     """Return a clean feature-branch repository with one committed change."""
     return make_repository(tmp_path)
@@ -132,12 +152,24 @@ def fake_make(tmp_path: Path) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def isolate_decision_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def isolate_decision_log(
+    isolated_xdg_state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Keep decision-log writes inside the test's temporary state directory.
 
     The hook logs by default, so without this isolation every test that runs
-    ``main`` would append to the developer's real XDG state directory.
+    ``main`` would append to the developer's real XDG state directory. The
+    state home itself comes from ``isolated_xdg_state``, so the two features
+    that write under it can never disagree about where it is.
+
+    Parameters
+    ----------
+    isolated_xdg_state
+        The state home this test writes under; requested only for its setup.
+    monkeypatch
+        Used to clear the log's overriding environment variables.
+
     """
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+    del isolated_xdg_state
     monkeypatch.delenv("POST_TURN_LOG", raising=False)
     monkeypatch.delenv("POST_TURN_LOG_RETENTION_DAYS", raising=False)

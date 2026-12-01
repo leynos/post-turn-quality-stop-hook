@@ -21,6 +21,12 @@ from post_turn_quality_stop_hook.config import (
     load_config,
 )
 
+"""Exercise configuration loading."""
+
+
+#: The users' guide promises this default; changing it is a breaking change.
+DOCUMENTED_FAILURE_LIMIT = 10
+
 
 @pytest.fixture(autouse=True)
 def _isolated_config_environment(
@@ -281,6 +287,34 @@ def test_invalid_log_enabled_type_raises_config_error(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigError, match="log_enabled"):
         load_config(tmp_path)
+
+
+def test_max_consecutive_failures_defaults_to_ten() -> None:
+    """The failure-streak breaker trips after ten blocks unless configured."""
+    assert Config().max_consecutive_failures == DOCUMENTED_FAILURE_LIMIT
+
+
+@pytest.mark.parametrize("value", [0, 3])
+def test_max_consecutive_failures_is_loaded(tmp_path: Path, value: int) -> None:
+    """Zero (disabled) and positive limits are accepted from TOML."""
+    override = tmp_path / "override.toml"
+    override.write_text(f"max_consecutive_failures = {value}\n", encoding="utf-8")
+
+    config = load_config(tmp_path, override=override)
+
+    assert config.max_consecutive_failures == value
+
+
+@pytest.mark.parametrize("value", ["-1", "true", "2.5", "'10'"])
+def test_invalid_max_consecutive_failures_raises_config_error(
+    tmp_path: Path, value: str
+) -> None:
+    """Negative, boolean, fractional, and string limits are rejected."""
+    override = tmp_path / "override.toml"
+    override.write_text(f"max_consecutive_failures = {value}\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="max_consecutive_failures"):
+        load_config(tmp_path, override=override)
 
 
 def test_zero_retention_with_logging_disabled_is_accepted(tmp_path: Path) -> None:

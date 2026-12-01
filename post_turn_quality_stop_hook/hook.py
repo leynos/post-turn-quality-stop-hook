@@ -42,6 +42,7 @@ from post_turn_quality_stop_hook.branch_state_port import (
     TargetAvailability,
 )
 from post_turn_quality_stop_hook.config import (
+    DEFAULT_MAX_CONSECUTIVE_FAILURES,
     DEFAULT_MIN_FREE_MB,
     Config,
     ConfigError,
@@ -76,6 +77,57 @@ if typ.TYPE_CHECKING:
     from post_turn_quality_stop_hook.observer import PipelineObserver
     from post_turn_quality_stop_hook.pull_request import PullRequestSummary
     from post_turn_quality_stop_hook.upstream_port import UpstreamHeadSource
+
+
+import logging
+
+from post_turn_quality_stop_hook.failure_breaker import (
+    CheckOutcome,
+    CheckResult,
+    ShortCircuit,
+    run_with_failure_limit,
+)
+from post_turn_quality_stop_hook.hook_output import (
+    capture_check_result,
+    short_circuit_message,
+)
+from post_turn_quality_stop_hook.streak_store import (
+    FileStreakStore,
+    directory_streak_id,
+    state_root,
+)
+
+# !/usr/bin/env python3
+"""Claude Code Stop-hook quality gate — CLI entry point.
+parses environment variables, and delegates to the full quality-gate
+pipeline in `post_turn_quality_stop_hook.pipeline`.
+Behaviour knobs (env vars):
+- ``POST_TURN_ALWAYS_FETCH`` — always fetch ``origin/main``.
+- ``POST_TURN_BASE_REF`` — override the base ref for diffing.
+- ``POST_TURN_MAX_OUTPUT_CHARS`` — truncate per-command output.
+- ``POST_TURN_COMPUSH`` — block if local work is unpublished.
+- ``POST_TURN_BUILD_DRIVER`` — select the build driver: ``auto``
+  (default), ``netsuke``, or ``make``. When ``netsuke`` is selected
+  the hook invokes Netsuke build steps instead of Makefile targets.
+- ``POST_TURN_LOG`` — enable or disable the durable decision log.
+- ``POST_TURN_LOG_RETENTION_DAYS`` — days of daily log files to keep.
+Examples
+--------
+Run the hook manually with a default environment:
+    POST_TURN_ALWAYS_FETCH=1 post-turn-quality-stop-hook < /dev/null
+"""
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
+
+    from post_turn_quality_stop_hook.decision_log.clock import Clock
+    from post_turn_quality_stop_hook.git_facts import GitFacts
+    from post_turn_quality_stop_hook.observer import PipelineObserver
+    from post_turn_quality_stop_hook.pull_request import PullRequestSummary
+    from post_turn_quality_stop_hook.upstream_port import UpstreamHeadSource
+
+# The breaker's own warning names an operation and an error type, never a path
+# or a message, so the logger is the right channel for it.
+logger = logging.getLogger(__name__)
 
 
 class HookInput(typ.TypedDict, total=False):
@@ -358,20 +410,7 @@ def _fallback_start_dir(process: ProcessSnapshot) -> Path:
     return process.cwd or Path()
 
 
-def _log_start_dir(process: ProcessSnapshot) -> Path:
-    """Return a start directory for the log's context, best effort.
-
-    The log is created before standard input is read, so a removed working
-    directory must not stop the hook here. ``CLAUDE_PROJECT_DIR`` is checked
-    before the snapshot's working directory, so a configured project directory
-    is used even when the process had no readable working directory. The value
-    is descriptive only; the authoritative directory is resolved from the
-    payload afterwards.
-    """
-    return _fallback_start_dir(process)
-
-
-def main(  # ruff:ignore[too-many-locals]  # the snapshot, the selected clock and the resolved fallback are distinct inputs.
+def main(  # ruff:ignore[too-many-locals]  # the snapshot, the clock, the resolved fallback and the breaker's collaborators are distinct inputs.
     *, clock: Clock | None = None
 ) -> int:
     """Run the stop-hook checks for one Claude Code invocation.
@@ -380,6 +419,11 @@ def main(  # ruff:ignore[too-many-locals]  # the snapshot, the selected clock an
     home and working directory are snapshotted once, and the configured
     pipeline runs from the resolved start directory. The only injectable input
     is the time source; everything else comes from those inputs.
+
+    Every decision after the working directory is known — including a
+    configuration error — passes through the consecutive-failure breaker, so a
+    block the agent cannot clear does not trap it in an endless loop. A short
+    circuit is still one invocation: it is allowed, recorded, and exits zero.
 
     Parameters
     ----------
@@ -400,10 +444,16 @@ def main(  # ruff:ignore[too-many-locals]  # the snapshot, the selected clock an
     selected_clock = clock or SystemClock()
     started = selected_clock.monotonic()
     # Read the process environment and home exactly once. Every later step --
-    # the log's location, the base ref, and the hook options -- reads this
-    # snapshot, so a value the process changes mid-run cannot split a single
-    # invocation's settings in two.
+    # the log's location, the base ref, the hook options and the breaker's
+    # store -- reads this snapshot, so a value the process changes mid-run
+    # cannot split a single invocation's settings in two.
     process = ProcessSnapshot.read()
+    # Resolve the payload-free fallback once, before any input is read. The
+    # log's context, the CLI-error path and the pipeline all use this one
+    # directory, so an embedding process that changes directory while the hook
+    # waits cannot split the recorded start directory from the directory the
+    # run used.
+    fallback_start_dir = _fallback_start_dir(process)
     cli_options = parse_cli_args()
     if isinstance(cli_options, ConfigError):
         # An invalid command line is answered before standard input is read,
@@ -413,11 +463,6 @@ def main(  # ruff:ignore[too-many-locals]  # the snapshot, the selected clock an
         # response therefore never waits on those queries.
         return _early_cli_block(cli_options, started, process, clock=selected_clock)
 
-    # Resolve the payload-free fallback once, before standard input is read.
-    # The log's context and the pipeline both use this one directory, so an
-    # embedding process that changes directory while the hook waits cannot
-    # split the recorded start directory from the directory the run used.
-    fallback_start_dir = _fallback_start_dir(process)
     # The log lifecycle owns creation, the signal guard, correlation and the
     # single terminal record. It is entered before standard input is read, so a
     # stalled or killed read still leaves a start record, and an exception that
@@ -450,33 +495,80 @@ def main(  # ruff:ignore[too-many-locals]  # the snapshot, the selected clock an
             )
         run.apply_config(config)
 
-        # Only a loaded configuration reaches the pipeline. A failed load
-        # blocks above, and a directory outside every repository has nothing
-        # to merge, so the run uses the documented defaults without pretending
-        # a file supplied them.
-        loaded_config = config if isinstance(config, Config) else Config()
-        base_ref, options = parse_env(
-            config if isinstance(config, Config) else None,
-            environ=process.environ,
+        checks = functools.partial(_run_checks, run, start_cwd, config, process=process)
+        limit = (
+            config.max_consecutive_failures
+            if isinstance(config, Config)
+            else DEFAULT_MAX_CONSECUTIVE_FAILURES
         )
-        if isinstance(config, ConfigError):
-            run.mark_block("invalid command line or configuration")
-            emit_block_payload(str(config))
-            return 0
-        exit_code = run_stop_checks(
-            start_cwd,
-            base_ref,
-            options,
-            _upstream_source_factory(loaded_config),
-            branch_gate_ports_for=_branch_gate_ports_factory(loaded_config),
-            preparation_for=GitRepositoryPreparation,
-            repository_facts_source=GitRepositoryFactsSource(),
-            repository_operations_for=GitRepositoryOperations,
-            invocation=InvocationLog(recorder=run.recorder),
-            warn=warn,
-        )
+        store = _breaker_store(process, start_cwd, limit)
+        exit_code = _limited_exit_code(start_cwd, limit, checks, store)
         run.finish(exit_code)
     return exit_code
+
+
+def _limited_exit_code(
+    start_cwd: Path,
+    limit: int,
+    checks: cabc.Callable[[], int],
+    store: FileStreakStore | None,
+) -> int:
+    """Run the checks under the consecutive-failure breaker, if it is usable.
+
+    A store that could not be opened disables the breaker for this stop rather
+    than preventing the checks from running. A short circuit is reported to the
+    operator and allowed, because the alternative is an agent trapped in a loop
+    it has already failed to clear.
+    """
+    if store is None:
+        return checks()
+    result = run_with_failure_limit(
+        directory_streak_id(start_cwd),
+        limit,
+        functools.partial(capture_check_result, checks),
+        store,
+    )
+    if isinstance(result, ShortCircuit):
+        print(short_circuit_message(result.previous))
+        return 0
+    return result.exit_code
+
+
+def _run_checks(
+    run: DecisionLogRun,
+    start_cwd: Path,
+    config: Config | ConfigError | str,
+    *,
+    process: ProcessSnapshot,
+) -> int:
+    """Block on an unusable configuration, or run the stop checks.
+
+    The configuration error is one of the outcomes the breaker counts, so it is
+    handled here rather than before the checks are wrapped.
+    """
+    if isinstance(config, ConfigError):
+        run.mark_block("invalid command line or configuration")
+        emit_block_payload(str(config))
+        return 0
+    # A non-repository run carries the not-loaded marker rather than a Config;
+    # the pipeline uses the documented defaults in that case.
+    loaded_config = config if isinstance(config, Config) else Config()
+    base_ref, options = parse_env(
+        config if isinstance(config, Config) else None,
+        environ=process.environ,
+    )
+    return run_stop_checks(
+        start_cwd,
+        base_ref,
+        options,
+        _upstream_source_factory(loaded_config),
+        branch_gate_ports_for=_branch_gate_ports_factory(loaded_config),
+        preparation_for=GitRepositoryPreparation,
+        repository_facts_source=GitRepositoryFactsSource(),
+        repository_operations_for=GitRepositoryOperations,
+        invocation=InvocationLog(recorder=run.recorder),
+        warn=warn,
+    )
 
 
 def _branch_gate_ports_factory(
@@ -509,14 +601,16 @@ def _branch_gate_ports_factory(
     return ports_for
 
 
-def _early_cli_block(
+def _early_cli_block(  # ruff:ignore[too-many-arguments]  # the error, the clock reading, the snapshot, the payload and the fallback are distinct inputs.
     error: ConfigError,
     started: float,
     process: ProcessSnapshot,
     *,
+    hook_input: HookInput | None = None,
+    fallback_start_dir: Path | None = None,
     clock: Clock | None = None,
 ) -> int:
-    """Emit an invalid-argument block without reading stdin.
+    """Emit an invalid-argument block, counting it toward the breaker.
 
     The payload is printed and flushed before the decision-log run opens.
     Opening that run can ask Git whether the daily file is tracked or ignored
@@ -524,17 +618,91 @@ def _early_cli_block(
     the invalid-argument response from waiting on any Git query. The run is
     still opened afterwards so the block is recorded like any other decision;
     nothing the record writes can change the payload or the exit code.
+
+    An invalid command line is one of the outcomes the breaker counts, so a
+    repeated one is answered with the short-circuit message instead of
+    re-blocking forever.
     """
-    emit_block_payload(str(error), flush=True)
+    start_cwd = resolve_start_cwd(
+        hook_input if hook_input is not None else HookInput(),
+        fallback_start_dir
+        if fallback_start_dir is not None
+        else _fallback_start_dir(process),
+    )
+    limit = DEFAULT_MAX_CONSECUTIVE_FAILURES
+    store = _breaker_store(process, start_cwd, limit)
+    # The breaker decides before anything is printed, because a tripped streak
+    # replaces the block with one short-circuit message. The check it counts is
+    # this invalid command line itself: the block outcome is already known, and
+    # the record of it is written below.
+    result = (
+        run_with_failure_limit(
+            directory_streak_id(start_cwd),
+            limit,
+            lambda: CheckResult(exit_code=0, outcome=CheckOutcome.BLOCKED),
+            store,
+        )
+        if store is not None
+        else None
+    )
+    short_circuited = isinstance(result, ShortCircuit)
+    if short_circuited:
+        print(short_circuit_message(result.previous))
+    else:
+        # Printing before the log run opens keeps the response from waiting on
+        # the log's Git queries.
+        emit_block_payload(str(error), flush=True)
     with decision_log_run(
-        start_dir=_log_start_dir(process),
+        start_dir=start_cwd,
         base_ref=_base_ref_from_env(process.environ),
         started=started,
         process=process,
         clock=clock,
     ) as run:
-        _record_early_block(run)
+        if hook_input:
+            run.set_correlation(hook_input)
+        if not short_circuited:
+            _record_early_block(run)
+        run.finish(0)
     return 0
+
+
+def _absolute_state_home(environ: cabc.Mapping[str, str]) -> bool:
+    """Whether ``XDG_STATE_HOME`` names an absolute directory."""
+    configured = environ.get("XDG_STATE_HOME", "")
+    return bool(configured) and Path(configured).is_absolute()
+
+
+def _breaker_store(
+    process: ProcessSnapshot, start_cwd: Path, limit: int
+) -> FileStreakStore | None:
+    """Return the breaker's store, or ``None`` when it must stay off.
+
+    The decision log refuses a state directory that a worktree could report,
+    because writing there would change the gates' answers. The streak store
+    writes to the same state root, so a directory inside the repository being
+    checked is refused here for the same reason: a short circuit that dirties
+    the worktree would alter the very decision it is meant to leave alone. The
+    breaker is then off for that run, which its bookkeeping already treats as
+    fail-open, and every block is still reported.
+    """
+    if limit <= 0:
+        return None
+    if not process.home.parts and not _absolute_state_home(process.environ):
+        # The snapshot records an unresolvable home as the empty path, which is
+        # what ``Path.home()`` reports by raising ``RuntimeError``. Joining it
+        # into a relative state directory would put the streak inside whatever
+        # directory the hook happens to run in, so the breaker stays off.
+        logger.warning(
+            "failure streak unavailable: operation=locate error=%s",
+            RuntimeError.__name__,
+        )
+        return None
+    root = state_root(process.environ, lambda: process.home)
+    repo, _err = repo_root(start_cwd)
+    if repo is not None and root.is_relative_to(repo):
+        return None
+    return FileStreakStore(root)
 
 
 def _upstream_source_factory(

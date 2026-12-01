@@ -22,6 +22,8 @@ from post_turn_quality_stop_hook.errors import HookError
 from post_turn_quality_stop_hook.repository_git import GitRepositoryOperations
 from post_turn_quality_stop_hook.state import StopCheckOptions
 
+pytestmark = pytest.mark.usefixtures("isolated_xdg_state")
+
 # Default output cap from the hook's environment parsing, and the smaller cap
 # used to prove that an override is read from the supplied mapping.
 DEFAULT_MAX_OUT = 12000
@@ -906,6 +908,12 @@ class TestMain:
                 def mark_block(self, _reason: str | None) -> None:
                     """Record nothing."""
 
+                def set_correlation(self, _fields: object) -> None:
+                    """Record no correlation fields."""
+
+                def finish(self, _exit_code: int) -> None:
+                    """Deliver no terminal record."""
+
             printed_before_open.append(capsys.readouterr().out)
             yield _Run()
 
@@ -1352,6 +1360,12 @@ class TestBlockPayloadEmission:
 
             def mark_block(self, _reason: str) -> None:
                 """Record nothing."""
+
+            def set_correlation(self, _fields: object) -> None:
+                """Record no correlation fields."""
+
+            def finish(self, _exit_code: int) -> None:
+                """Deliver no terminal record."""
 
         with (
             mock.patch.object(hook, "parse_cli_args", return_value=error),
