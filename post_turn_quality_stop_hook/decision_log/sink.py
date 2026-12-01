@@ -20,7 +20,7 @@ import dataclasses
 import os
 import typing as typ
 
-from post_turn_quality_stop_hook.decision_log import platform_support
+from post_turn_quality_stop_hook.decision_log import platform_support, retention
 from post_turn_quality_stop_hook.decision_log.append import (
     AppendPolicy,
     LockedJsonlAppender,
@@ -348,6 +348,20 @@ class JsonlRecordSink:
             # The policy refused the log location, so this run may not write.
             # Leave the directory exactly as it was rather than mixing a
             # retention pass into a run that is not allowed to touch its log.
+            return PruneReport()
+        # The retention marker is a file this run creates or rewrites, so it
+        # needs the same visibility answer as a daily file. Without it the
+        # marker could be the one thing that makes a clean worktree dirty when
+        # only the daily files are ignored. A refusal here skips the sweep
+        # rather than recording a run-wide refusal: the daily file may still be
+        # perfectly writable, and the marker only matters to pruning.
+        marker = self._log_dir / retention.WINDOW_MARKER
+        verdict = (
+            self._policy.permits_write(marker)
+            if marker.exists()
+            else self._policy.may_create(marker)
+        )
+        if not verdict.permitted:
             return PruneReport()
         failures = 0
 

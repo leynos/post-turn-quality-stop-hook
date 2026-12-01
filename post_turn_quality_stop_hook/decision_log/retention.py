@@ -35,7 +35,7 @@ _DIRECTORY_FLAG = getattr(os, "O_DIRECTORY", 0)
 _HAS_DIR_FD = os.unlink in os.supports_dir_fd
 
 
-def prune_old_logs(  # ruff:ignore[too-many-arguments]  # directory, window, date, error sink and the four ownership queries are distinct inputs.
+def prune_old_logs(  # ruff:ignore[too-many-arguments]  # directory, window, date, error sink and the four ownership queries are distinct inputs, and each guard returns its own outcome.
     log_dir: Path,
     retention_days: int,
     *,
@@ -107,12 +107,36 @@ def prune_old_logs(  # ruff:ignore[too-many-arguments]  # directory, window, dat
     candidates = _scan_log_dir(log_dir, on_error)
     if candidates is None:
         return 0
-    window = _directory_window(log_dir, retention_days, on_error)
-    if window is None:
-        return 0
-    cutoff = _retention_cutoff(window, today)
-    if cutoff is None:
-        return 0
+    with _window_guard(log_dir, retention_days, on_error) as window:
+        if window is None:
+            return 0
+        cutoff = _retention_cutoff(window, today)
+        if cutoff is None:
+            return 0
+        return _prune_candidates(
+            log_dir,
+            candidates,
+            cutoff,
+            on_error=on_error,
+            is_tracked=is_tracked,
+            is_tracked_entry=is_tracked_entry,
+            in_worktree=in_worktree,
+            is_ignored=is_ignored,
+        )
+
+
+def _prune_candidates(  # ruff:ignore[too-many-arguments]  # the directory, window, candidates and four ownership queries are distinct inputs.
+    log_dir: Path,
+    candidates: cabc.Iterable[Path],
+    cutoff: dt.date,
+    *,
+    on_error: cabc.Callable[[str], None] | None,
+    is_tracked: cabc.Callable[[Path], bool | None],
+    is_tracked_entry: cabc.Callable[[Path], bool | None],
+    in_worktree: cabc.Callable[[Path], bool | None],
+    is_ignored: cabc.Callable[[Path], bool | None],
+) -> int:
+    """Delete the expired candidates that pass every ownership rule."""
     # Bind the ownership rules once so the deletion loop takes a single
     # predicate rather than growing a parameter per rule.
     can_delete = functools.partial(
@@ -155,39 +179,71 @@ def _opened_directory(log_dir: Path) -> cabc.Iterator[int | None]:
 #: keep. The log directory is shared by every repository a user runs the hook
 #: in, while the window is configured per repository, so a run in one
 #: repository must not delete a file another repository asked to keep.
-_WINDOW_MARKER = ".retention-days"
+#: Name of the marker file retention keeps in the log directory.
+WINDOW_MARKER = ".retention-days"
+#: A marker line is tiny; reading more would mean a foreign file took its name.
+WINDOW_MARKER_LIMIT = 64
 
 
-def _directory_window(
+@contextlib.contextmanager
+def _window_guard(
     log_dir: Path,
     retention_days: int,
     on_error: cabc.Callable[[str], None] | None,
-) -> int | None:
-    """Return the window this sweep may use, or ``None`` to skip it.
+) -> cabc.Iterator[int | None]:
+    """Yield this sweep's window while holding the directory's window lock.
 
-    The effective window is the wider of this run's configured window and the
-    widest one recorded in the directory. A run whose window is wider records
-    it first; if that record cannot be written the sweep is skipped, because
-    pruning with the narrower window could delete a file the wider promise
-    covers. A narrower run still prunes with the recorded window, which is what
-    keeps the directory bounded.
+    The lock is held across the read, the maximum update and the pruning
+    decision, so two concurrent runs cannot interleave: without it a 14-day
+    run that read the marker before a 90-day run wrote it could put ``14``
+    back after ``90`` and then prune against the narrower window. The marker
+    is written through the descriptor the lock was taken on, so a replacement
+    of the name cannot redirect the write.
+
+    ``None`` means the sweep must be skipped: the wider window could not be
+    recorded, and pruning with the narrower one could delete a file the wider
+    promise covers.
     """
-    recorded = _read_window(log_dir)
-    if retention_days <= recorded:
-        return recorded
+    path = log_dir / WINDOW_MARKER
     try:
-        _write_window(log_dir, retention_days)
+        descriptor = os.open(
+            path,
+            os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
     except OSError:
         if on_error is not None:
-            on_error("could not record the decision-log retention window")
-        return None
-    return retention_days
-
-
-def _read_window(log_dir: Path) -> int:
-    """Return the widest recorded window, or ``0`` when none is usable."""
+            on_error("could not open the decision-log retention marker")
+        yield None
+        return
     try:
-        raw = (log_dir / _WINDOW_MARKER).read_text(encoding="ascii").strip()
+        try:
+            platform_support.lock_exclusive(descriptor)
+        except OSError:
+            if on_error is not None:
+                on_error("could not lock the decision-log retention marker")
+            yield None
+            return
+        recorded = _read_window_descriptor(descriptor)
+        if retention_days > recorded:
+            try:
+                _write_window_descriptor(descriptor, retention_days)
+            except OSError:
+                if on_error is not None:
+                    on_error("could not record the decision-log retention window")
+                yield None
+                return
+            recorded = retention_days
+        yield recorded
+    finally:
+        os.close(descriptor)
+
+
+def _read_window_descriptor(descriptor: int) -> int:
+    """Return the window recorded in an open marker, or ``0``."""
+    try:
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        raw = os.read(descriptor, WINDOW_MARKER_LIMIT).decode("ascii").strip()
     except OSError, UnicodeDecodeError:
         return 0
     try:
@@ -197,18 +253,12 @@ def _read_window(log_dir: Path) -> int:
     return max(value, 0)
 
 
-def _write_window(log_dir: Path, retention_days: int) -> None:
-    """Record a wider window without replacing another run's wider value."""
-    path = log_dir / _WINDOW_MARKER
-    descriptor = os.open(
-        path,
-        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
-        0o600,
-    )
-    try:
-        os.write(descriptor, f"{retention_days}\n".encode("ascii"))
-    finally:
-        os.close(descriptor)
+def _write_window_descriptor(descriptor: int, retention_days: int) -> None:
+    """Replace the open marker's contents with ``retention_days``."""
+    payload = f"{retention_days}\n".encode("ascii")
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    os.ftruncate(descriptor, 0)
+    os.write(descriptor, payload)
 
 
 def _retention_cutoff(retention_days: int, today: dt.date) -> dt.date | None:

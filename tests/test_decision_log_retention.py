@@ -6,6 +6,7 @@ import datetime as dt
 import os
 import sys
 import typing as typ
+from unittest import mock
 
 import pytest
 from decision_log_support import (
@@ -57,7 +58,16 @@ class TestSharedDirectoryWindow:
         older.write_text(_log_line(), encoding="utf-8")
         # A 90-day run has already recorded its window in this directory.
         wide = 90
-        retention_mod._write_window(log_dir, wide)
+        # A wide run records its window; the narrow run below must respect it.
+        prune_old_logs(
+            log_dir,
+            wide,
+            today=today,
+            is_tracked=lambda _path: False,
+            is_tracked_entry=lambda _path: False,
+            in_worktree=lambda _path: False,
+            is_ignored=lambda _path: False,
+        )
 
         narrow = 14
         removed = prune_old_logs(
@@ -90,7 +100,84 @@ class TestSharedDirectoryWindow:
         )
 
         wide = 90
-        assert retention_mod._read_window(log_dir) == wide
+        marker = log_dir / retention_mod.WINDOW_MARKER
+        assert marker.read_text(encoding="ascii").strip() == str(wide)
+
+    def test_concurrent_windows_cannot_leave_the_narrow_one_recorded(
+        self, tmp_path: Path
+    ) -> None:
+        """A 14-day and a 90-day run cannot interleave into a stale marker.
+
+        The sweep holds the marker's lock across the read, the maximum update
+        and the pruning decision, so the narrow run either reads ``90`` or
+        waits for it; it can never write ``14`` back over it.
+        """
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        today = dt.date(2026, 11, 6)
+        narrow = 14
+        wide = 90
+        # A wide run records its window; the narrow run below must respect it.
+        prune_old_logs(
+            log_dir,
+            wide,
+            today=today,
+            is_tracked=lambda _path: False,
+            is_tracked_entry=lambda _path: False,
+            in_worktree=lambda _path: False,
+            is_ignored=lambda _path: False,
+        )
+
+        seen: list[dt.date] = []
+
+        def observe_window(*_args: object, **_kwargs: object) -> int:
+            """Record the cutoff the narrow run used, then keep everything."""
+            seen.extend(value for value in _args if isinstance(value, dt.date))
+            return 0
+
+        with mock.patch.object(retention_mod, "_prune_candidates", observe_window):
+            prune_old_logs(
+                log_dir,
+                narrow,
+                today=today,
+                is_tracked=lambda _path: False,
+                is_tracked_entry=lambda _path: False,
+                in_worktree=lambda _path: False,
+                is_ignored=lambda _path: False,
+            )
+
+        expected = today - dt.timedelta(days=wide)
+        assert seen == [expected], (
+            "the narrow run must prune with the recorded window, got "
+            f"{seen!r} rather than {expected!r}"
+        )
+        marker = log_dir / retention_mod.WINDOW_MARKER
+        assert marker.read_text(encoding="ascii").strip() == str(wide), (
+            "the narrow run must not replace the wider recorded window"
+        )
+
+    def test_a_short_marker_read_falls_back_to_no_window(self, tmp_path: Path) -> None:
+        """A marker that is not an integer is treated as no recorded window."""
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        marker = log_dir / retention_mod.WINDOW_MARKER
+        marker.write_text("garbage\n", encoding="ascii")
+
+        expired = log_dir / "hook-2020-01-01.jsonl"
+        expired.write_text(_log_line(), encoding="utf-8")
+
+        removed = prune_old_logs(
+            log_dir,
+            1,
+            today=dt.date(2026, 11, 6),
+            is_tracked=lambda _path: False,
+            is_tracked_entry=lambda _path: False,
+            in_worktree=lambda _path: False,
+            is_ignored=lambda _path: False,
+        )
+
+        assert removed == 1, "an unusable marker must not block this run's window"
+        assert not expired.exists()
 
     def test_a_window_that_cannot_be_recorded_skips_pruning(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

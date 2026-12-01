@@ -367,6 +367,28 @@ class TestLogLocation:
         assert not (log_dir / LOG_NAME).exists()
         assert "tracked by Git" in capsys.readouterr().err
 
+    def test_the_retention_marker_needs_the_same_visibility_answer(
+        self, tmp_path: Path
+    ) -> None:
+        """A visible marker is not written, so pruning cannot dirty the tree.
+
+        Only the daily files may be ignored; a new marker in the same
+        directory would appear as an untracked change, so it needs the same
+        location answer and a refusal skips the sweep.
+        """
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        expired = log_dir / "hook-2020-01-01.jsonl"
+        expired.write_bytes(_log_line().encode("utf-8"))
+        refused = _sink(log_dir, is_visible=lambda _candidate: True)
+
+        refused.prune(dt.date(2026, 11, 6), retention_days=1)
+
+        assert not (log_dir / retention_mod.WINDOW_MARKER).exists(), (
+            "a visible marker must not be created"
+        )
+        assert expired.exists(), "the sweep must be skipped rather than pruned"
+
     def test_a_refused_sink_never_prunes(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -399,7 +421,7 @@ class TestLogLocation:
         # nothing at all.
         assert sorted(path.name for path in log_dir.iterdir()) == sorted([
             expired.name,
-            retention_mod._WINDOW_MARKER,
+            retention_mod.WINDOW_MARKER,
         ])
         assert VISIBLE_WARNING in capsys.readouterr().err
 

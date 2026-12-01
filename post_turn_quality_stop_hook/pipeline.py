@@ -760,14 +760,11 @@ def _allow_stop(
     reached no gate because a directory was not a repository.
     """
     if reason is not None:
-        # A stop that names a reason is always the quality gate not running, so
-        # the reason belongs on ``quality_checks``: that gate is in the record's
-        # fixed order, and a gate outside it would be dropped from the finish
-        # record. The quality helper is used so the telemetry keeps the
-        # ``quality_gate_*`` event family operators filter on; the
-        # branch-state helper would file it under ``branch_state_gate_*``. The
-        # disk-exhaustion stop records the same fixed reason on the same gate
-        # before returning, so this is a no-op change for that path.
+        # Only the preparation short-circuit passes a reason; the quality stop
+        # recorded its own. The reason belongs on ``quality_checks``, which is
+        # in the record's fixed order, and the quality helper is used so the
+        # telemetry keeps the ``quality_gate_*`` event family operators filter
+        # on.
         observation.record_quality_decision(observer, "quality_checks", "skip", reason)
     if notice is not None:
         print(notice, file=sys.stderr)
@@ -877,8 +874,11 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
             state, repo, options, observer=observer
         )
     match quality_report:
-        case QualityStop(notice=notice, reason=reason):
-            return _allow_stop(observer, notice, reason)
+        case QualityStop(notice=notice):
+            # The quality stage recorded its own skip before returning, so the
+            # translation passes no reason: recording again would write the
+            # same decision and a second ``quality_gate_skip`` event.
+            return _allow_stop(observer, notice, None)
         case HookState():
             return block_and_print(quality_report)
         case None:

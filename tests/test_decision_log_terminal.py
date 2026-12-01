@@ -149,6 +149,43 @@ def test_a_signal_during_the_start_append_writes_one_start_record() -> None:
     assert len(starts) == 1, f"one invocation must hold one start, got {starts!r}"
 
 
+def test_a_signal_in_the_claim_interval_keeps_start_before_finish() -> None:
+    """A signal in the claim interval still leaves the start first.
+
+    A handler that runs after the start claim and before its append writes the
+    start itself, so the terminal record cannot precede it.
+
+    The interval is set up directly: ``_start_claimed`` is published and the
+    append has not begun, which is the state the outer frame is in when a
+    handler dispatched from another thread runs on this one. The outer append
+    never completes once that handler terminates the process, so the
+    re-entrant call is the only writer that can keep the order.
+    """
+    records: list[dict[str, object]] = []
+    log = _log(_InterleavingSink(after_first_write=lambda: None))
+
+    class _ClaimIntervalSink:
+        """Keep every record the log appends."""
+
+        def write(self, record: cabc.Mapping[str, object]) -> None:
+            """Keep one record."""
+            records.append(dict(record))
+
+        def prune(self, today: object, retention_days: int) -> None:
+            """Succeed without pruning."""
+            del today, retention_days
+
+    log = _log(_ClaimIntervalSink())
+    log._start_claimed = True  # the outer frame has claimed, not appended
+
+    log.record_signal(signal.SIGTERM)
+
+    kinds = [record["record_type"] for record in records]
+    assert kinds == ["start", "finish"], (
+        f"the start must precede the finish, got {kinds!r}"
+    )
+
+
 def test_no_progress_follows_an_interrupted_finish() -> None:
     """A stage that unwinds after the terminal record writes nothing more.
 

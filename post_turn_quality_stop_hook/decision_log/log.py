@@ -143,6 +143,11 @@ class DecisionLog:
         # record becomes visible. Every terminal command delivers the start
         # first, so a finish can never precede its start.
         self._started = False
+        # A claim separate from delivery: the start may be claimed while its
+        # append is still in flight, and the re-entrant handler needs to tell
+        # that interval apart from "already delivered".
+        self._start_claimed = False
+        self._start_appending = False
         # Retention is a helper the composition edge invokes once the
         # configured window is known; the log only wires it to its sink.
         self.retention = RetentionSchedule(
@@ -162,38 +167,65 @@ class DecisionLog:
         """Whether a later configuration opted out of further records."""
         return self._disabled
 
-    def write_start(self) -> None:
+    def write_start(self) -> bool:
         """Write the run's ``start`` record exactly once.
 
         Construction and start delivery are separate so the composition root
         can install the signal guard first and only then make the start record
-        visible. The terminal-commit mask holds a catchable signal for the
-        whole delivery: a signal arriving now is handled after this record is
-        written and the flag published, so its finish can never precede the
-        start it belongs to.
+        visible.
+
+        Returns
+        -------
+        bool
+            Whether the start is on disk. A caller that receives ``False`` is
+            itself inside the delivery: a signal accepted by another thread is
+            dispatched on this one at a bytecode boundary, and its handler
+            called back in while the outer append was in flight. The outer
+            append cannot complete once the handler terminates the process, so
+            the re-entrant caller writes the start itself and then proceeds.
+            That is what keeps a ``finish`` from preceding its ``start``, which
+            a claim that merely suppressed the re-entrant write would not.
+
         """
         if self._started or self._disabled:
-            return
+            return True
         with self._terminal_commit():
             if self._started:
-                return
-            # Claim before appending, for the same reason the terminal record
-            # claims before its append: a signal accepted by another thread is
-            # dispatched on this one at a bytecode boundary, and its
-            # ``finish`` calls ``write_start`` again. Claiming first makes that
-            # re-entrant call a no-op instead of a second ``start``. A failed
-            # append releases the claim so a later attempt can still record.
-            self._started = True
+                return True
+            if self._start_claimed and not self._start_appending:
+                # This call is the re-entrant one and the outer delivery has
+                # not reached the append. The outer call cannot complete once
+                # the handler terminates the process, so this one writes the
+                # start, and whatever the handler writes next follows it.
+                self._append_start()
+                return True
+            if self._start_claimed:
+                # The sink is already receiving the record, so it must not be
+                # written twice. If the handler terminates the process here the
+                # run is left with a start and no finish, which is the log's
+                # documented signature of an interrupted run.
+                return False
+            self._start_claimed = True
             try:
-                self._write_record({
-                    "record_type": "start",
-                    "hook_version": HOOK_VERSION,
-                    "start_dir": self._start_dir,
-                    "base_ref": self._base_ref,
-                })
+                self._append_start()
             except BaseException:
-                self._started = False
+                self._start_claimed = False
                 raise
+            return True
+
+    def _append_start(self) -> None:
+        """Append the start record and publish that it is on disk."""
+        self._start_appending = True
+        try:
+            self._write_record({
+                "record_type": "start",
+                "hook_version": HOOK_VERSION,
+                "start_dir": self._start_dir,
+                "base_ref": self._base_ref,
+            })
+        finally:
+            self._start_appending = False
+            self._started = True
 
     def disable(self) -> None:
         """Stop writing records after a later configuration opt-out.
@@ -435,8 +467,13 @@ class DecisionLog:
             return
         # A terminal record never precedes its start. Delivering the start
         # here covers an interruption that arrives after the signal guard is
-        # installed but before the composition root has written the start.
-        self.write_start()
+        # installed but before the composition root has written the start. A
+        # ``False`` answer means this call is that interruption and the start
+        # is still being appended by the frame it interrupted; writing the
+        # finish now would invert the order, so it waits for the next attempt,
+        # which the terminating handler does not make.
+        if not self.write_start():
+            return
         record = self._run.finish(
             decision=decision,
             exit_code=exit_code,
