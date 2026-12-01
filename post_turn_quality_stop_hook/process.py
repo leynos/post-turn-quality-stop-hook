@@ -12,6 +12,7 @@ import os
 import shutil
 import signal
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
+import sys
 import time
 import typing as typ
 from pathlib import Path
@@ -137,6 +138,34 @@ def command_launched(result: subprocess.CompletedProcess[str]) -> bool:
             return True
 
 
+def _which_in(
+    executable: str, path: str, environ: cabc.Mapping[str, str]
+) -> str | None:
+    """Return the executable's path, honouring the supplied ``PATHEXT``.
+
+    ``shutil.which`` reads the live ``PATHEXT`` on Windows even when a search
+    path is supplied, so a snapshot that describes a different one could reject
+    an executable it names. Windows is therefore walked here with the snapshot's
+    own suffixes; other platforms have no such variable and use ``which``.
+    """
+    if sys.platform != "win32":
+        return shutil.which(executable, path=path)
+    suffixes = [
+        suffix
+        for suffix in environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";")
+        if suffix
+    ]
+    candidates = [executable]
+    if not executable.upper().endswith(tuple(s.upper() for s in suffixes)):
+        candidates.extend(executable + suffix for suffix in suffixes)
+    for directory in path.split(os.pathsep):
+        for candidate in candidates:
+            full = Path(directory or ".") / candidate
+            if full.is_file() and os.access(full, os.X_OK):
+                return str(full)
+    return None
+
+
 def is_executable_available(
     executable: str,
     *,
@@ -188,7 +217,7 @@ def resolve_executable(
     path = _subprocess_env(environ=resolved, home=available_home).get(
         "PATH", os.defpath
     )
-    found = shutil.which(executable, path=path)
+    found = _which_in(executable, path, resolved)
     if found is None:
         return None
     # ``which`` returns a relative answer when ``PATH`` names a relative

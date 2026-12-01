@@ -19,6 +19,7 @@ from decision_log_support import (
 from git_support import _real_repository, _run_git
 
 from post_turn_quality_stop_hook import decision_log as log_mod
+from post_turn_quality_stop_hook.decision_log import platform_support
 from post_turn_quality_stop_hook.decision_log import retention as retention_mod
 
 # The retention sweep and its Git-bound factory are filesystem adapters; the
@@ -156,6 +157,10 @@ class TestSharedDirectoryWindow:
             "the narrow run must not replace the wider recorded window"
         )
 
+    @pytest.mark.skipif(
+        not platform_support.supports_directory_handles(),
+        reason="the staging entry only exists where entries can be renamed",
+    )
     def test_a_foreign_staging_entry_is_not_truncated(self, tmp_path: Path) -> None:
         """The staging name is refused with O_EXCL rather than overwritten."""
         log_dir = tmp_path / "log"
