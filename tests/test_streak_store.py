@@ -338,6 +338,79 @@ class TestFileStreakStore:
         )
         assert held["locked"] is False, "the lock must be released afterwards"
 
+    def test_a_concurrent_load_waits_for_the_in_place_reset(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A load running during the zeroing fallback reads the final record.
+
+        The reset is parked halfway through overwriting the file, with the
+        lock held. A load that took no lock would read the partial JSON and
+        fail; one that takes the lock waits and returns the completed zero.
+        """
+        store = ss.FileStreakStore(tmp_path / "state")
+        ss.write_streak(store.path_for(STREAK), LIMIT)
+
+        mid_write = threading.Event()
+        release_write = threading.Event()
+        reader_started = threading.Event()
+        reader_results: list[object] = []
+
+        real_write_text = Path.write_text
+
+        def slow_zero_write(
+            self: Path, data: str, encoding: str | None = None, **kwargs: str | None
+        ) -> int:
+            """Park the zeroing write halfway so a reader could see it."""
+            if self == store.path_for(STREAK) and '"consecutive_failures": 0' in data:
+                with self.open("w", encoding="utf-8") as handle:
+                    handle.write('{"consecutive_failures": ')
+                    handle.flush()
+                    mid_write.set()
+                    release_write.wait(timeout=5)
+                    handle.write("0}")
+                return len(data)
+            return real_write_text(self, data, encoding, **kwargs)
+
+        def refuse_unlink(*_args: object, **_kwargs: object) -> None:
+            """Force the in-place zeroing fallback."""
+            message = "operation not permitted"
+            raise OSError(errno.EPERM, message)
+
+        monkeypatch.setattr(ss.Path, "write_text", slow_zero_write)
+        monkeypatch.setattr(ss.Path, "unlink", refuse_unlink)
+
+        def writer() -> None:
+            """Reset the tripped streak, falling back to the in-place zero."""
+            store.reset_if_tripped(STREAK, LIMIT)
+
+        def reader() -> None:
+            """Load the record while the reset is mid-write."""
+            reader_started.set()
+            try:
+                reader_results.append(store.load(STREAK))
+            except BaseException as exc:  # noqa: BLE001 - recorded for assertion
+                reader_results.append(exc)
+
+        writing = threading.Thread(target=writer)
+        writing.start()
+        assert mid_write.wait(timeout=5), "the reset never reached its write"
+
+        reading = threading.Thread(target=reader)
+        reading.start()
+        assert reader_started.wait(timeout=5), "the reader never started"
+        reading.join(timeout=0.5)
+        assert reading.is_alive(), "the load must wait while the reset holds the lock"
+
+        release_write.set()
+        writing.join(timeout=5)
+        reading.join(timeout=5)
+
+        assert not writing.is_alive(), "the reset did not finish"
+        assert not reading.is_alive(), "the load did not finish"
+        assert reader_results == [0], (
+            f"expected the completed zero record, got {reader_results!r}"
+        )
+
     def test_increment_load_and_clear(self, tmp_path: Path) -> None:
         """Increments accumulate and load back until cleared."""
         store = ss.FileStreakStore(tmp_path / "state")
