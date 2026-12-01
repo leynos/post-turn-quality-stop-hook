@@ -304,10 +304,15 @@ def test_sigterm_from_a_worker_thread_during_commit_writes_one_terminal_record(
         log.finish(exit_code=0)
         assert appended.wait(timeout=5), "the finish record was never appended"
     finally:
-        # Release and join before restoring the handler; see the docstring.
+        # Release and join before restoring the handler; see the docstring. The
+        # join's answer is checked, so a worker that never stopped cannot leave
+        # the handler restored underneath it.
         released.set()
         if worker is not None:
             worker.join(timeout=5)
+            assert not worker.is_alive(), (
+                "the worker must be stopped before the handler is restored"
+            )
         signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
         signal.signal(signal.SIGTERM, original)
 

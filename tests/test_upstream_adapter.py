@@ -131,8 +131,9 @@ class TestGitUpstreamHeadSource:
             "the gate must carry the failed-refresh warning its caller reports"
         )
         assert "could not verify the upstream" in decision.warning
-        assert "\ufffd" in decision.warning, (
-            "the gate must report the failed refresh with the replacement characters"
+        assert "\ufffd" not in decision.warning, (
+            "the Git diagnostic, replacement characters included, must stay out "
+            "of the operator warning"
         )
 
     def test_remote_name_failure_is_reported_and_decision_is_unchanged(self) -> None:

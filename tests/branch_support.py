@@ -50,6 +50,7 @@ class FakeBranchState:
         remote_error: HookError | None = None,
         branches: list[str | None] | None = None,
         commits: list[str | None] | None = None,
+        live_upstream_ref: str | None = "origin/main",
     ) -> None:
         """Store the answers and start the question log empty.
 
@@ -58,6 +59,7 @@ class FakeBranchState:
         read returns the corresponding constant.
         """
         self.branch = branch
+        self.live_upstream_ref = live_upstream_ref
         self._branches = iter(branches) if branches is not None else None
         self._commits = iter(commits) if commits is not None else None
         self.commit = commit
@@ -125,6 +127,11 @@ class FakeBranchState:
         del remote
         self.calls.append("remote_url")
         return self.remote, self.remote_error
+
+    def upstream_ref(self) -> tuple[str | None, HookError | None]:
+        """Return the prepared live upstream ref."""
+        self.calls.append("upstream_ref")
+        return self.live_upstream_ref, None
 
 
 class FakePullRequestLookup:

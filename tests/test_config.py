@@ -9,9 +9,7 @@ import threading
 import time
 import tomllib
 import typing as typ
-
-if typ.TYPE_CHECKING:
-    from pathlib import Path
+from pathlib import Path
 
 import pytest
 
@@ -445,6 +443,30 @@ def _under_deadline(operation: typ.Callable[[], str], *, seconds: float) -> str:
         f"the read did not finish within {seconds} seconds, so it is blocking"
     )
     return outcome["value"]
+
+
+def test_an_unresolvable_home_reads_no_user_configuration(tmp_path: Path) -> None:
+    """The empty home path must not become a relative user-config path.
+
+    ``ProcessSnapshot`` answers an unresolvable home with ``Path()``. Joined
+    into ``.config/...`` that becomes a path relative to the process working
+    directory, so a file beside the repository could disable a gate. The empty
+    home means "no user configuration" instead.
+    """
+    repository = tmp_path / "repo"
+    repository.mkdir()
+    (repository / ".config" / "post-turn-quality-stop-hook").mkdir(parents=True)
+    (repository / ".config" / "post-turn-quality-stop-hook" / "config.toml").write_text(
+        "log_enabled = false\n", encoding="utf-8"
+    )
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(repository)
+        config = config_mod.load_config(repository, environ={}, home=Path())
+
+    assert config.log_enabled is True, (
+        "a file under the working directory is not the user's configuration"
+    )
 
 
 def test_a_regular_config_file_reads_normally(tmp_path: Path) -> None:

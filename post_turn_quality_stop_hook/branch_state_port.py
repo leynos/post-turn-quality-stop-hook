@@ -147,6 +147,20 @@ class BranchState(typ.Protocol):
         """
         ...
 
+    def upstream_ref(self) -> tuple[str | None, HookError | None]:
+        """Return the checked-out branch's configured upstream ref.
+
+        Returns
+        -------
+        tuple[str | None, HookError | None]
+            ``(ref, None)`` for a branch with an upstream, ``(None, None)`` for
+            a detached HEAD or a branch without one, and ``(None, error)``
+            when the answer could not be read. The gate needs the live answer
+            to prove that a snapshot's upstream still describes this checkout.
+
+        """
+        ...
+
     def remote_url(self, remote: str) -> tuple[str | None, HookError | None]:
         """Return the configured URL of ``remote``.
 

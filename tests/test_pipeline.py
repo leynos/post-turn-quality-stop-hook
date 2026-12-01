@@ -177,11 +177,15 @@ def _refresh_unpushed(
 ) -> pipeline_mod.BranchStateGateDecision | upstream_port_mod.UpstreamComparison:
     """Collect the refreshed upstream through the given or Git-backed port."""
     origin = source or _git_source(REPO, state.git_facts, options.config)
+    # The default branch state mirrors the collected facts: the checkout is
+    # assumed unchanged unless a test says otherwise. A test that models a
+    # re-pointed upstream passes its own branch state.
+    snapshot_ref = state.git_facts.upstream_ref if state.git_facts else None
     return pipeline_mod.refresh_upstream_head(
         state.git_facts,
         options,
         origin,
-        branch_state=branch_state or FakeBranchState(),
+        branch_state=branch_state or FakeBranchState(live_upstream_ref=snapshot_ref),
     )
 
 
@@ -925,6 +929,34 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
         unpushed.assert_not_called()
         assert capsys.readouterr().out == ""
 
+    def test_a_repointed_upstream_is_not_skipped_as_protected(self) -> None:
+        """A branch that now tracks something unprotected is checked.
+
+        The snapshot recorded a protected upstream, but the checkout was
+        re-pointed at another branch after collection. Skipping on the
+        snapshot would leave the new upstream's pending commits unchecked.
+        """
+        state = self._state_with_upstream("origin/main", upstream=("origin", "main"))
+        options = state_mod.StopCheckOptions(
+            always_fetch=False,
+            max_out=12000,
+            config=Config(protected_branches=("main",)),
+        )
+        moved = FakeBranchState(
+            branch="feature",
+            live_upstream_ref="origin/topic",
+            ancestor=False,
+        )
+        with mock.patch.object(
+            upstream_mod, "has_unpushed_commits", return_value=(False, None)
+        ) as ahead:
+            decision = _decide_unpushed(state, options, branch_state=moved)
+
+        ahead.assert_called_once()
+        assert decision.outcome == "pass", (
+            f"the gate must decide normally, got {decision.outcome!r}"
+        )
+
     def test_unpushed_commits_gate_blocks_unprotected_branch(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -1298,7 +1330,16 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
         )
         with mock.patch.object(upstream_mod, "has_unpushed_commits") as unpushed:
             decision = _decide_unpushed(
-                state, options, branch_state=FakeBranchState(branch="topic")
+                state,
+                options,
+                branch_state=FakeBranchState(
+                    branch="topic",
+                    # The live upstream still matches the snapshot, so this test
+                    # exercises the protection skip rather than a re-point.
+                    live_upstream_ref=(
+                        state.git_facts.upstream_ref if state.git_facts else None
+                    ),
+                ),
             )
 
         assert decision.should_block is False

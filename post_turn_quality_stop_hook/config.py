@@ -106,7 +106,8 @@ def _candidate_paths(
     home: Path | None = None,
 ) -> list[Path]:
     """Return config paths in increasing precedence, with the override last."""
-    paths = [_xdg_config_path(environ, home), repo_root / CONFIG_FILENAME]
+    paths = [path for path in (_xdg_config_path(environ, home),) if path is not None]
+    paths.append(repo_root / CONFIG_FILENAME)
     if override is not None:
         paths.append(override)
     return paths
@@ -114,13 +115,24 @@ def _candidate_paths(
 
 def _xdg_config_path(
     environ: cabc.Mapping[str, str] | None = None, home: Path | None = None
-) -> Path:
-    """Return the user config path under XDG_CONFIG_HOME or the home directory."""
+) -> Path | None:
+    """Return the user config path, or ``None`` when there is no user home.
+
+    ``ProcessSnapshot`` answers an unresolvable home with the empty path. Using
+    that here would turn the user configuration into a relative path resolved
+    against the process working directory, so a file that merely happens to sit
+    under ``.config`` in the repository being tested could disable a gate. The
+    empty path therefore means "no user configuration", not "here".
+    """
     environment = os.environ if environ is None else environ
     config_home = environment.get("XDG_CONFIG_HOME")
     if config_home:
         return Path(config_home) / XDG_CONFIG_SUBPATH
     resolved_home = Path.home() if home is None else home
+    if not resolved_home.parts:
+        # ``Path()`` is ``"."`` as a string, so its emptiness is checked
+        # through its parts rather than its text.
+        return None
     return resolved_home / ".config" / XDG_CONFIG_SUBPATH
 
 

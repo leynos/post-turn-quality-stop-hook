@@ -219,9 +219,10 @@ def _unpushed_preflight(
             outcome="pass",
             error=facts.upstream_error,
             reason="git error",
-            warning=(
-                f"unpushed gate could not resolve the upstream: {facts.upstream_error}"
-            ),
+            # Fixed text: a HookError's message is the Git diagnostic, which
+            # can carry command output or a path. The decision already fails
+            # open for this error, so the warning only needs to say so.
+            warning="unpushed gate could not resolve the upstream",
         )
     if facts.upstream_remote is None or facts.upstream_branch is None:
         return BranchStateGateDecision(
@@ -253,6 +254,12 @@ def _protected_upstream_decision(
         return local_decision
     if not _snapshot_describes_checkout(facts, local_protection):
         return None
+    if not _upstream_matches_snapshot(branch_state, facts):
+        # The branch may have been re-pointed at another upstream after the
+        # facts were collected. Skipping on the snapshot would then protect a
+        # branch that currently tracks something unprotected, and its pending
+        # commits would never be checked, so the gate decides normally.
+        return None
     return _protected_branch_skip_decision(
         gate,
         BranchProtectionCheck(
@@ -261,6 +268,18 @@ def _protected_upstream_decision(
         ),
         "upstream",
     )
+
+
+def _upstream_matches_snapshot(branch_state: BranchState, facts: GitFacts) -> bool:
+    """Whether the checkout still tracks the upstream the snapshot recorded.
+
+    A failed or unreadable answer is treated as a mismatch: the protection
+    this guards must not be applied on a snapshot that cannot be shown to
+    describe the current checkout. A URL-valued upstream has no tracking ref in
+    either answer, so both sides being ``None`` is a match.
+    """
+    current, err = branch_state.upstream_ref()
+    return err is None and current == facts.upstream_ref
 
 
 def _snapshot_describes_checkout(
@@ -301,9 +320,10 @@ def unpushed_commits_gate(
             outcome="pass",
             error=refresh.error,
             reason="git error",
+            # The label is derived from the configured remote and is safe; the
+            # error's own text is Git output, which this channel must not carry.
             warning=(
-                "unpushed gate could not verify the upstream "
-                f"{upstream_label(refresh)}: {refresh.error}"
+                f"unpushed gate could not verify the upstream {upstream_label(refresh)}"
             ),
         )
     if not refresh.ahead:
@@ -731,13 +751,13 @@ def _capture_checkout(branch_state: BranchState) -> _PrCheckout | None:
 def _checkout_is(branch_state: BranchState, checkout: _PrCheckout) -> bool:
     """Whether the captured branch and commit are still checked out.
 
-    The branch is read again after the commit comparison. A checkout that
-    switches between those reads could otherwise be accepted whenever the
-    captured branch and the new one happen to name the same commit, letting the
-    gate block for a branch the worktree has already left. Treating a missing
-    or different second answer as a failed check makes that race fail closed.
+    The pair is read twice, and both reads must name the captured pair. A
+    single read cannot rule out a checkout that moves between the branch and
+    the commit query: another Git process can advance the branch after the
+    first answer and before the second, and one comparison would then accept
+    a branch the worktree has already left. Requiring the whole pair twice
+    makes that race fail closed, at the cost of one extra query per gate.
     """
     if _capture_checkout(branch_state) != checkout:
         return False
-    branch, _err = branch_state.current_branch()
-    return branch == checkout.branch
+    return _capture_checkout(branch_state) == checkout

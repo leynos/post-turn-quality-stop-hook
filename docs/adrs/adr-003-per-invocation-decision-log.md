@@ -105,8 +105,8 @@ window, is in [the users' guide](../users-guide.md).
 - **Log to standard error.** Rejected: standard error is shared with build
   output, is bounded by the harness's capture, and cannot be read back as
   discrete records. A truncated stream cannot tell a passing run from a killed
-  one. The issue that tracked stderr logging (#11) is superseded by this
-  decision.
+  one. This decision answers the same need that issue #11 tracked, so that
+  issue is closed by it rather than left open as separate work.
 - **Gate the log behind a `POST_TURN_DEBUG` variable.** Rejected: a debug
   switch is off exactly when the evidence is needed, which is after an
   unexplained block. It also splits the two code paths, so the debug path is

@@ -130,7 +130,11 @@ def command_launched(result: subprocess.CompletedProcess[str]) -> bool:
     :class:`LaunchedProcess` came from somewhere else and is taken at its word,
     while a synthetic one reports its ``launched`` flag.
     """
-    return not isinstance(result, LaunchedProcess) or result.launched
+    match result:
+        case LaunchedProcess(launched=launched):
+            return launched
+        case _:
+            return True
 
 
 def is_executable_available(

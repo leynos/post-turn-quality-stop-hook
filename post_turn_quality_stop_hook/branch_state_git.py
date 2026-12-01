@@ -98,6 +98,10 @@ class GitBranchState:
         """Return whether one commit is an ancestor of another."""
         return git.is_ancestor(self.repo, ancestor, descendant)
 
+    def upstream_ref(self) -> tuple[str | None, HookError | None]:
+        """Return the checked-out branch's configured upstream ref."""
+        return git.get_upstream_ref(self.repo)
+
     def remote_url(self, remote: str) -> tuple[str | None, HookError | None]:
         """Return the configured URL of ``remote``."""
         return git.remote_url(self.repo, remote)
