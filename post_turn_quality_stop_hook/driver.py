@@ -15,7 +15,7 @@ from post_turn_quality_stop_hook.exhaustion import (
 )
 from post_turn_quality_stop_hook.launch_status import LAUNCH_FAILURE_STATUS
 from post_turn_quality_stop_hook.process import (
-    LaunchedProcess,
+    command_launched,
     is_executable_available,
     run,
 )
@@ -321,19 +321,13 @@ def get_netsuke_targets(
         # carries the launch-failure status rather than a child status. The
         # operating system's own ``filename`` names the element that failed,
         # which is either the executable or the working directory.
-        failed = exc.filename
-        if failed is not None and failed == str(repo):
-            detail = f"{repo} could not be used as the working directory: {exc}"
-        elif failed is not None:
-            detail = f"{failed} cannot be executed: {exc}"
-        else:
-            detail = f"{executable} could not be launched: {exc}"
+        detail = _launch_failure_detail(exc, repo, executable)
         return TargetEnumeration(
             available=hook_error("get_netsuke_targets", detail),
             launched=False,
         )
 
-    launched = not (isinstance(p, LaunchedProcess) and not p.launched)
+    launched = command_launched(p)
     if p.returncode != 0:
         combined = f"{p.stderr.strip()}\n{p.stdout.strip()}".strip()
         return TargetEnumeration(
@@ -383,6 +377,22 @@ def get_build_targets(
     if driver.name == "netsuke":
         return get_netsuke_targets(repo, driver.executable, environ=environ, home=home)
     return get_make_targets(repo)
+
+
+def _launch_failure_detail(exc: OSError, repo: Path, executable: str) -> str:
+    """Return the explanation for a launch that never produced a child.
+
+    ``execve`` names the element that failed in ``filename``, which is either
+    the executable or the working directory. The three cases are distinct
+    because the operator's next step differs: a refused working directory is
+    not a missing tool.
+    """
+    failed = exc.filename
+    if failed is not None and failed == str(repo):
+        return f"{repo} could not be used as the working directory: {exc}"
+    if failed is not None:
+        return f"{failed} cannot be executed: {exc}"
+    return f"{executable} could not be launched: {exc}"
 
 
 def _driver_error(driver: BuildDriver, *, reason: str) -> HookError:

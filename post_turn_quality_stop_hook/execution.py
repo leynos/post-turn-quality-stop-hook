@@ -13,7 +13,7 @@ from post_turn_quality_stop_hook.exhaustion import (
     streams_report_exhaustion,
     strip_ansi,
 )
-from post_turn_quality_stop_hook.process import LaunchedProcess, run
+from post_turn_quality_stop_hook.process import command_launched, run
 from post_turn_quality_stop_hook.quality_policy import (
     BuildTargetRequest,
     CommandResult,
@@ -103,16 +103,19 @@ def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its li
     cmd = build_command(request.driver, request.targets)
     try:
         p = run(cmd, repo, environ=environ, home=home)
-    except FileNotFoundError as exc:
-        # ``launched`` keeps this apart from a child that started and exited
-        # with 127 itself. Both keep the exit code; only the unstarted group is
+    except OSError as exc:
+        # Every launch failure is reported the same way, not only a missing
+        # executable: an executable that loses its execute bit raises
+        # ``PermissionError``, and one without a usable interpreter raises
+        # ``ENOEXEC``. ``launched`` keeps all of these apart from a child that
+        # started and exited with 127 itself, and only the unstarted group is
         # excluded from the targets a record reports as run.
         return CommandResult(
             kind=request.kind,
             cmd=" ".join(cmd),
             exit_code=127,
             stdout="",
-            stderr=f"{request.driver.executable} not found on PATH: {exc}",
+            stderr=f"{request.driver.executable} could not be started: {exc}",
             launched=False,
             targets=tuple(request.targets),
         )
@@ -132,7 +135,7 @@ def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its li
         # ``run`` answers a launch failure with a synthetic result as well, so
         # the flag is carried through rather than assumed. Anything that is not
         # one of those results started.
-        launched=not isinstance(p, LaunchedProcess) or p.launched,
+        launched=command_launched(p),
     )
 
 

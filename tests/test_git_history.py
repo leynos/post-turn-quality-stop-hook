@@ -7,8 +7,11 @@ import typing as typ
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from post_turn_quality_stop_hook import git as git_mod
 from post_turn_quality_stop_hook import process as process_mod
+from post_turn_quality_stop_hook.errors import HookError
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -270,6 +273,40 @@ class TestIsAncestor:
         assert ancestor is None
         assert err is not None, "another status must explain itself"
         assert "fatal: bad revision" in str(err)
+
+
+class TestLaunchFailures:
+    """Every history query answers a launch failure instead of raising.
+
+    Git can become unavailable after preparation, for example when the
+    executable loses its execute bit. Each query returns an undetermined
+    answer so the gate that asked records a skip rather than crashing.
+    """
+
+    @pytest.mark.parametrize(
+        ("call", "operation"),
+        [
+            (lambda: git_mod.merge_base(REPO, "origin/main"), "merge_base"),
+            (lambda: git_mod.head_commit(REPO), "head_commit"),
+            (
+                lambda: git_mod.is_ancestor(REPO, "base", "HEAD"),
+                "is_ancestor",
+            ),
+        ],
+        ids=["merge-base", "head-commit", "is-ancestor"],
+    )
+    def test_a_launch_oserror_is_reported(
+        self, call: typ.Callable[[], tuple[object, object]], operation: str
+    ) -> None:
+        """A PermissionError becomes a HookError naming the operation."""
+        with mock.patch.object(
+            git_mod, "run", side_effect=PermissionError(13, "Permission denied")
+        ):
+            value, err = call()
+
+        assert value is None, "a query that never ran has no answer"
+        assert isinstance(err, HookError), f"expected a HookError, got {err!r}"
+        assert err.operation == operation
 
 
 class TestEnsureRemoteBranchRef:

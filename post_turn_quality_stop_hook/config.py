@@ -177,9 +177,20 @@ def _read_config_text(path: Path) -> str:
             if not chunk:
                 break
             chunks.append(chunk)
-        return b"".join(chunks).decode("utf-8")
+        return _universal_newlines(b"".join(chunks).decode("utf-8"))
     finally:
         os.close(descriptor)
+
+
+def _universal_newlines(text: str) -> str:
+    """Translate the line endings a text-mode read would have translated.
+
+    The POSIX path reads bytes, so it never passes through the newline
+    translation ``Path.read_text`` applies. A file whose lines end in a lone
+    carriage return therefore used to load and would now reach ``tomllib``
+    unchanged. Translating here keeps both paths accepting the same files.
+    """
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _validate_keys(data: dict[str, object], path: Path) -> None:

@@ -177,13 +177,23 @@ class DecisionLog:
         with self._terminal_commit():
             if self._started:
                 return
-            self._write_record({
-                "record_type": "start",
-                "hook_version": HOOK_VERSION,
-                "start_dir": self._start_dir,
-                "base_ref": self._base_ref,
-            })
+            # Claim before appending, for the same reason the terminal record
+            # claims before its append: a signal accepted by another thread is
+            # dispatched on this one at a bytecode boundary, and its
+            # ``finish`` calls ``write_start`` again. Claiming first makes that
+            # re-entrant call a no-op instead of a second ``start``. A failed
+            # append releases the claim so a later attempt can still record.
             self._started = True
+            try:
+                self._write_record({
+                    "record_type": "start",
+                    "hook_version": HOOK_VERSION,
+                    "start_dir": self._start_dir,
+                    "base_ref": self._base_ref,
+                })
+            except BaseException:
+                self._started = False
+                raise
 
     def disable(self) -> None:
         """Stop writing records after a later configuration opt-out.
@@ -316,11 +326,18 @@ class DecisionLog:
         finally:
             duration = _elapsed_ms(started, self._clock.monotonic())
             self._run.stage_finished(name, duration)
-            self._write_progress({
-                "event": "stage_finish",
-                "stage": name,
-                "duration_ms": duration,
-            })
+            # A signal can deliver the terminal record while this stage is
+            # unwinding: the handler writes ``interrupted`` and the resulting
+            # exception runs this block. Progress after a terminal record
+            # would leave the log ending in a stage event, so the terminal
+            # record stays last. The duration is still kept in the run's own
+            # stage facts, which the record carries only if it is written.
+            if not (self._delivered or self._disabled):
+                self._write_progress({
+                    "event": "stage_finish",
+                    "stage": name,
+                    "duration_ms": duration,
+                })
 
     def command_start(self, kind: str, cmd: str, targets: list[str]) -> CommandProgress:
         """Record that a build command is about to start."""

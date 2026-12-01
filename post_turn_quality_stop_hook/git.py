@@ -394,6 +394,20 @@ def ensure_base_ref[TokenT](  # ruff:ignore[too-many-arguments]  # repo, base re
     return True, None, False
 
 
+def _launch_failure(operation: str, command: str, exc: OSError) -> HookError:
+    """Return the failure a query reports when Git could not be started.
+
+    ``run`` normally answers a launch failure with a synthetic result, but a
+    query that calls it can also see the ``OSError`` itself: an executable that
+    lost its execute bit raises ``PermissionError``. Either way the caller must
+    receive an undetermined answer rather than an exception, because none of
+    these queries decides anything by raising.
+    """
+    return hook_error(
+        operation, f"{command} could not be started: {exc.strerror or exc}"
+    )
+
+
 def merge_base(
     repo: Path, base_ref: str, *, commit: str = "HEAD"
 ) -> tuple[str | None, HookError | None]:
@@ -416,7 +430,11 @@ def merge_base(
         Merge-base commit hash and hook error, if any.
 
     """
-    p = run(["git", "merge-base", base_ref, commit], repo)
+    command = f"git merge-base {base_ref} {commit}"
+    try:
+        p = run(["git", "merge-base", base_ref, commit], repo)
+    except OSError as exc:
+        return None, _launch_failure("merge_base", command, exc)
     if p.returncode != 0:
         error_output = p.stderr.strip() or p.stdout.strip()
         return (
@@ -477,7 +495,12 @@ def head_commit(repo: Path) -> tuple[str | None, HookError | None]:
         Commit hash and no error on success, or ``(None, error)`` on failure.
 
     """
-    p = run(["git", "rev-parse", "--verify", "HEAD^{commit}"], repo)
+    try:
+        p = run(["git", "rev-parse", "--verify", "HEAD^{commit}"], repo)
+    except OSError as exc:
+        return None, _launch_failure(
+            "head_commit", "git rev-parse --verify HEAD^{commit}", exc
+        )
     if p.returncode != 0:
         error_output = p.stderr.strip() or p.stdout.strip()
         return None, hook_error(
@@ -542,7 +565,10 @@ def is_ancestor(
         when it is not, and ``(None, error)`` on Git errors.
 
     """
-    p = run(["git", "merge-base", "--is-ancestor", ancestor, descendant], repo)
+    try:
+        p = run(["git", "merge-base", "--is-ancestor", ancestor, descendant], repo)
+    except OSError as exc:
+        return None, _launch_failure("is_ancestor", "git merge-base --is-ancestor", exc)
     if isinstance(p, LaunchedProcess) and not p.launched:
         # A synthetic launch failure carries status 1, which a launched
         # ``--is-ancestor`` uses to report "not an ancestor". Reading it here

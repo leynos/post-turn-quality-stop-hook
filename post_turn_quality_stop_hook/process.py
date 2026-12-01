@@ -121,6 +121,18 @@ def _subprocess_env(
     return env
 
 
+def command_launched(result: subprocess.CompletedProcess[str]) -> bool:
+    """Return whether ``result`` describes a command that actually started.
+
+    ``run`` answers a launch failure with a synthetic result whose status is
+    ``1``. Every caller that records whether a command ran needs the same
+    answer, so the rule lives here once: a result that is not a
+    :class:`LaunchedProcess` came from somewhere else and is taken at its word,
+    while a synthetic one reports its ``launched`` flag.
+    """
+    return not isinstance(result, LaunchedProcess) or result.launched
+
+
 def is_executable_available(
     executable: str,
     *,

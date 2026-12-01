@@ -732,7 +732,26 @@ class TestRecords:  # ruff:ignore[too-many-public-methods]  # one case per docum
         assert not stale.exists(), "a fourteen-day window removes the stale file"
         assert recent.exists(), "a fourteen-day window keeps yesterday's file"
 
+        # The window is a property of the log directory, because every
+        # repository writes to the same one: a run cannot shrink a window a
+        # wider run recorded, or it would delete files that run asked to keep.
         log.retention.apply(0)
+        assert recent.exists(), (
+            "a narrower window must not override the recorded fourteen days"
+        )
+
+    def test_a_zero_day_window_keeps_only_todays_file(self, tmp_path: Path) -> None:
+        """With nothing wider recorded, a zero-day window expires yesterday."""
+        state_home = tmp_path / "state"
+        log_dir = log_mod.log_directory(state_home)
+        log_dir.mkdir(parents=True)
+        today = dt.datetime.now(dt.UTC).date()
+        recent = log_dir / f"hook-{today - dt.timedelta(days=1)}.jsonl"
+        recent.write_text(_log_line(), encoding="utf-8")
+
+        log = _make_log(_settings(tmp_path))
+        log.retention.apply(0)
+
         assert not recent.exists(), "a zero-day window keeps only today's file"
 
 

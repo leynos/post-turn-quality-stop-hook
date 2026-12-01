@@ -14,6 +14,7 @@ import datetime as dt
 import json
 import typing as typ
 
+import pytest
 from hook_support import (
     GeneratedLogState,
     daily_log_states,
@@ -262,6 +263,7 @@ def test_a_carriage_return_in_the_state_directory_writes_nothing(
     assert VISIBLE_WARNING in logged.stderr
 
 
+@pytest.mark.timeout(120)
 @settings(
     max_examples=8,
     deadline=None,

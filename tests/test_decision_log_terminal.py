@@ -113,6 +113,61 @@ def test_a_reentrant_finish_during_the_commit_writes_one_terminal_record() -> No
     )
 
 
+def test_a_signal_during_the_start_append_writes_one_start_record() -> None:
+    """A re-entrant ``finish`` cannot append a second start record.
+
+    The claim is published before the append, so a handler dispatched between
+    them finds the start already claimed; without the claim it would append a
+    second ``start`` and the run would hold two.
+    """
+    log: DecisionLog | None = None
+    records: list[dict[str, object]] = []
+
+    class _ReentrantStartSink:
+        """Call ``record_signal`` from inside the start append, once."""
+
+        def __init__(self) -> None:
+            """Start with the callback not yet run."""
+            self._ran = False
+
+        def write(self, record: cabc.Mapping[str, object]) -> None:
+            """Keep the record, re-entering only from the start append."""
+            records.append(dict(record))
+            if record["record_type"] == "start" and not self._ran:
+                self._ran = True
+                assert log is not None, "the log must exist before the handler runs"
+                log.record_signal(signal.SIGTERM)
+
+        def prune(self, today: object, retention_days: int) -> None:
+            """Succeed without pruning."""
+            del today, retention_days
+
+    log = _log(_ReentrantStartSink())
+    log.write_start()
+
+    starts = [record for record in records if record["record_type"] == "start"]
+    assert len(starts) == 1, f"one invocation must hold one start, got {starts!r}"
+
+
+def test_no_progress_follows_an_interrupted_finish() -> None:
+    """A stage that unwinds after the terminal record writes nothing more.
+
+    A signal during a stage writes ``interrupted`` and then raises; the
+    stage's ``finally`` runs afterwards. Appending ``stage_finish`` there would
+    leave the log ending in a progress record instead of the terminal one.
+    """
+    sink = _InterleavingSink(after_first_write=lambda: None)
+    log = _log(sink)
+    log.write_start()
+
+    with log.stage("input"):
+        log.record_signal(signal.SIGINT)
+
+    assert sink.records[-1]["record_type"] == "finish", (
+        f"the terminal record must stay last, got {sink.records[-1]!r}"
+    )
+
+
 def test_a_signal_before_the_record_still_records_an_interruption() -> None:
     """The claim only covers delivery; an earlier signal is still recorded."""
     sink = _InterleavingSink(after_first_write=lambda: None)

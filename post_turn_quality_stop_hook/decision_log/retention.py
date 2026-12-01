@@ -98,11 +98,20 @@ def prune_old_logs(  # ruff:ignore[too-many-arguments]  # directory, window, dat
     is the one named factory that supplies the real Git defaults.
 
     """
-    cutoff = _retention_cutoff(retention_days, today)
-    if cutoff is None:
+    if retention_days < 0:
+        # A negative window is not a request to keep nothing; the settings
+        # layer never produces one, and treating it as zero would delete files.
+        return 0
+    if _retention_cutoff(retention_days, today) is None:
         return 0
     candidates = _scan_log_dir(log_dir, on_error)
     if candidates is None:
+        return 0
+    window = _directory_window(log_dir, retention_days, on_error)
+    if window is None:
+        return 0
+    cutoff = _retention_cutoff(window, today)
+    if cutoff is None:
         return 0
     # Bind the ownership rules once so the deletion loop takes a single
     # predicate rather than growing a parameter per rule.
@@ -138,6 +147,66 @@ def _opened_directory(log_dir: Path) -> cabc.Iterator[int | None]:
         return
     try:
         yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+#: Marker naming the widest retention window this directory has been told to
+#: keep. The log directory is shared by every repository a user runs the hook
+#: in, while the window is configured per repository, so a run in one
+#: repository must not delete a file another repository asked to keep.
+_WINDOW_MARKER = ".retention-days"
+
+
+def _directory_window(
+    log_dir: Path,
+    retention_days: int,
+    on_error: cabc.Callable[[str], None] | None,
+) -> int | None:
+    """Return the window this sweep may use, or ``None`` to skip it.
+
+    The effective window is the wider of this run's configured window and the
+    widest one recorded in the directory. A run whose window is wider records
+    it first; if that record cannot be written the sweep is skipped, because
+    pruning with the narrower window could delete a file the wider promise
+    covers. A narrower run still prunes with the recorded window, which is what
+    keeps the directory bounded.
+    """
+    recorded = _read_window(log_dir)
+    if retention_days <= recorded:
+        return recorded
+    try:
+        _write_window(log_dir, retention_days)
+    except OSError:
+        if on_error is not None:
+            on_error("could not record the decision-log retention window")
+        return None
+    return retention_days
+
+
+def _read_window(log_dir: Path) -> int:
+    """Return the widest recorded window, or ``0`` when none is usable."""
+    try:
+        raw = (log_dir / _WINDOW_MARKER).read_text(encoding="ascii").strip()
+    except OSError, UnicodeDecodeError:
+        return 0
+    try:
+        value = int(raw)
+    except ValueError:
+        return 0
+    return max(value, 0)
+
+
+def _write_window(log_dir: Path, retention_days: int) -> None:
+    """Record a wider window without replacing another run's wider value."""
+    path = log_dir / _WINDOW_MARKER
+    descriptor = os.open(
+        path,
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    try:
+        os.write(descriptor, f"{retention_days}\n".encode("ascii"))
     finally:
         os.close(descriptor)
 

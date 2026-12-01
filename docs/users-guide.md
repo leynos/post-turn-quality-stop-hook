@@ -297,6 +297,18 @@ skips retention: no configuration file was read there, so the user's XDG
 retention setting was never applied, and pruning with the startup default could
 delete a daily file that setting asks the hook to keep. A value of `0` keeps
 the current day's file, and any older file retention is not allowed to delete.
+
+The log directory is shared by every repository a user runs the hook in, while
+`log_retention_days` is configured per repository, so the window is treated as
+a property of the directory. A run records its window in `.retention-days`
+before pruning, and every later sweep uses the widest window recorded there: a
+repository left at the default cannot delete a file another repository asked to
+keep for longer. The narrower setting still applies for as long as nothing
+wider has been recorded, and the window never shrinks back once widened, so `0`
+in a directory that has already recorded `14` keeps fourteen days. If the
+marker cannot be written, that run skips retention rather than pruning with the
+narrower window.
+
 Files without a `hook-YYYY-MM-DD.jsonl` name are left alone, and so are files
 that do not carry the hook's complete record structure: an expired daily file
 is removed only when every line carries the hook's producer marker, a known

@@ -37,6 +37,95 @@ POSIX_ONLY = pytest.mark.skipif(
 )
 
 
+class TestSharedDirectoryWindow:
+    """One repository's narrower window cannot delete another's file.
+
+    Every repository a user runs the hook in writes to the same XDG log
+    directory, while the retention window is configured per repository. The
+    widest window the directory has been told to keep is therefore the one a
+    sweep may use.
+    """
+
+    def test_a_narrower_run_keeps_a_file_a_wider_run_asked_for(
+        self, tmp_path: Path
+    ) -> None:
+        """A 14-day run keeps a 30-day-old file a 90-day run recorded."""
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        today = dt.date(2026, 11, 6)
+        older = log_dir / "hook-2026-10-07.jsonl"
+        older.write_text(_log_line(), encoding="utf-8")
+        # A 90-day run has already recorded its window in this directory.
+        wide = 90
+        retention_mod._write_window(log_dir, wide)
+
+        narrow = 14
+        removed = prune_old_logs(
+            log_dir,
+            narrow,
+            today=today,
+            is_tracked=lambda _path: False,
+            is_tracked_entry=lambda _path: False,
+            in_worktree=lambda _path: False,
+            is_ignored=lambda _path: False,
+        )
+
+        assert removed == 0, "a narrower run must not delete the wider window's file"
+        assert older.exists(), "the file the wider window covers must stay"
+
+    def test_a_wider_run_records_its_window(self, tmp_path: Path) -> None:
+        """The first wide run records the window later runs must respect."""
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        today = dt.date(2026, 11, 6)
+
+        prune_old_logs(
+            log_dir,
+            90,
+            today=today,
+            is_tracked=lambda _path: False,
+            is_tracked_entry=lambda _path: False,
+            in_worktree=lambda _path: False,
+            is_ignored=lambda _path: False,
+        )
+
+        wide = 90
+        assert retention_mod._read_window(log_dir) == wide
+
+    def test_a_window_that_cannot_be_recorded_skips_pruning(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Pruning with the narrower window could delete what the wider covers."""
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        today = dt.date(2026, 11, 6)
+        victim = log_dir / "hook-2026-09-01.jsonl"
+        victim.write_text(_log_line(), encoding="utf-8")
+        errors: list[str] = []
+
+        def fail(*_args: object, **_kwargs: object) -> int:
+            """Refuse to create the marker."""
+            message = "the marker cannot be written"
+            raise OSError(message)
+
+        monkeypatch.setattr(retention_mod.os, "open", fail)
+
+        removed = prune_old_logs(
+            log_dir,
+            90,
+            today=today,
+            on_error=errors.append,
+            is_tracked=lambda _path: False,
+            is_tracked_entry=lambda _path: False,
+            in_worktree=lambda _path: False,
+            is_ignored=lambda _path: False,
+        )
+
+        assert removed == 0, "an unrecorded wide window must not prune"
+        assert victim.exists(), "the file must survive the skipped sweep"
+        assert errors, "the failure must be reported"
+
+
 class TestRetention:
     """Prune expired daily files."""
 

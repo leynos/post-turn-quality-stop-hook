@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import os
 import signal
+import sys
 import typing as typ
 
 if typ.TYPE_CHECKING:
@@ -73,18 +74,21 @@ class SignalGuard:
 
     def _handle(self, signum: int, _frame: types.FrameType | None) -> None:
         """Record the interruption and re-raise the signal."""
+        is_interrupt = signum == getattr(signal, "SIGINT", None)
         try:
             self._on_signal(signum)
         finally:
+            if is_interrupt and sys.platform == "win32":
+                # ``os.kill`` on Windows calls ``TerminateProcess``, which ends
+                # the process without running any Python handler. Raising the
+                # interrupt here is what preserves the unwinding that lets a
+                # build child be terminated and reaped.
+                raise KeyboardInterrupt
             # SIGINT must unwind through ``subprocess.run`` so a build child is
             # terminated and reaped. Forcing ``SIG_DFL`` exits immediately and
             # orphans that child, so restore Python's default interrupt handler
             # instead. Other signals keep forcing the default disposition.
-            handler = (
-                signal.default_int_handler
-                if signum == getattr(signal, "SIGINT", None)
-                else signal.SIG_DFL
-            )
+            handler = signal.default_int_handler if is_interrupt else signal.SIG_DFL
             with contextlib.suppress(ValueError, OSError):
                 signal.signal(signum, handler)
             os.kill(os.getpid(), signum)

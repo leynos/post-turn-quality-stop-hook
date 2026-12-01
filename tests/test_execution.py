@@ -171,26 +171,37 @@ class TestRunBuildTargets:
         assert result.exit_code == 0, f"expected exit_code 0 but got {result.exit_code}"
         assert result.cmd == "", f"expected empty cmd but got {result.cmd!r}"
 
-    def test_handles_file_not_found(self) -> None:
-        """FileNotFoundError from run -> exit_code 127, error in stderr."""
+    @pytest.mark.parametrize(
+        "launch_error",
+        [
+            FileNotFoundError(2, "No such file or directory", "make"),
+            PermissionError(13, "Permission denied", "make"),
+            OSError(8, "Exec format error", "make"),
+        ],
+        ids=["missing", "not-executable", "bad-format"],
+    )
+    def test_handles_a_launch_failure(self, launch_error: OSError) -> None:
+        """Any launch OSError -> exit_code 127, a reason in stderr, unlaunched.
+
+        A selected executable can disappear, lose its execute bit, or have no
+        usable interpreter between the driver probe and the launch. All three
+        mean the command never ran, so all three must be reported the same way
+        rather than escaping to the caller.
+        """
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
         request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"])
-        with mock.patch.object(
-            exec_mod,
-            "run",
-            side_effect=FileNotFoundError(2, "No such file or directory", "make"),
-        ):
+        with mock.patch.object(exec_mod, "run", side_effect=launch_error):
             result = exec_mod.run_build_targets(REPO, request, 12000)
         enoent_exit = 127
         assert result.exit_code == enoent_exit, (
             f"expected exit_code {enoent_exit} but got {result.exit_code}"
         )
-        assert "make not found" in result.stderr, (
-            f"expected not-found error but got {result.stderr!r}"
+        assert "make could not be started" in result.stderr, (
+            f"expected a launch-failure reason but got {result.stderr!r}"
         )
         assert result.launched is False, (
-            "a missing executable must be marked unlaunched so it is not "
-            "reported as a run target"
+            "an executable that never started must be marked unlaunched so it "
+            "is not reported as a run target"
         )
 
     def test_a_child_that_exits_127_is_still_launched(self) -> None:

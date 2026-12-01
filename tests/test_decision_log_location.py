@@ -22,6 +22,7 @@ from post_turn_quality_stop_hook import decision_log as log_mod
 # The concrete sink and appender are adapters, exported separately from
 # the decision log's domain-facing names.
 from post_turn_quality_stop_hook.decision_log import adapters as adapters_mod
+from post_turn_quality_stop_hook.decision_log import retention as retention_mod
 from post_turn_quality_stop_hook.decision_log.composition import location_queries
 from post_turn_quality_stop_hook.decision_log.ownership import DescriptorOwnership
 from post_turn_quality_stop_hook.diagnostics import warn
@@ -393,7 +394,13 @@ class TestLogLocation:
         refused.prune(dt.date(2026, 11, 6), retention_days=1)
 
         assert expired.exists(), "a refused run must not delete anything"
-        assert sorted(path.name for path in log_dir.iterdir()) == [expired.name]
+        # The permitted sweep above recorded the retention window; that marker
+        # is the only entry a refused run may leave behind, because it writes
+        # nothing at all.
+        assert sorted(path.name for path in log_dir.iterdir()) == sorted([
+            expired.name,
+            retention_mod._WINDOW_MARKER,
+        ])
         assert VISIBLE_WARNING in capsys.readouterr().err
 
 

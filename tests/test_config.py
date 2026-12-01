@@ -7,6 +7,7 @@ import select
 import sys
 import threading
 import time
+import tomllib
 import typing as typ
 
 if typ.TYPE_CHECKING:
@@ -452,3 +453,22 @@ def test_a_regular_config_file_reads_normally(tmp_path: Path) -> None:
     path.write_text("log_enabled = false\n", encoding="utf-8")
 
     assert config_mod._read_config_text(path) == "log_enabled = false\n"
+
+
+def test_a_lone_carriage_return_still_separates_lines(tmp_path: Path) -> None:
+    r"""The byte-reading path keeps the newline translation a text read does.
+
+    ``Path.read_text`` translates ``\r`` to ``\n``; the polling reader works
+    on bytes, so it must translate too, or a file that loaded before the
+    polling change would now be rejected by ``tomllib``.
+    """
+    path = tmp_path / "config.toml"
+    path.write_bytes(b"log_enabled = false\rlog_retention_days = 3\r\n")
+
+    text = config_mod._read_config_text(path)
+
+    assert text == "log_enabled = false\nlog_retention_days = 3\n"
+    assert tomllib.loads(text) == {
+        "log_enabled": False,
+        "log_retention_days": 3,
+    }
