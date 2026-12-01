@@ -101,6 +101,68 @@ class TestStateRoot:
         assert root == expected
 
 
+def _refuse_unlink(*_args: object, **_kwargs: object) -> None:
+    """Fail every deletion, forcing ``erase_streak``'s in-place fallback."""
+    message = "operation not permitted"
+    raise OSError(errno.EPERM, message)
+
+
+def _parked_zero_write(
+    record: Path, mid_write: threading.Event, release_write: threading.Event
+) -> typ.Callable[..., int]:
+    """Return a ``Path.write_text`` replacement for the zeroing write.
+
+    The write stops halfway through the JSON, signals ``mid_write``, and
+    waits for ``release_write``. The file therefore holds a partial record
+    for as long as the test needs.
+    """
+    real_write_text = Path.write_text
+
+    def parked(
+        self: Path, data: str, encoding: str | None = None, **kwargs: str | None
+    ) -> int:
+        """Park the zeroing write halfway so a reader could see it."""
+        if self == record and '"consecutive_failures": 0' in data:
+            with self.open("w", encoding="utf-8") as handle:
+                handle.write('{"consecutive_failures": ')
+                handle.flush()
+                mid_write.set()
+                release_write.wait(timeout=5)
+                handle.write("0}")
+            return len(data)
+        return real_write_text(self, data, encoding, **kwargs)
+
+    return parked
+
+
+def _signalling_acquire(
+    reader_ident: list[int], reached: threading.Event
+) -> typ.Callable[[typ.BinaryIO], None]:
+    """Return an ``_acquire`` replacement that signals for the reader.
+
+    The signal fires from inside the lock-acquisition path, so a reader that
+    has signalled has provably reached the lock rather than merely started.
+    """
+    real_acquire = ss._acquire
+
+    def signal(handle: typ.BinaryIO) -> None:
+        """Signal when the reader reaches the lock, then acquire it."""
+        if reader_ident and threading.get_ident() == reader_ident[0]:
+            reached.set()
+        real_acquire(handle)
+
+    return signal
+
+
+def _load_for(store: ss.FileStreakStore, reader_ident: list[int]) -> object:
+    """Load a streak for the reader thread, recording its identity first."""
+    reader_ident.append(threading.get_ident())
+    try:
+        return store.load(STREAK)
+    except BaseException as exc:  # noqa: BLE001 - recorded for assertion
+        return exc
+
+
 class TestStreakFile:
     """Read and write one streak file."""
 
@@ -346,58 +408,41 @@ class TestFileStreakStore:
         The reset is parked halfway through overwriting the file, with the
         lock held. A load that took no lock would read the partial JSON and
         fail; one that takes the lock waits and returns the completed zero.
+
+        The reader signals from inside its lock-acquisition path, so it has
+        provably reached the lock before the blocking assertion runs; the test
+        fails outright when the read lock is removed.
         """
         store = ss.FileStreakStore(tmp_path / "state")
         ss.write_streak(store.path_for(STREAK), LIMIT)
 
         mid_write = threading.Event()
         release_write = threading.Event()
-        reader_started = threading.Event()
+        reader_reached_lock = threading.Event()
+        reader_ident: list[int] = []
         reader_results: list[object] = []
 
-        real_write_text = Path.write_text
+        monkeypatch.setattr(
+            ss.Path,
+            "write_text",
+            _parked_zero_write(store.path_for(STREAK), mid_write, release_write),
+        )
+        monkeypatch.setattr(ss.Path, "unlink", _refuse_unlink)
+        monkeypatch.setattr(
+            ss, "_acquire", _signalling_acquire(reader_ident, reader_reached_lock)
+        )
 
-        def slow_zero_write(
-            self: Path, data: str, encoding: str | None = None, **kwargs: str | None
-        ) -> int:
-            """Park the zeroing write halfway so a reader could see it."""
-            if self == store.path_for(STREAK) and '"consecutive_failures": 0' in data:
-                with self.open("w", encoding="utf-8") as handle:
-                    handle.write('{"consecutive_failures": ')
-                    handle.flush()
-                    mid_write.set()
-                    release_write.wait(timeout=5)
-                    handle.write("0}")
-                return len(data)
-            return real_write_text(self, data, encoding, **kwargs)
-
-        def refuse_unlink(*_args: object, **_kwargs: object) -> None:
-            """Force the in-place zeroing fallback."""
-            message = "operation not permitted"
-            raise OSError(errno.EPERM, message)
-
-        monkeypatch.setattr(ss.Path, "write_text", slow_zero_write)
-        monkeypatch.setattr(ss.Path, "unlink", refuse_unlink)
-
-        def writer() -> None:
-            """Reset the tripped streak, falling back to the in-place zero."""
-            store.reset_if_tripped(STREAK, LIMIT)
-
-        def reader() -> None:
-            """Load the record while the reset is mid-write."""
-            reader_started.set()
-            try:
-                reader_results.append(store.load(STREAK))
-            except BaseException as exc:  # noqa: BLE001 - recorded for assertion
-                reader_results.append(exc)
-
-        writing = threading.Thread(target=writer)
+        writing = threading.Thread(target=lambda: store.reset_if_tripped(STREAK, LIMIT))
         writing.start()
         assert mid_write.wait(timeout=5), "the reset never reached its write"
 
-        reading = threading.Thread(target=reader)
+        reading = threading.Thread(
+            target=lambda: reader_results.append(_load_for(store, reader_ident))
+        )
         reading.start()
-        assert reader_started.wait(timeout=5), "the reader never started"
+        assert reader_reached_lock.wait(timeout=5), (
+            "the load never reached the lock-acquisition path"
+        )
         reading.join(timeout=0.5)
         assert reading.is_alive(), "the load must wait while the reset holds the lock"
 
