@@ -156,6 +156,32 @@ class TestSharedDirectoryWindow:
             "the narrow run must not replace the wider recorded window"
         )
 
+    def test_a_foreign_staging_entry_is_not_truncated(self, tmp_path: Path) -> None:
+        """The staging name is refused with O_EXCL rather than overwritten."""
+        log_dir = tmp_path / "log"
+        log_dir.mkdir()
+        today = dt.date(2026, 11, 6)
+        staging = log_dir / f"{retention_mod.WINDOW_MARKER}.new"
+        staging.write_text("someone else's data\n", encoding="ascii")
+        errors: list[str] = []
+
+        removed = prune_old_logs(
+            log_dir,
+            90,
+            today=today,
+            on_error=errors.append,
+            is_tracked=lambda _path: False,
+            is_tracked_entry=lambda _path: False,
+            in_worktree=lambda _path: False,
+            is_ignored=lambda _path: False,
+        )
+
+        assert removed == 0
+        assert staging.read_text(encoding="ascii") == "someone else's data\n", (
+            "a pre-existing staging entry must be preserved"
+        )
+        assert errors, "the refusal must be reported"
+
     def test_a_foreign_marker_skips_pruning(self, tmp_path: Path) -> None:
         """A marker this hook did not write is neither used nor overwritten.
 

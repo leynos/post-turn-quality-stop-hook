@@ -211,6 +211,27 @@ class TestRunBuildTargets:
             "is not reported as a run target"
         )
 
+    def test_an_unresolvable_executable_is_a_launch_failure(self) -> None:
+        """Resolution that fails after the probe agreed never falls back.
+
+        Passing a bare name on would let Windows resolve it against the
+        parent's ``PATH``, which is the disagreement the absolute path exists
+        to prevent.
+        """
+        driver = driver_mod.BuildDriver("make", "make", "Makefile")
+        request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"])
+        with (
+            mock.patch.object(exec_mod, "resolve_executable", return_value=None),
+            mock.patch.object(exec_mod, "run") as mock_run,
+        ):
+            result = exec_mod.run_build_targets(REPO, request, 12000)
+
+        mock_run.assert_not_called()
+        launch_failure_exit = 127
+        assert result.launched is False
+        assert result.exit_code == launch_failure_exit
+        assert "could not be started" in result.stderr
+
     def test_a_child_that_exits_127_is_still_launched(self) -> None:
         """Exit code 127 alone does not mean the executable was missing."""
         driver = driver_mod.BuildDriver("make", "make", "Makefile")

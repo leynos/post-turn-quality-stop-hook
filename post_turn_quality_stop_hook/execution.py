@@ -107,10 +107,23 @@ def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its li
 
     # Launch the absolute path the probe resolved, so a Windows child cannot
     # resolve a bare name against a different ``PATH`` than the one supplied.
-    executable = (
-        resolve_executable(request.driver.executable, environ=environ, home=home)
-        or request.driver.executable
+    executable = resolve_executable(
+        request.driver.executable, environ=environ, home=home
     )
+    if executable is None:
+        # The probe said this tool resolves; resolution now disagrees. The
+        # command never ran, so it is reported as a launch failure rather than
+        # falling back to a bare name Windows would resolve against the
+        # parent's ``PATH``.
+        return CommandResult(
+            kind=request.kind,
+            cmd="",
+            exit_code=127,
+            stdout="",
+            stderr=f"{request.driver.executable} could not be started",
+            launched=False,
+            targets=tuple(request.targets),
+        )
     cmd = build_command(
         dataclasses.replace(request.driver, executable=executable), request.targets
     )

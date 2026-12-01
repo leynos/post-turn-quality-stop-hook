@@ -320,10 +320,21 @@ def _replace_window(
         os.write(descriptor, payload)
         return
     temp_name = f"{WINDOW_MARKER}.new"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    # ``O_EXCL`` refuses an existing staging entry rather than truncating it.
+    # The name is this hook's, but a pre-existing entry may hold something
+    # another writer put there, and destroying it is not this sweep's business.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     temp = os.open(temp_name, flags, 0o600, dir_fd=directory)
     try:
-        os.write(temp, f"{retention_days}\n".encode("ascii"))
+        try:
+            os.write(temp, f"{retention_days}\n".encode("ascii"))
+        except OSError:
+            # The staging entry belongs to this run; leaving it would be a
+            # worktree entry the gates could see, so it is removed best effort
+            # before the failure is reported.
+            with contextlib.suppress(OSError):
+                os.unlink(temp_name, dir_fd=directory)
+            raise
     finally:
         os.close(temp)
     os.replace(temp_name, WINDOW_MARKER, src_dir_fd=directory, dst_dir_fd=directory)

@@ -188,7 +188,13 @@ def resolve_executable(
     path = _subprocess_env(environ=resolved, home=available_home).get(
         "PATH", os.defpath
     )
-    return shutil.which(executable, path=path)
+    found = shutil.which(executable, path=path)
+    if found is None:
+        return None
+    # ``which`` returns a relative answer when ``PATH`` names a relative
+    # directory. The launch runs in another working directory, so make the
+    # answer absolute here, against the directory the lookup used.
+    return str(Path(found).absolute())
 
 
 #: Seconds a timed-out command is given to exit after ``SIGTERM`` before the
