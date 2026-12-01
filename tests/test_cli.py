@@ -967,7 +967,7 @@ class TestMain:
         run_stop_checks.assert_called_once_with(
             tmp_path,
             "origin/main",
-            options,
+            mock.ANY,
             mock.ANY,
             branch_gate_ports_for=mock.ANY,
             preparation_for=mock.ANY,
@@ -975,6 +975,16 @@ class TestMain:
             repository_operations_for=hook.GitRepositoryOperations,
             invocation=mock.ANY,
             warn=hook.warn,
+        )
+        # The options handed on carry the captured home, so a quality launch
+        # searches the tool directories of the home the invocation read.
+        passed_options = run_stop_checks.call_args.args[2]
+        assert passed_options.config is config, (
+            "the parsed options must keep the loaded configuration"
+        )
+        assert passed_options.environment_home == Path.home(), (
+            "the captured home must reach the quality pipeline, got "
+            f"{passed_options.environment_home!r}"
         )
 
     def test_main_loads_configuration_from_the_invocation_snapshot(

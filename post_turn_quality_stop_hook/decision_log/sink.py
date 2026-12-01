@@ -144,10 +144,16 @@ class _CreatingPolicy(AppendPolicy):
     undone, and refuses the rest of the run, so retention stays skipped as well.
     """
 
-    def __init__(self, policy: WritePolicy, location: Path) -> None:
+    def __init__(
+        self,
+        policy: WritePolicy,
+        location: Path,
+        on_error: cabc.Callable[[str], None],
+    ) -> None:
         """Wrap ``policy`` for one append made at ``location``."""
         self._policy = policy
         self._location = location
+        self._on_error = on_error
 
     def claim_append(
         self, path: Path, claim: FileClaim, *, created: bool, location: Path
@@ -161,8 +167,14 @@ class _CreatingPolicy(AppendPolicy):
                 # Nothing was written to the file, so it holds nothing this run
                 # needs. Leaving it would add the very worktree entry the
                 # location policy just refused.
-                with contextlib.suppress(OSError):
+                try:
                     self._location.unlink()
+                except OSError:
+                    # The entry could not be removed. The decision is unchanged
+                    # either way, but the operator must know the worktree now
+                    # holds an empty file, so the failure is reported rather
+                    # than suppressed.
+                    self._on_error("could not remove the refused decision-log file")
                 return False
         return self._policy.claim_append(
             path, claim, created=created, location=location
@@ -334,7 +346,7 @@ class JsonlRecordSink:
         """
         if resolved.is_absent:
             return self._policy
-        return _CreatingPolicy(self._policy, resolved.location)
+        return _CreatingPolicy(self._policy, resolved.location, self._on_error)
 
     def prune(self, today: dt.date, retention_days: int) -> PruneReport:
         """Prune expired daily files without affecting hook behaviour.

@@ -156,28 +156,37 @@ class TestSharedDirectoryWindow:
             "the narrow run must not replace the wider recorded window"
         )
 
-    def test_a_short_marker_read_falls_back_to_no_window(self, tmp_path: Path) -> None:
-        """A marker that is not an integer is treated as no recorded window."""
+    def test_a_foreign_marker_skips_pruning(self, tmp_path: Path) -> None:
+        """A marker this hook did not write is neither used nor overwritten.
+
+        The directory is shared, so the entry may belong to something else. It
+        is preserved, the sweep is skipped, and the failure is reported.
+        """
         log_dir = tmp_path / "log"
         log_dir.mkdir()
         marker = log_dir / retention_mod.WINDOW_MARKER
         marker.write_text("garbage\n", encoding="ascii")
-
         expired = log_dir / "hook-2020-01-01.jsonl"
         expired.write_text(_log_line(), encoding="utf-8")
+        errors: list[str] = []
 
         removed = prune_old_logs(
             log_dir,
             1,
             today=dt.date(2026, 11, 6),
+            on_error=errors.append,
             is_tracked=lambda _path: False,
             is_tracked_entry=lambda _path: False,
             in_worktree=lambda _path: False,
             is_ignored=lambda _path: False,
         )
 
-        assert removed == 1, "an unusable marker must not block this run's window"
-        assert not expired.exists()
+        assert removed == 0, "a foreign marker must stop the sweep"
+        assert expired.exists()
+        assert marker.read_text(encoding="ascii") == "garbage\n", (
+            "foreign content must not be overwritten"
+        )
+        assert errors, "the refusal must be reported"
 
     def test_a_window_that_cannot_be_recorded_skips_pruning(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

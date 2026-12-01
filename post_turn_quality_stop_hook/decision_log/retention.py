@@ -102,16 +102,22 @@ def prune_old_logs(  # ruff:ignore[too-many-arguments]  # directory, window, dat
         # A negative window is not a request to keep nothing; the settings
         # layer never produces one, and treating it as zero would delete files.
         return 0
-    if _retention_cutoff(retention_days, today) is None:
-        return 0
     candidates = _scan_log_dir(log_dir, on_error)
     if candidates is None:
         return 0
-    with _window_guard(log_dir, retention_days, on_error) as window:
+    # The directory is opened once and every later step is relative to it, so
+    # the lock, the window update and the sweep all describe one physical
+    # directory even if the configured pathname is replaced meanwhile.
+    with (
+        _opened_directory(log_dir) as directory,
+        _window_guard(log_dir, directory, retention_days, on_error) as window,
+    ):
         if window is None:
             return 0
         cutoff = _retention_cutoff(window, today)
         if cutoff is None:
+            # A window wider than the calendar keeps every file, but it has
+            # still been recorded: a later narrower run must honour it.
             return 0
         return _prune_candidates(
             log_dir,
@@ -122,6 +128,7 @@ def prune_old_logs(  # ruff:ignore[too-many-arguments]  # directory, window, dat
             is_tracked_entry=is_tracked_entry,
             in_worktree=in_worktree,
             is_ignored=is_ignored,
+            directory=directory,
         )
 
 
@@ -135,6 +142,7 @@ def _prune_candidates(  # ruff:ignore[too-many-arguments]  # the directory, wind
     is_tracked_entry: cabc.Callable[[Path], bool | None],
     in_worktree: cabc.Callable[[Path], bool | None],
     is_ignored: cabc.Callable[[Path], bool | None],
+    directory: int | None = None,
 ) -> int:
     """Delete the expired candidates that pass every ownership rule."""
     # Bind the ownership rules once so the deletion loop takes a single
@@ -146,14 +154,29 @@ def _prune_candidates(  # ruff:ignore[too-many-arguments]  # the directory, wind
         in_worktree=in_worktree,
         is_ignored=is_ignored,
     )
-    with _opened_directory(log_dir) as directory:
-        remove = functools.partial(
-            _remove_verified,
-            on_error=on_error,
-            can_delete=can_delete,
-            directory=directory,
-        )
-        return _remove_expired(candidates, cutoff, remove)
+    if directory is None:
+        with _opened_directory(log_dir) as opened:
+            return _prune_with_directory(
+                candidates, cutoff, can_delete, on_error, opened
+            )
+    return _prune_with_directory(candidates, cutoff, can_delete, on_error, directory)
+
+
+def _prune_with_directory(  # ruff:ignore[too-many-arguments,too-many-positional-arguments]  # the candidates, window, ownership predicate, warning sink and directory are distinct.
+    candidates: cabc.Iterable[Path],
+    cutoff: dt.date,
+    can_delete: cabc.Callable[[Path], bool],
+    on_error: cabc.Callable[[str], None] | None,
+    directory: int | None,
+) -> int:
+    """Delete expired candidates using ``directory`` for entry operations."""
+    remove = functools.partial(
+        _remove_verified,
+        on_error=on_error,
+        can_delete=can_delete,
+        directory=directory,
+    )
+    return _remove_expired(candidates, cutoff, remove)
 
 
 @contextlib.contextmanager
@@ -186,8 +209,9 @@ WINDOW_MARKER_LIMIT = 64
 
 
 @contextlib.contextmanager
-def _window_guard(
+def _window_guard(  # ruff:ignore[complex-structure]  # each guard skips the sweep for its own recorded reason.
     log_dir: Path,
+    directory: int | None,
     retention_days: int,
     on_error: cabc.Callable[[str], None] | None,
 ) -> cabc.Iterator[int | None]:
@@ -196,22 +220,18 @@ def _window_guard(
     The lock is held across the read, the maximum update and the pruning
     decision, so two concurrent runs cannot interleave: without it a 14-day
     run that read the marker before a 90-day run wrote it could put ``14``
-    back after ``90`` and then prune against the narrower window. The marker
-    is written through the descriptor the lock was taken on, so a replacement
-    of the name cannot redirect the write.
+    back after ``90`` and then prune against the narrower window. The marker is
+    opened relative to the directory the sweep will use, so a replaced
+    pathname cannot give the lock and the deletion different directories.
 
-    ``None`` means the sweep must be skipped: the wider window could not be
-    recorded, and pruning with the narrower one could delete a file the wider
-    promise covers.
+    ``None`` means the sweep must be skipped. That covers a marker this hook
+    did not write, an unreadable one, and a wider window that could not be
+    recorded: pruning with the narrower window could delete a file the wider
+    promise covers, and overwriting foreign content would destroy whatever put
+    it there.
     """
-    path = log_dir / WINDOW_MARKER
-    try:
-        descriptor = os.open(
-            path,
-            os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
-            0o600,
-        )
-    except OSError:
+    descriptor = _open_marker(directory, log_dir)
+    if descriptor is None:
         if on_error is not None:
             on_error("could not open the decision-log retention marker")
         yield None
@@ -225,9 +245,16 @@ def _window_guard(
             yield None
             return
         recorded = _read_window_descriptor(descriptor)
+        if recorded is None:
+            if on_error is not None:
+                on_error(
+                    "the decision-log retention marker was not written by this hook"
+                )
+            yield None
+            return
         if retention_days > recorded:
             try:
-                _write_window_descriptor(descriptor, retention_days)
+                _replace_window(directory, descriptor, retention_days)
             except OSError:
                 if on_error is not None:
                     on_error("could not record the decision-log retention window")
@@ -239,26 +266,67 @@ def _window_guard(
         os.close(descriptor)
 
 
-def _read_window_descriptor(descriptor: int) -> int:
-    """Return the window recorded in an open marker, or ``0``."""
+def _open_marker(directory: int | None, log_dir: Path) -> int | None:
+    """Open the marker relative to ``directory``, or by path without one."""
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        if directory is not None and platform_support.supports_directory_handles():
+            return os.open(WINDOW_MARKER, flags, 0o600, dir_fd=directory)
+        return os.open(log_dir / WINDOW_MARKER, flags, 0o600)
+    except OSError:
+        return None
+
+
+def _read_window_descriptor(descriptor: int) -> int | None:
+    """Return the recorded window.
+
+    ``0`` means the marker is empty, which is a fresh marker this run created.
+    ``None`` means the content is not something this hook wrote: an unreadable
+    descriptor, undecodable bytes, or text that is not a non-negative integer.
+    The caller must not overwrite that content, so it skips the sweep.
+    """
     try:
         os.lseek(descriptor, 0, os.SEEK_SET)
-        raw = os.read(descriptor, WINDOW_MARKER_LIMIT).decode("ascii").strip()
-    except OSError, UnicodeDecodeError:
+        raw = os.read(descriptor, WINDOW_MARKER_LIMIT)
+    except OSError:
+        return None
+    if not raw.strip():
         return 0
     try:
-        value = int(raw)
+        text = raw.decode("ascii").strip()
+    except UnicodeDecodeError:
+        return None
+    try:
+        value = int(text)
     except ValueError:
-        return 0
-    return max(value, 0)
+        return None
+    return value if value >= 0 else None
 
 
-def _write_window_descriptor(descriptor: int, retention_days: int) -> None:
-    """Replace the open marker's contents with ``retention_days``."""
-    payload = f"{retention_days}\n".encode("ascii")
-    os.lseek(descriptor, 0, os.SEEK_SET)
-    os.ftruncate(descriptor, 0)
-    os.write(descriptor, payload)
+def _replace_window(
+    directory: int | None, descriptor: int, retention_days: int
+) -> None:
+    """Replace the marker's contents atomically.
+
+    The new value is written to a temporary entry and renamed over the marker,
+    so a failure part-way cannot leave the marker truncated: readers see either
+    the old window or the new one. Without a directory handle the write falls
+    back to the locked descriptor, which is the previous behaviour.
+    """
+    if directory is None or not platform_support.supports_directory_handles():
+        payload = f"{retention_days}\n".encode("ascii")
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        os.ftruncate(descriptor, 0)
+        os.write(descriptor, payload)
+        return
+    temp_name = f"{WINDOW_MARKER}.new"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    temp = os.open(temp_name, flags, 0o600, dir_fd=directory)
+    try:
+        os.write(temp, f"{retention_days}\n".encode("ascii"))
+    finally:
+        os.close(temp)
+    os.replace(temp_name, WINDOW_MARKER, src_dir_fd=directory, dst_dir_fd=directory)
 
 
 def _retention_cutoff(retention_days: int, today: dt.date) -> dt.date | None:
@@ -476,9 +544,11 @@ def _entry_identity(path: Path, directory: int | None) -> tuple[int, int] | None
     """
     try:
         if directory is not None and _HAS_DIR_FD:
-            info = os.stat(path.name, dir_fd=directory)
+            # The unlink removes the directory entry, so the identity compared
+            # must be the entry's own, not the target a symbolic link names.
+            info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
         else:
-            info = path.stat()
+            info = path.lstat()
     except OSError:
         return None
     return (info.st_dev, info.st_ino)

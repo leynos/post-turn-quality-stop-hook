@@ -186,6 +186,51 @@ def test_a_signal_in_the_claim_interval_keeps_start_before_finish() -> None:
     )
 
 
+def test_an_interrupted_append_cannot_reopen_the_terminal_claim() -> None:
+    """A write that raises while the record is being appended stays claimed.
+
+    Persistence is uncertain once the append has begun, so a later ``finish``
+    for the same run writes nothing rather than risking a second terminal
+    record.
+    """
+    attempts: list[str] = []
+
+    class _InterruptingSink:
+        """Raise on the first terminal append and keep every record."""
+
+        def __init__(self) -> None:
+            """Start with no records and no interruption yet."""
+            self.records: list[dict[str, object]] = []
+            self._interrupted = False
+
+        def write(self, record: cabc.Mapping[str, object]) -> None:
+            """Fail the first terminal append, then behave normally."""
+            if record["record_type"] == "finish" and not self._interrupted:
+                self._interrupted = True
+                message = "the append was interrupted"
+                raise KeyboardInterrupt(message)
+            self.records.append(dict(record))
+
+        def prune(self, today: object, retention_days: int) -> None:
+            """Succeed without pruning."""
+            del today, retention_days
+
+    sink = _InterruptingSink()
+    log = _log(sink)
+    log.write_start()
+
+    with pytest.raises(KeyboardInterrupt):
+        log.finish(exit_code=0)
+    attempts.append("raised")
+    log.finish(exit_code=0)
+
+    terminal = [record for record in sink.records if record["record_type"] == "finish"]
+    assert attempts == ["raised"]
+    assert terminal == [], (
+        f"an interrupted append must not be retried, got {terminal!r}"
+    )
+
+
 def test_no_progress_follows_an_interrupted_finish() -> None:
     """A stage that unwinds after the terminal record writes nothing more.
 

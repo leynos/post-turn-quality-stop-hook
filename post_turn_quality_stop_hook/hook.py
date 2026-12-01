@@ -557,12 +557,15 @@ def _run_checks(
         config if isinstance(config, Config) else None,
         environ=process.environ,
     )
+    options = dataclasses.replace(options, environment_home=process.home)
     return run_stop_checks(
         start_cwd,
         base_ref,
         options,
         _upstream_source_factory(loaded_config),
-        branch_gate_ports_for=_branch_gate_ports_factory(loaded_config),
+        branch_gate_ports_for=_branch_gate_ports_factory(
+            loaded_config, process=process
+        ),
         preparation_for=GitRepositoryPreparation,
         repository_facts_source=GitRepositoryFactsSource(),
         repository_operations_for=GitRepositoryOperations,
@@ -572,7 +575,7 @@ def _run_checks(
 
 
 def _branch_gate_ports_factory(
-    config: Config,
+    config: Config, *, process: ProcessSnapshot
 ) -> cabc.Callable[[Path], BranchGatePorts]:
     """Bind the branch gates' adapters for the repository preparation resolved.
 
@@ -587,8 +590,14 @@ def _branch_gate_ports_factory(
         return lookup_pr(remote_url, branch, timeout=config.github_timeout_seconds)
 
     def enumerate_targets(repo: Path, driver: BuildDriver) -> TargetAvailability:
-        """Read the declared targets the rebase hint decides from."""
-        return get_build_targets(repo, driver).available
+        """Read the declared targets the rebase hint decides from.
+
+        The invocation snapshot is bound here, so the enumeration and the
+        executable probe that selected the driver search the same ``PATH``.
+        """
+        return get_build_targets(
+            repo, driver, environ=process.environ, home=process.home
+        ).available
 
     def ports_for(repo: Path) -> BranchGatePorts:
         """Return the gate ports bound to ``repo``."""
@@ -699,8 +708,15 @@ def _breaker_store(
         )
         return None
     root = state_root(process.environ, lambda: process.home)
-    repo, _err = repo_root(start_cwd)
-    if repo is not None and root.is_relative_to(repo):
+    try:
+        repo, _err = repo_root(start_cwd)
+    except OSError:
+        # Git could not be started. The location cannot be proven safe, and
+        # the checks themselves report the missing Git; the breaker stays off.
+        return None
+    # Compare physical paths: a symbolic link on either side must not hide that
+    # the state directory is the repository the gates inspect.
+    if repo is not None and root.resolve().is_relative_to(repo.resolve()):
         return None
     return FileStreakStore(root)
 

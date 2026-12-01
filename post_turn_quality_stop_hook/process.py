@@ -159,6 +159,23 @@ def is_executable_available(
     live home, exactly as :func:`run` does for the same caller, so a probe and
     the launch it authorises search the same directories.
     """
+    return resolve_executable(executable, environ=environ, home=home) is not None
+
+
+def resolve_executable(
+    executable: str,
+    *,
+    environ: cabc.Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> str | None:
+    """Return the absolute path a launch should use for ``executable``.
+
+    ``subprocess.run`` resolves a bare name against the *parent's* ``PATH`` on
+    Windows even when a different environment is supplied, so a probe and a
+    launch could disagree about which tool runs. Resolving here, with the same
+    environment the child receives, gives both the one absolute path. A name
+    that already contains a directory is returned unchanged.
+    """
     resolved = os.environ if environ is None else environ
     available_home = home
     is_direct_call = environ is None and not resolved.get("HOME")
@@ -171,7 +188,7 @@ def is_executable_available(
     path = _subprocess_env(environ=resolved, home=available_home).get(
         "PATH", os.defpath
     )
-    return shutil.which(executable, path=path) is not None
+    return shutil.which(executable, path=path)
 
 
 #: Seconds a timed-out command is given to exit after ``SIGTERM`` before the

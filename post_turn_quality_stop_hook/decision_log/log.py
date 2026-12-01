@@ -302,11 +302,12 @@ class DecisionLog:
                 # is stale.
                 return
             self._delivered = True
-            try:
-                self._write_record(record)
-            except BaseException:
-                self._delivered = False
-                raise
+            # The claim is not released when the append raises. Once the write
+            # has begun its persistence is uncertain, so a re-entrant
+            # ``finish`` must not try again: that could append a second
+            # terminal record for one run. Only the "already delivered" answer
+            # matters to the caller, and it is preserved either way.
+            self._write_record(record)
 
     def _write_record(self, record: dict[str, object]) -> None:
         """Append one record with a single ``O_APPEND`` write.

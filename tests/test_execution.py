@@ -110,8 +110,15 @@ class TestRunBuildTargets:
         with mock.patch.object(exec_mod, "run") as mock_run:
             mock_run.return_value = _completed(0, stdout="", stderr="")
             exec_mod.run_build_targets(REPO, request, 12000)
+        # The launch uses the absolute path the probe resolved, so a child
+        # cannot search a different ``PATH`` than the one the probe saw.
         mock_run.assert_called_once_with(
-            ["make", "--no-print-directory", "check-fmt", "lint"],
+            [
+                mock.ANY,
+                "--no-print-directory",
+                "check-fmt",
+                "lint",
+            ],
             REPO,
             environ=None,
             home=None,
@@ -125,7 +132,7 @@ class TestRunBuildTargets:
             mock_run.return_value = _completed(0, stdout="", stderr="")
             exec_mod.run_build_targets(REPO, request, 12000)
         mock_run.assert_called_once_with(
-            ["netsuke", "build", "check-fmt", "lint"],
+            [mock.ANY, "build", "check-fmt", "lint"],
             REPO,
             environ=None,
             home=None,

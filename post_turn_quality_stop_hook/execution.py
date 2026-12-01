@@ -7,13 +7,18 @@ module is the adapter that turns subprocess results into those types.
 
 from __future__ import annotations
 
+import dataclasses
 import typing as typ
 
 from post_turn_quality_stop_hook.exhaustion import (
     streams_report_exhaustion,
     strip_ansi,
 )
-from post_turn_quality_stop_hook.process import command_launched, run
+from post_turn_quality_stop_hook.process import (
+    command_launched,
+    resolve_executable,
+    run,
+)
 from post_turn_quality_stop_hook.quality_policy import (
     BuildTargetRequest,
     CommandResult,
@@ -100,7 +105,15 @@ def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its li
             launched=False,
         )
 
-    cmd = build_command(request.driver, request.targets)
+    # Launch the absolute path the probe resolved, so a Windows child cannot
+    # resolve a bare name against a different ``PATH`` than the one supplied.
+    executable = (
+        resolve_executable(request.driver.executable, environ=environ, home=home)
+        or request.driver.executable
+    )
+    cmd = build_command(
+        dataclasses.replace(request.driver, executable=executable), request.targets
+    )
     try:
         p = run(cmd, repo, environ=environ, home=home)
     except OSError as exc:

@@ -18,7 +18,7 @@ from post_turn_quality_stop_hook.fetch_port import (  # ruff:ignore[typing-only-
     FetchObserver,
 )
 from post_turn_quality_stop_hook.launch_status import LAUNCH_FAILURE_STATUS
-from post_turn_quality_stop_hook.process import LaunchedProcess, run
+from post_turn_quality_stop_hook.process import command_launched, run
 
 if typ.TYPE_CHECKING:
     import subprocess
@@ -208,7 +208,7 @@ def _reported_status(fetch: subprocess.CompletedProcess[str]) -> int:
     from a fetch that ran and failed, so the documented synthetic value is
     reported instead.
     """
-    if isinstance(fetch, LaunchedProcess) and not fetch.launched:
+    if not command_launched(fetch):
         return FETCH_LAUNCH_FAILURE_STATUS
     return fetch.returncode
 
@@ -569,7 +569,7 @@ def is_ancestor(
         p = run(["git", "merge-base", "--is-ancestor", ancestor, descendant], repo)
     except OSError as exc:
         return None, _launch_failure("is_ancestor", "git merge-base --is-ancestor", exc)
-    if isinstance(p, LaunchedProcess) and not p.launched:
+    if not command_launched(p):
         # A synthetic launch failure carries status 1, which a launched
         # ``--is-ancestor`` uses to report "not an ancestor". Reading it here
         # would turn a comparison Git never made into a definite answer, so the
@@ -673,7 +673,7 @@ def has_uncommitted_changes(repo: Path) -> tuple[bool | None, HookError | None]:
         ["git", "diff", "--cached", "--quiet"],
     ):
         p = run(args, repo)
-        if isinstance(p, LaunchedProcess) and not p.launched:
+        if not command_launched(p):
             # A synthetic result also carries status 1, which a launched
             # ``git diff --quiet`` uses to report a dirty worktree. Reading
             # that status would report a repository Git never inspected as
