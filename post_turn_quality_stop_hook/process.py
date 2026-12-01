@@ -147,23 +147,67 @@ def _which_in(
     path is supplied, so a snapshot that describes a different one could reject
     an executable it names. Windows is therefore walked here with the snapshot's
     own suffixes; other platforms have no such variable and use ``which``.
+
+    A name that already contains a directory is not searched for: it names one
+    entry, and joining it into every ``PATH`` element would describe
+    directories the caller never named. On Windows an entry is a candidate
+    only when its own suffix is one ``PATHEXT`` permits, because the loader
+    would not run it otherwise.
     """
     if sys.platform != "win32":
         return shutil.which(executable, path=path)
     suffixes = [
-        suffix
+        suffix.lower()
         for suffix in environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";")
         if suffix
     ]
-    candidates = [executable]
-    if not executable.upper().endswith(tuple(s.upper() for s in suffixes)):
-        candidates.extend(executable + suffix for suffix in suffixes)
-    for directory in path.split(os.pathsep):
-        for candidate in candidates:
-            full = Path(directory or ".") / candidate
+    if _has_directory(executable):
+        return _qualified_candidate(executable, suffixes)
+    names = _candidate_names(executable, suffixes)
+    return _search_path(names, [Path(d or ".") for d in path.split(os.pathsep)])
+
+
+def _has_directory(name: str) -> bool:
+    """Whether ``name`` already names a directory component."""
+    return os.sep in name or (os.altsep is not None and os.altsep in name)
+
+
+def _candidate_names(executable: str, suffixes: list[str]) -> list[str]:
+    """Return the file names the search may match, in order.
+
+    The name as written is tried only when the suffix it carries is one
+    ``PATHEXT`` permits. A suffixless name is not tried at all while suffixes
+    are configured, because the Windows loader would not run such a file: an
+    extensionless script beside a valid ``make.exe`` must not win the search.
+    """
+    names: list[str] = []
+    if Path(executable).suffix.lower() in suffixes:
+        names.append(executable)
+    names.extend(executable + suffix for suffix in suffixes)
+    return names
+
+
+def _search_path(names: list[str], directories: list[Path]) -> str | None:
+    """Return the first executable match for ``names`` in ``directories``."""
+    for directory in directories:
+        for name in names:
+            full = directory / name
             if full.is_file() and os.access(full, os.X_OK):
-                return str(full)
+                return str(full.absolute())
     return None
+
+
+def _qualified_candidate(executable: str, suffixes: list[str]) -> str | None:
+    """Return the one entry a directory-qualified name designates, if runnable."""
+    candidate = Path(executable)
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        suffix = candidate.suffix.lower()
+        return str(candidate.absolute()) if not suffix or suffix in suffixes else None
+    if candidate.suffix:
+        return None
+    return _search_path(
+        [candidate.name + suffix for suffix in suffixes], [candidate.parent or Path()]
+    )
 
 
 def is_executable_available(

@@ -87,6 +87,37 @@ class TestRunOSError:
 # ---------------------------------------------------------------------------
 
 
+class TestWindowsLookup:
+    """The Windows walk honours the snapshot's suffixes and qualified names."""
+
+    @staticmethod
+    def _names(executable: str, suffixes: list[str]) -> list[str]:
+        """Return the candidate names the Windows lookup would try."""
+        return process_mod._candidate_names(executable, suffixes)
+
+    def test_an_unsuffixed_name_does_not_precede_its_suffixed_variants(self) -> None:
+        """An extensionless script is not a candidate when PATHEXT names .exe.
+
+        Windows would not load it, and trying it first would pick a file the
+        loader rejects over a valid ``make.exe``.
+        """
+        names = self._names("make", [".exe", ".cmd"])
+
+        assert names == ["make.exe", "make.cmd"], names
+        assert "make" not in names
+
+    def test_a_permitted_suffix_is_tried_before_the_variants(self) -> None:
+        """A name that already ends in a permitted suffix is tried as written."""
+        names = self._names("make.exe", [".exe"])
+
+        assert names[0] == "make.exe"
+
+    def test_a_directory_qualified_name_is_not_searched(self) -> None:
+        """A qualified name describes one entry, not every PATH element."""
+        assert process_mod._has_directory("tools" + os.sep + "make.exe")
+        assert not process_mod._has_directory("make")
+
+
 class TestIsExecutableAvailable:
     """The executable probe never fails on an environment without PATH."""
 
