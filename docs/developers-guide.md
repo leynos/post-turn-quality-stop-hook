@@ -55,15 +55,21 @@ or writes standard output on its own:
 
 - `quality_targets.py` detects change categories, reads the driver's declared
   targets through the stage's enumerator, and resolves the requested targets
-  into the present, skipped, and grouped lists. `quality_execution.py` runs
-  those groups through the stage's command runner. `quality_stage.py` holds the
-  ports and limits both units share, and `quality.py` composes them into an
-  evaluation and reports the selection through `PipelineObserver`. The stage
-  selects no driver, builds no gate decision, renders no block, and holds no
-  logger of its own: even the target-enumeration warning goes through
-  `observation.py`. Its build-target runner and target enumerator are
-  keyword-only ports, so a unit test decides the gate from prepared answers
-  without a subprocess.
+  into the present, skipped, and grouped lists. `select_categories` expands the
+  code and Markdown groups once and stores both on the selection; the combined
+  request list is their order-preserving deduplication. Enumeration filters
+  those stored groups rather than expanding the category lists again. A
+  selection a caller constructs directly without the groups keeps the old
+  behaviour: enumeration expands each group once as its fallback. The public
+  `targets_for_categories` and `select_targets` rules are unchanged.
+  `quality_execution.py` runs those groups through the stage's command runner.
+  `quality_stage.py` holds the ports and limits both units share, and
+  `quality.py` composes them into an evaluation and reports the selection
+  through `PipelineObserver`. The stage selects no driver, builds no gate
+  decision, renders no block, and holds no logger of its own: even the
+  target-enumeration warning goes through `observation.py`. Its build-target
+  runner and target enumerator are keyword-only ports, so a unit test decides
+  the gate from prepared answers without a subprocess.
 - `branch_gates.py` owns the branch-state and pull-request rebase decisions. It
   imports no adapter: the Git questions arrive through the `BranchState` and
   `RepositoryOperations` ports, the pull-request lookup and build-target reader
@@ -142,7 +148,20 @@ or writes standard output on its own:
   environment it captured, and tool directories are added beneath the `HOME`
   that environment names, or not at all when it names none. `run()` resolves
   the process environment once, at its own boundary, for a direct caller that
-  supplied no snapshot.
+  supplied no snapshot. The PATH enrichment itself is memoized by a private
+  `_enriched_path` keyed on the raw `PATH` and home, because the same answer is
+  needed for every subprocess and the tool directories cannot change during one
+  invocation. `tests/conftest.py` clears that cache before and after every
+  test, so a test that creates a tool directory cannot see a neighbour's probe.
+- `capture.py` drains a build command's two streams on their own threads and
+  retains only the window `execution.truncate` reads. The accumulator keeps the
+  full text until it exceeds twice the configured limit, then the first and last
+  `max_chars` characters. That window is not the full text, but truncating it
+  produces exactly the result of truncating the full text. Candidate evidence
+  lines and their surrounding context are retained in a separate bounded
+  buffer, so a disk-exhaustion report in the dropped middle still classifies
+  the failure. Git and other parsing consumers keep `process.run`'s full
+  capture; only `execution.run_build_targets` uses the bounded runner.
 - `git.py` reads repository state and performs fetch and ref operations, and
   its `FetchObserver` protocol lets a caller observe only fetches that really
   start. `head_commit` reads the commit a record reports. The location split
@@ -375,6 +394,18 @@ worktree or ignored there
 parameter is needed. An adapter that later needs to omit a path can do so
 without changing the port, and no gate has to know the path exists.
 
+The changed-path answer carries the untracked subset as well as the union.
+`git.discover_changed_files` returns a frozen `ChangedFiles`, the adapter
+forwards the pair as `ChangedPaths`, and preparation stores the untracked list
+on `HookState`. `run_quality_checks_if_needed` reports whether a build recipe
+actually launched through its `on_commands` callback. When none launched, the
+uncommitted gate receives the preparation snapshot and
+`git.has_uncommitted_changes` answers the untracked question from it instead of
+running another `ls-files`. A launched recipe withholds the snapshot, because
+it may have created or removed a worktree file, so the gate asks the live
+worktree. The two quiet diffs still run first and short-circuit on dirtiness,
+and a diff failure remains the unknown answer rather than a definite clean.
+
 `tests/test_repository_port.py` checks delegation, bound-root arguments, and
 error pass-through against a real feature-branch checkout. The gate and
 pipeline tests inject `FakeRepositoryOperations`, so a policy test decides from
@@ -473,13 +504,15 @@ always passes a `FreeSpacePolicy` built from the options. A zero threshold
 disables the probe. `StopCheckOptions.temp_dirs` carries the directories
 `parse_env` resolved from the injected environment mapping.
 
-`execution.run_build_targets` classifies a non-zero exit whose stdout or stderr
-matches the exhaustion pattern. It matches both the raw and ANSI-stripped text,
-and only afterwards truncates for capture, so neither stripping nor truncation
-can hide the evidence. The result is recorded in
-`CommandResult.disk_exhausted`. A zero exit, the empty-target sentinel, and a
-missing executable are never marked. The pattern is applied to the untruncated
-raw and stripped streams, line by line. `No space left on device` and
+`capture.run` classifies a non-zero exit while it drains the command, matching
+both the raw and ANSI-stripped evidence, so neither the streaming window nor
+ANSI stripping can hide the evidence. It retains each candidate line with its
+surrounding context in a bounded buffer, which is why a report in the dropped
+middle of a large stream still classifies. The result travels to
+`execution.run_build_targets` through `CapturedProcess.disk_exhausted` and is
+recorded in `CommandResult.disk_exhausted`. A zero exit, the empty-target
+sentinel, and a missing executable are never marked. The pattern is applied to
+the untruncated evidence lines, line by line. `No space left on device` and
 `os error 28` match on any line. `ENOSPC` must be the reported error value — a
 whole line, after a colon, equals sign, `errno`, or opening bracket, wrapped or
 followed by a colon, after a write/failure verb, after `error`/`errno`, or in
@@ -690,7 +723,12 @@ in `post_turn_quality_stop_hook/process.py` enriches `PATH`, removes
 exports the same setting for gate runs. The tool directories added to `PATH`
 are resolved under the home the supplied environment snapshot names, so a child
 sees a `PATH` that describes the same home its own `HOME` does; a caller that
-supplies no snapshot keeps the live home.
+supplies no snapshot keeps the live home. A private `_enriched_path` memoizes
+the result on the raw `PATH` and home. Both are inputs the caller controls, so
+a changed snapshot computes its own answer, while repeated probes within one
+invocation skip the filesystem checks. The cache is cleared before and after
+each test by an autouse fixture in `tests/conftest.py`, which keeps a test that
+creates a tool directory independent of test order.
 
 `StopCheckOptions.environ` carries the snapshot `parse_env` read. Driver
 discovery, Netsuke target enumeration, and every build command run with it, so a
@@ -701,14 +739,16 @@ own call shape. A direct caller that supplies no snapshot still resolves the
 live process environment at `process.run`'s boundary.
 
 `NO_COLOR` is only a request, so it does not guarantee escape-free output.
-`run_build_targets` therefore passes captured streams through `strip_ansi`,
-which removes CSI, OSC, DCS/SOS/PM/APC, and short ESC sequences before
-truncation. An OSC match stops at its first BEL or string terminator, so a
-hyperlink does not consume the diagnostic text that follows it. Captured gate
-output stays free of those escape sequences even when a recipe ignores
-`NO_COLOR`, so a coloured path cannot corrupt the captured report. Sanitization
-runs after the recipe exits; it cannot protect a path that the recipe itself
-consumes.
+`capture.run` bounds each stream first, and `run_build_targets` then passes the
+retained window through `strip_ansi`, which removes CSI, OSC, DCS/SOS/PM/APC,
+and short ESC sequences. An OSC match stops at its first BEL or string
+terminator, so a hyperlink does not consume the diagnostic text that follows
+it. Captured gate output stays free of those escape sequences even when a
+recipe ignores `NO_COLOR`, so a coloured path cannot corrupt the captured
+report. Sanitization runs after the recipe exits; it cannot protect a path that
+the recipe itself consumes. Because the window is bounded before sanitization,
+escape bytes count against the capture budget; plain output still uses the
+whole budget.
 
 Automatic build-driver selection treats a repository with neither manifest as
 "nothing to run" rather than a configuration error. That path must leave stdout
@@ -1108,6 +1148,22 @@ The tests cover:
   `tests/test_execution_properties.py`, and for build-driver selection under a
   controlled filesystem and tool availability in
   `tests/test_driver_properties.py`,
+- a property test in `tests/test_capture.py` proving that truncating the
+  bounded window equals truncating the full text, plus real-child cases for
+  both streams, deadlock resistance, invalid working directories, missing
+  executables, decode errors raised after the child exits, middle-of-stream
+  exhaustion evidence, and a `tracemalloc` ceiling far below a twenty-megabyte
+  stream,
+- hermetic large-repository coverage in `tests/test_large_repo.py`: a
+  thousand-file feature branch runs the real hook in-process against argv
+  wrappers for Git and Make, asserting one ordered invocation per declared
+  target, no changed file names in the build argv, a Git-query count that does
+  not grow with the change set, the bounded file summary and Markdown execution
+  after a code failure, and a fenced output block bounded by
+  `POST_TURN_MAX_OUTPUT_CHARS`. The wrappers log outside the worktree, the
+  three branch gates are disabled by an external TOML override, and the test
+  asserts no elapsed time, so it stays well inside the thirty-second pytest
+  timeout.
 - the decision-log domain import boundary in a fresh interpreter, proving
   importing `decision_log.log` and `decision_log.policy` loads neither the Git
   queries nor the storage adapters,
