@@ -157,12 +157,12 @@ class TestChangedFiles:
     """Tests for changed_files()."""
 
     def test_returns_sorted_union(self) -> None:
-        """Three non-overlapping file lists -> sorted union."""
+        """Overlapping sources with repeats -> each name once, sorted."""
         with mock.patch.object(git_mod, "run") as mock_run:
             mock_run.side_effect = [
-                _completed(0, stdout="z.py\nb.py\n"),  # git diff
-                _completed(0, stdout="c.py\n"),  # git diff --cached
-                _completed(0, stdout="a.py\n"),  # git ls-files
+                _completed(0, stdout="z.py\nb.py\nb.py\n"),  # git diff
+                _completed(0, stdout="c.py\nb.py\n"),  # git diff --cached
+                _completed(0, stdout="a.py\nc.py\n"),  # git ls-files
             ]
             files, err = git_mod.changed_files(REPO, "abc123")
         assert err is None, f"expected no error but got {err!r}"
@@ -181,20 +181,6 @@ class TestChangedFiles:
             files, err = git_mod.changed_files(REPO, "abc123")
         assert err is None, f"expected no error but got {err!r}"
         assert files == ["x.py"], f"expected deduplicated list but got {files!r}"
-
-    def test_deduplicates_within_and_across_sources(self) -> None:
-        """A duplicate inside one source and across sources appears once."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.side_effect = [
-                _completed(0, stdout="a.py\na.py\nb.py\n"),
-                _completed(0, stdout="\n"),
-                _completed(0, stdout="a.py\nc.py\n"),
-            ]
-            files, err = git_mod.changed_files(REPO, "abc123")
-        assert err is None, f"expected no error but got {err!r}"
-        assert files == ["a.py", "b.py", "c.py"], (
-            f"expected each name once but got {files!r}"
-        )
 
     def test_returns_empty_on_no_changes(self) -> None:
         """All three sources empty -> empty list."""
