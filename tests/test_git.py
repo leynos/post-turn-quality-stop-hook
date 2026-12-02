@@ -7,6 +7,8 @@ import typing as typ
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from post_turn_quality_stop_hook import git as git_mod
 from post_turn_quality_stop_hook import process as process_mod
 
@@ -372,7 +374,307 @@ class TestCurrentBranch:
         assert branch is None
         assert "fatal: not a repo" in str(err or "")
 
+    def test_reads_branch_show_current_and_strips_the_name(self) -> None:
+        """The query uses ``branch --show-current`` and strips padding."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0, stdout="  feature/x  \n")
+            branch, err = git_mod.current_branch(REPO)
+        assert (branch, err) == ("feature/x", None)
+        mock_run.assert_called_once_with(["git", "branch", "--show-current"], REPO)
+
+    def test_a_whitespace_only_name_is_a_detached_head(self) -> None:
+        """Whitespace around an absent name is still no branch, not an error."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0, stdout=" \t\n")
+            branch, err = git_mod.current_branch(REPO)
+        assert (branch, err) == (None, None)
+
+    def test_a_failure_prefers_stderr_over_stdout(self) -> None:
+        """Git's standard error is reported when both streams carry text."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(
+                128, stdout="stdout noise", stderr=" fatal: not a repo \n"
+            )
+            branch, err = git_mod.current_branch(REPO)
+        assert branch is None
+        assert err is not None
+        assert err.operation == "current_branch"
+        assert str(err) == "git branch --show-current failed: fatal: not a repo"
+
+    def test_a_failure_falls_back_to_stdout(self) -> None:
+        """A failure with no standard error reports the standard output."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(128, stdout=" fatal: not a repo \n")
+            branch, err = git_mod.current_branch(REPO)
+        assert branch is None
+        assert err is not None
+        assert str(err) == "git branch --show-current failed: fatal: not a repo"
+
+    def test_a_failure_without_output_says_so(self) -> None:
+        """A silent failure still names the command and the empty diagnostic."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(128)
+            branch, err = git_mod.current_branch(REPO)
+        assert branch is None
+        assert err is not None
+        assert str(err) == "git branch --show-current failed: "
+
 
 # ---------------------------------------------------------------------------
-# resolve_upstream
+# fetch_remote_branch
 # ---------------------------------------------------------------------------
+
+
+class TestFetchRemoteBranch:
+    """Tests for fetch_remote_branch()'s command and failure reporting."""
+
+    def test_a_successful_fetch_reports_completion(self) -> None:
+        """A zero exit reports success and finishes the observation with zero."""
+        observer = _RecordingFetchObserver()
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0)
+            ok, err = git_mod.fetch_remote_branch(
+                REPO, "upstream", "feature/x", observer=observer
+            )
+        assert (ok, err) == (True, None)
+        assert observer.starts == 1
+        assert observer.finishes == [(None, 0)]
+        mock_run.assert_called_once_with(
+            ["git", "fetch", "--quiet", "upstream", "feature/x"], REPO
+        )
+
+    def test_a_successful_fetch_without_an_observer_is_fine(self) -> None:
+        """No observer means no callbacks, not a missing-collaborator crash."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0)
+            ok, err = git_mod.fetch_remote_branch(REPO, "upstream", "feature/x")
+        assert (ok, err) == (True, None)
+
+    def test_a_failure_prefers_stderr_over_stdout(self) -> None:
+        """Git's standard error becomes the failure message when present."""
+        observer = _RecordingFetchObserver()
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(
+                1, stdout="stdout noise", stderr=" fatal: no such branch \n"
+            )
+            ok, err = git_mod.fetch_remote_branch(
+                REPO, "upstream", "feature/x", observer=observer
+            )
+        assert ok is False
+        assert err is not None
+        assert err.operation == "fetch_remote_branch"
+        assert str(err) == "git fetch upstream feature/x failed: fatal: no such branch"
+        assert observer.finishes == [(None, 1)]
+
+    def test_a_failure_falls_back_to_stdout(self) -> None:
+        """A failure with no standard error reports the standard output."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(128, stdout=" fatal: unreachable \n")
+            ok, err = git_mod.fetch_remote_branch(REPO, "upstream", "feature/x")
+        assert ok is False
+        assert err is not None
+        assert str(err) == "git fetch upstream feature/x failed: fatal: unreachable"
+
+    def test_a_failure_without_output_still_names_the_fetch(self) -> None:
+        """A silent failure ends at the command and an empty diagnostic."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(2)
+            ok, err = git_mod.fetch_remote_branch(REPO, "upstream", "feature/x")
+        assert ok is False
+        assert err is not None
+        assert str(err) == "git fetch upstream feature/x failed: "
+
+    def test_a_launch_error_without_an_observer_is_reported(self) -> None:
+        """A transport that cannot start is a failed fetch, not an escape."""
+        with mock.patch.object(
+            git_mod, "run", side_effect=PermissionError("git lost its execute bit")
+        ):
+            ok, err = git_mod.fetch_remote_branch(REPO, "upstream", "feature/x")
+        assert ok is False
+        assert err is not None
+        assert err.operation == "fetch_remote_branch"
+        assert (
+            str(err) == "git fetch upstream feature/x could not be started: "
+            "git lost its execute bit"
+        )
+
+
+# ---------------------------------------------------------------------------
+# ref_exists
+# ---------------------------------------------------------------------------
+
+
+class TestRefExists:
+    """Tests for ref_exists()'s three-way exit-code split."""
+
+    def test_an_existing_ref_reports_true(self) -> None:
+        """Exit zero means the ref was found."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0)
+            exists, err = git_mod.ref_exists(REPO, "refs/heads/feature/x")
+        assert (exists, err) == (True, None)
+        mock_run.assert_called_once_with(
+            ["git", "show-ref", "--verify", "--quiet", "refs/heads/feature/x"],
+            REPO,
+        )
+
+    def test_a_missing_ref_is_not_an_error(self) -> None:
+        """Exit one is Git's quiet "no such ref" answer."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(1, stderr="fatal: not found")
+            exists, err = git_mod.ref_exists(REPO, "refs/heads/missing")
+        assert (exists, err) == (False, None)
+
+    def test_a_malformed_ref_is_reported_as_missing(self) -> None:
+        """``--quiet`` makes an invalid ref indistinguishable from an absent one.
+
+        Git exits one rather than diagnosing the malformed name, so the helper
+        must not invent an error the command did not report.
+        """
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(1)
+            exists, err = git_mod.ref_exists(REPO, "refs/heads/bad..name")
+        assert (exists, err) == (False, None)
+
+    def test_another_status_prefers_stderr(self) -> None:
+        """A non-0/1 status becomes an error carrying Git's standard error."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(
+                128, stdout="stdout noise", stderr=" fatal: not a repo \n"
+            )
+            exists, err = git_mod.ref_exists(REPO, "refs/heads/main")
+        assert exists is False
+        assert err is not None
+        assert err.operation == "ref_exists"
+        assert str(err) == "fatal: not a repo"
+
+    def test_another_status_falls_back_to_stdout(self) -> None:
+        """A non-0/1 status with no standard error reports standard output."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(2, stdout=" fatal: bad object \n")
+            exists, err = git_mod.ref_exists(REPO, "refs/heads/main")
+        assert exists is False
+        assert err is not None
+        assert str(err) == "fatal: bad object"
+
+    @pytest.mark.parametrize(
+        "result",
+        [_completed(2), _completed(2, stdout=" \n", stderr="\t")],
+        ids=["silent", "whitespace-only"],
+    )
+    def test_another_status_without_output_uses_the_fallback(
+        self, result: subprocess.CompletedProcess[str]
+    ) -> None:
+        """An error exit with nothing to report still explains itself."""
+        with mock.patch.object(git_mod, "run", return_value=result):
+            exists, err = git_mod.ref_exists(REPO, "refs/heads/main")
+        assert exists is False
+        assert err is not None
+        assert str(err) == "git show-ref failed"
+
+
+# ---------------------------------------------------------------------------
+# verify_ref
+# ---------------------------------------------------------------------------
+
+
+class TestVerifyRef:
+    """Tests for verify_ref()'s command and message."""
+
+    def test_a_resolvable_ref_reports_true(self) -> None:
+        """Exit zero means the ref resolves."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0, stdout="abc123\n")
+            ok, err = git_mod.verify_ref(REPO, "refs/heads/feature/x")
+        assert (ok, err) == (True, None)
+        mock_run.assert_called_once_with(
+            ["git", "rev-parse", "--verify", "--quiet", "refs/heads/feature/x"],
+            REPO,
+        )
+
+    @pytest.mark.parametrize(
+        "result",
+        [
+            _completed(1),
+            _completed(128, stdout="ignored output", stderr="fatal: bad revision"),
+        ],
+        ids=["missing", "fatal"],
+    )
+    def test_an_unresolvable_ref_names_the_ref(
+        self, result: subprocess.CompletedProcess[str]
+    ) -> None:
+        """Every failure reports only the ref, discarding Git's own output."""
+        with mock.patch.object(git_mod, "run", return_value=result):
+            ok, err = git_mod.verify_ref(REPO, "refs/heads/feature/x")
+        assert ok is False
+        assert err is not None
+        assert err.operation == "verify_ref"
+        assert str(err) == "Cannot resolve refs/heads/feature/x"
+
+
+# ---------------------------------------------------------------------------
+# remote_url
+# ---------------------------------------------------------------------------
+
+
+class TestRemoteUrl:
+    """Tests for remote_url()'s command and failure reporting."""
+
+    def test_a_configured_remote_returns_its_url(self) -> None:
+        """The URL is read from ``remote get-url`` and stripped."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0, stdout=f"  {URL_REMOTE} \n")
+            url, err = git_mod.remote_url(REPO, "upstream")
+        assert (url, err) == (URL_REMOTE, None)
+        mock_run.assert_called_once_with(["git", "remote", "get-url", "upstream"], REPO)
+
+    def test_a_missing_remote_prefers_stderr(self) -> None:
+        """Git's "No such remote" diagnostic becomes the failure message."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(
+                2,
+                stdout="stdout noise",
+                stderr=" error: No such remote 'upstream' \n",
+            )
+            url, err = git_mod.remote_url(REPO, "upstream")
+        assert url is None
+        assert err is not None
+        assert err.operation == "remote_url"
+        assert (
+            str(err)
+            == "git remote get-url upstream failed: error: No such remote 'upstream'"
+        )
+
+    def test_a_missing_remote_falls_back_to_stdout(self) -> None:
+        """A failure with no standard error reports standard output."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(
+                2, stdout=" error: No such remote 'upstream' \n"
+            )
+            url, err = git_mod.remote_url(REPO, "upstream")
+        assert url is None
+        assert err is not None
+        assert (
+            str(err)
+            == "git remote get-url upstream failed: error: No such remote 'upstream'"
+        )
+
+    def test_a_failure_without_output_still_names_the_remote(self) -> None:
+        """A silent failure ends at the command and an empty diagnostic."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(2)
+            url, err = git_mod.remote_url(REPO, "upstream")
+        assert url is None
+        assert err is not None
+        assert str(err) == "git remote get-url upstream failed: "
+
+    @pytest.mark.parametrize("stdout", ["", " \t\n"], ids=["empty", "whitespace"])
+    def test_an_empty_url_is_an_error(self, stdout: str) -> None:
+        """A zero exit with no URL cannot answer the question."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0, stdout=stdout)
+            url, err = git_mod.remote_url(REPO, "upstream")
+        assert url is None
+        assert err is not None
+        assert err.operation == "remote_url"
+        assert str(err) == "git remote get-url upstream returned empty output"

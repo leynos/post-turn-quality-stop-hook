@@ -362,6 +362,36 @@ class TestIsAncestor:
         assert err is not None, "another status must explain itself"
         assert "fatal: bad revision" in str(err)
 
+    def test_a_failure_prefers_stderr_over_stdout(self) -> None:
+        """Git's standard error is reported when both streams carry text."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(
+                2, stdout="stdout noise", stderr=" fatal: bad object \n"
+            )
+            ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
+        assert ancestor is None
+        assert err is not None
+        assert err.operation == "is_ancestor"
+        assert str(err) == "git merge-base --is-ancestor failed: fatal: bad object"
+
+    def test_a_failure_falls_back_to_stdout(self) -> None:
+        """A Git failure with no standard error reports standard output."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(2, stdout=" fatal: bad object \n")
+            ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
+        assert ancestor is None
+        assert err is not None
+        assert str(err) == "git merge-base --is-ancestor failed: fatal: bad object"
+
+    def test_a_failure_without_output_still_names_the_comparison(self) -> None:
+        """A silent failure ends at the command and an empty diagnostic."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(2)
+            ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
+        assert ancestor is None
+        assert err is not None
+        assert str(err) == "git merge-base --is-ancestor failed: "
+
 
 class TestLaunchFailures:
     """Every history query answers a launch failure instead of raising.
@@ -448,6 +478,332 @@ class TestEnsureRemoteBranchRef:
                 REPO, "origin", "main", always_fetch=False
             )
         assert (ok, fetched) == (True, False)
+
+    def test_a_missing_ref_is_fetched_on_demand(self) -> None:
+        """Without ``always_fetch`` a missing ref triggers exactly one fetch."""
+        ref = "refs/remotes/upstream/feature/x"
+        with (
+            mock.patch.object(
+                git_mod, "ref_exists", side_effect=[(False, None), (True, None)]
+            ) as ref_check,
+            mock.patch.object(
+                git_mod, "fetch_remote_branch", return_value=(True, None)
+            ) as fetch,
+        ):
+            ok, err, fetched = git_mod.ensure_remote_branch_ref(
+                REPO, "upstream", "feature/x", always_fetch=False
+            )
+        assert (ok, err, fetched) == (True, None, True)
+        assert ref_check.call_args_list == [
+            mock.call(REPO, ref),
+            mock.call(REPO, ref),
+        ]
+        fetch.assert_called_once_with(REPO, "upstream", "feature/x", observer=None)
+
+    def test_always_fetch_skips_the_pre_fetch_check(self) -> None:
+        """A forced fetch runs even though the tracking ref already exists."""
+        ref = "refs/remotes/upstream/feature/x"
+        with (
+            mock.patch.object(
+                git_mod, "ref_exists", return_value=(True, None)
+            ) as ref_check,
+            mock.patch.object(
+                git_mod, "fetch_remote_branch", return_value=(True, None)
+            ) as fetch,
+        ):
+            ok, err, fetched = git_mod.ensure_remote_branch_ref(
+                REPO, "upstream", "feature/x", always_fetch=True
+            )
+        assert (ok, err, fetched) == (True, None, True)
+        ref_check.assert_called_once_with(REPO, ref)
+        fetch.assert_called_once_with(REPO, "upstream", "feature/x", observer=None)
+
+    def test_a_ref_check_error_stops_before_fetching(self) -> None:
+        """A failed pre-fetch check is returned without attempting a fetch."""
+        failure = HookError("ref_exists", "git show-ref failed")
+        with (
+            mock.patch.object(
+                git_mod, "ref_exists", side_effect=[(False, failure)]
+            ) as ref_check,
+            mock.patch.object(git_mod, "fetch_remote_branch") as fetch,
+        ):
+            ok, err, fetched = git_mod.ensure_remote_branch_ref(
+                REPO, "upstream", "feature/x", always_fetch=False
+            )
+        assert (ok, err, fetched) == (False, failure, False)
+        assert err is failure
+        ref_check.assert_called_once_with(REPO, "refs/remotes/upstream/feature/x")
+        fetch.assert_not_called()
+
+    def test_a_failed_on_demand_fetch_reports_no_completed_fetch(self) -> None:
+        """A fetch that fails after the check must not claim a refresh."""
+        failure = HookError("fetch_remote_branch", "the fetch failed")
+        with (
+            mock.patch.object(
+                git_mod, "ref_exists", side_effect=[(False, None)]
+            ) as ref_check,
+            mock.patch.object(
+                git_mod, "fetch_remote_branch", return_value=(False, failure)
+            ) as fetch,
+        ):
+            ok, err, fetched = git_mod.ensure_remote_branch_ref(
+                REPO, "upstream", "feature/x", always_fetch=False
+            )
+        assert (ok, err, fetched) == (False, failure, False)
+        assert err is failure
+        ref_check.assert_called_once_with(REPO, "refs/remotes/upstream/feature/x")
+        fetch.assert_called_once_with(REPO, "upstream", "feature/x", observer=None)
+
+    def test_a_ref_still_missing_after_a_fetch_is_reported(self) -> None:
+        """A successful fetch that did not create the ref is a failure."""
+        with (
+            mock.patch.object(
+                git_mod, "ref_exists", side_effect=[(False, None), (False, None)]
+            ),
+            mock.patch.object(
+                git_mod, "fetch_remote_branch", return_value=(True, None)
+            ),
+        ):
+            ok, err, fetched = git_mod.ensure_remote_branch_ref(
+                REPO, "upstream", "feature/x", always_fetch=False
+            )
+        assert ok is False
+        assert err is not None
+        assert err.operation == "ensure_remote_branch_ref"
+        assert str(err) == "upstream/feature/x still missing after fetch"
+        assert fetched is True
+
+    def test_a_post_fetch_check_error_keeps_the_fetched_flag(self) -> None:
+        """A failed check after a successful fetch reports the fetch."""
+        failure = HookError("ref_exists", "git show-ref failed")
+        with (
+            mock.patch.object(
+                git_mod, "ref_exists", side_effect=[(False, None), (False, failure)]
+            ),
+            mock.patch.object(
+                git_mod, "fetch_remote_branch", return_value=(True, None)
+            ),
+        ):
+            ok, err, fetched = git_mod.ensure_remote_branch_ref(
+                REPO, "upstream", "feature/x", always_fetch=False
+            )
+        assert (ok, err, fetched) == (False, failure, True)
+        assert err is failure
+
+    def test_the_observer_is_forwarded_to_the_fetch(self) -> None:
+        """The observer reaches the fetch instead of being dropped."""
+        observer = _Observer()
+        with (
+            mock.patch.object(
+                git_mod, "ref_exists", side_effect=[(False, None), (True, None)]
+            ),
+            mock.patch.object(
+                git_mod, "fetch_remote_branch", return_value=(True, None)
+            ) as fetch,
+        ):
+            ok, err, fetched = git_mod.ensure_remote_branch_ref(
+                REPO, "upstream", "feature/x", always_fetch=False, observer=observer
+            )
+        assert (ok, err, fetched) == (True, None, True)
+        fetch.assert_called_once_with(REPO, "upstream", "feature/x", observer=observer)
+
+
+class TestEnsureBaseRef:
+    """Tests for ensure_base_ref()'s prefix split and delegation."""
+
+    def test_the_default_primary_remote_ensures_then_verifies(self) -> None:
+        """``origin/main`` is ensured through origin and then verified."""
+        with (
+            mock.patch.object(
+                git_mod, "ensure_remote_branch_ref", return_value=(True, None, True)
+            ) as ensure,
+            mock.patch.object(
+                git_mod, "verify_ref", return_value=(True, None)
+            ) as verify,
+        ):
+            ok, err, fetched = git_mod.ensure_base_ref(
+                REPO, "origin/main", always_fetch=True
+            )
+        assert (ok, err, fetched) == (True, None, True)
+        ensure.assert_called_once_with(
+            REPO, "origin", "main", always_fetch=True, observer=None
+        )
+        verify.assert_called_once_with(REPO, "origin/main")
+
+    def test_a_custom_remote_and_slashed_branch_are_split_once(self) -> None:
+        """``upstream/feature/x`` removes exactly the custom remote prefix."""
+        observer = _Observer()
+        with (
+            mock.patch.object(
+                git_mod, "ensure_remote_branch_ref", return_value=(True, None, False)
+            ) as ensure,
+            mock.patch.object(
+                git_mod, "verify_ref", return_value=(True, None)
+            ) as verify,
+        ):
+            ok, err, fetched = git_mod.ensure_base_ref(
+                REPO,
+                "upstream/feature/x",
+                always_fetch=False,
+                primary_remote="upstream",
+                observer=observer,
+            )
+        assert (ok, err, fetched) == (True, None, False)
+        ensure.assert_called_once_with(
+            REPO,
+            "upstream",
+            "feature/x",
+            always_fetch=False,
+            observer=observer,
+        )
+        verify.assert_called_once_with(REPO, "upstream/feature/x")
+
+    def test_a_repeated_prefix_is_removed_only_once(self) -> None:
+        """``origin/origin/main`` delegates the branch ``origin/main``."""
+        with (
+            mock.patch.object(
+                git_mod, "ensure_remote_branch_ref", return_value=(True, None, False)
+            ) as ensure,
+            mock.patch.object(
+                git_mod, "verify_ref", return_value=(True, None)
+            ) as verify,
+        ):
+            ok, err, fetched = git_mod.ensure_base_ref(
+                REPO, "origin/origin/main", always_fetch=False
+            )
+        assert (ok, err, fetched) == (True, None, False)
+        ensure.assert_called_once_with(
+            REPO, "origin", "origin/main", always_fetch=False, observer=None
+        )
+        verify.assert_called_once_with(REPO, "origin/origin/main")
+
+    def test_a_failed_ensure_is_returned_before_verification(self) -> None:
+        """An ensure failure ends the helper without a second check."""
+        failure = HookError("fetch_remote_branch", "the fetch failed")
+        with (
+            mock.patch.object(
+                git_mod,
+                "ensure_remote_branch_ref",
+                return_value=(False, failure, True),
+            ),
+            mock.patch.object(git_mod, "verify_ref") as verify,
+        ):
+            ok, err, fetched = git_mod.ensure_base_ref(
+                REPO, "origin/main", always_fetch=True
+            )
+        assert (ok, err, fetched) == (False, failure, True)
+        assert err is failure
+        verify.assert_not_called()
+
+    def test_a_failed_verification_keeps_the_fetched_flag(self) -> None:
+        """A fetch can complete even when the base still cannot resolve."""
+        failure = HookError("verify_ref", "Cannot resolve origin/main")
+        with (
+            mock.patch.object(
+                git_mod, "ensure_remote_branch_ref", return_value=(True, None, True)
+            ),
+            mock.patch.object(
+                git_mod, "verify_ref", return_value=(False, failure)
+            ) as verify,
+        ):
+            ok, err, fetched = git_mod.ensure_base_ref(
+                REPO, "origin/main", always_fetch=True
+            )
+        assert (ok, err, fetched) == (False, failure, True)
+        assert err is failure
+        verify.assert_called_once_with(REPO, "origin/main")
+
+    @pytest.mark.parametrize(
+        "base_ref",
+        ["origin", "originx/main", "refs/remotes/origin/main", "main"],
+        ids=["remote-name-only", "near-prefix", "fully-qualified", "local"],
+    )
+    def test_a_base_that_is_not_the_remote_prefix_is_verified_directly(
+        self, base_ref: str
+    ) -> None:
+        """Only ``<primary-remote>/`` selects the fetch path, even when forced."""
+        with (
+            mock.patch.object(git_mod, "ensure_remote_branch_ref") as ensure,
+            mock.patch.object(
+                git_mod, "verify_ref", return_value=(True, None)
+            ) as verify,
+        ):
+            ok, err, fetched = git_mod.ensure_base_ref(
+                REPO, base_ref, always_fetch=True
+            )
+        assert (ok, err, fetched) == (True, None, False)
+        verify.assert_called_once_with(REPO, base_ref)
+        ensure.assert_not_called()
+
+    def test_a_base_for_another_remote_is_verified_directly(self) -> None:
+        """A base naming a different remote bypasses the primary-remote path."""
+        with (
+            mock.patch.object(git_mod, "ensure_remote_branch_ref") as ensure,
+            mock.patch.object(
+                git_mod, "verify_ref", return_value=(True, None)
+            ) as verify,
+        ):
+            ok, err, fetched = git_mod.ensure_base_ref(
+                REPO,
+                "origin/main",
+                always_fetch=True,
+                primary_remote="upstream",
+            )
+        assert (ok, err, fetched) == (True, None, False)
+        verify.assert_called_once_with(REPO, "origin/main")
+        ensure.assert_not_called()
+
+    def test_a_direct_verification_failure_is_returned(self) -> None:
+        """A local base reports the verification error unchanged."""
+        failure = HookError("verify_ref", "Cannot resolve main")
+        with mock.patch.object(git_mod, "verify_ref", return_value=(False, failure)):
+            ok, err, fetched = git_mod.ensure_base_ref(REPO, "main", always_fetch=False)
+        assert (ok, err, fetched) == (False, failure, False)
+        assert err is failure
+
+    def test_a_silent_direct_verification_failure_gets_the_base_fallback(
+        self,
+    ) -> None:
+        """A checker that reports no error still names the unresolved base."""
+        with mock.patch.object(git_mod, "verify_ref", return_value=(False, None)):
+            ok, err, fetched = git_mod.ensure_base_ref(REPO, "main", always_fetch=False)
+        assert ok is False
+        assert err is not None
+        assert err.operation == "ensure_base_ref"
+        assert str(err) == "Cannot resolve base ref 'main'"
+        assert fetched is False
+
+    def test_the_observer_is_forwarded_to_the_ensure(self) -> None:
+        """The observer reaches the remote-branch helper unchanged."""
+        observer = _Observer()
+        with (
+            mock.patch.object(
+                git_mod, "ensure_remote_branch_ref", return_value=(True, None, False)
+            ) as ensure,
+            mock.patch.object(git_mod, "verify_ref", return_value=(True, None)),
+        ):
+            ok, err, fetched = git_mod.ensure_base_ref(
+                REPO,
+                "origin/main",
+                always_fetch=False,
+                observer=observer,
+            )
+        assert (ok, err, fetched) == (True, None, False)
+        ensure.assert_called_once_with(
+            REPO, "origin", "main", always_fetch=False, observer=observer
+        )
+
+
+class _Observer:
+    """Fetch observer that reports no progress token."""
+
+    def fetch_started(self) -> None:
+        """Report a fetch start without a token."""
+        return
+
+    def fetch_finished(self, token: None, exit_code: int) -> None:
+        """Accept a fetch finish callback without recording it."""
+        del token, exit_code
 
 
 def _error() -> object:
