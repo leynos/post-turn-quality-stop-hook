@@ -200,6 +200,21 @@ def has_expectation_marker(text: str) -> bool:
     return _EXPECTATION.search(text) is not None
 
 
+#: An expectation word that may still be followed by whitespace and a colon.
+_PENDING_EXPECTATION = re.compile(r"\b(?:expected|actual)\s*$", re.IGNORECASE)
+
+
+def pending_expectation_word(text: str) -> bool:
+    """Return whether text ends with an expectation word awaiting its colon.
+
+    The classifier allows any amount of whitespace between ``expected`` or
+    ``actual`` and ``:``. A streaming scanner can see the word at one chunk
+    boundary and the colon many chunks later, so it must remember the word
+    instead of losing it with the bounded lookback.
+    """
+    return _PENDING_EXPECTATION.search(text) is not None
+
+
 def expectation_marker_end(text: str) -> int | None:
     """Return the end offset of the first expectation marker, or ``None``.
 

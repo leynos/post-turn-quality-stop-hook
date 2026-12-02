@@ -31,6 +31,7 @@ from post_turn_quality_stop_hook.exhaustion import (
     is_exhaustion_candidate,
     is_pytest_separator,
     is_source_excerpt,
+    pending_expectation_word,
     shows_disk_exhaustion,
     shows_watch_limit,
     streams_report_exhaustion,
@@ -274,6 +275,7 @@ class _LineSplitter:
         "_exclusion",
         "_expectation_tail",
         "_partial",
+        "_pending_expectation",
         "_prefix",
         "_segmented",
         "_segments",
@@ -290,6 +292,7 @@ class _LineSplitter:
         self._segmented = False
         self._exclusion: str | None = None
         self._expectation_tail = ""
+        self._pending_expectation = False
         self._at_line_start = True
         self._segments = _LineWindow(_EVIDENCE_LIMIT_CHARS)
 
@@ -317,9 +320,29 @@ class _LineSplitter:
             self._reset_line_state()
             text = text[newline + 1 :]
 
+    def _consume_pending_expectation(self, text: str) -> bool:
+        """Resolve an expectation word awaiting whitespace and a colon.
+
+        Returns ``True`` when the caller should stop scanning this chunk: the
+        pending state is retained across whitespace, or the marker became an
+        expectation.
+        """
+        if not self._pending_expectation:
+            return False
+        stripped = text.lstrip()
+        if not stripped:
+            return True
+        if stripped.startswith(":"):
+            self._exclusion = "expectation"
+            return True
+        self._pending_expectation = False
+        return False
+
     def _scan(self, text: str) -> None:
         """Track line-level exclusion markers as the line streams."""
         if self._exclusion is not None or not text:
+            return
+        if self._consume_pending_expectation(text):
             return
         combined = self._expectation_tail + text
         if self._at_line_start:
@@ -331,6 +354,8 @@ class _LineSplitter:
         end = expectation_marker_end(combined)
         if end is not None and end < len(combined):
             self._exclusion = "expectation"
+        elif pending_expectation_word(combined):
+            self._pending_expectation = True
         self._expectation_tail = combined[-_SEGMENT_CONTEXT_CHARS:]
 
     def _finalize_exclusion(self) -> None:
@@ -398,6 +423,7 @@ class _LineSplitter:
         self._segmented = False
         self._exclusion = None
         self._expectation_tail = ""
+        self._pending_expectation = False
         self._at_line_start = True
         self._segments.clear()
 

@@ -743,6 +743,21 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
             "the separator must appear once within the frame lookback"
         )
 
+    def test_an_expectation_word_before_long_whitespace_is_remembered(
+        self,
+    ) -> None:
+        """``expected`` and its colon may be separated by many chunks."""
+        sink = capture_mod._StreamSink(100)
+
+        sink.feed("No space left on device " + "x" * (2 << 20) + " expected")
+        sink.feed(" " * 128)
+        sink.feed(":\n")
+        evidence = sink.close()
+
+        assert capture_mod.streams_report_exhaustion(evidence, "") is False, (
+            "the pending expectation word must survive the whitespace"
+        )
+
     def test_a_source_marker_split_across_chunks_is_recognized(self) -> None:
         """Leading indentation and ``>`` may arrive in different chunks."""
         sink = capture_mod._StreamSink(100)
