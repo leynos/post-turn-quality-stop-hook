@@ -255,6 +255,46 @@ _MANIFEST_TARGET_COUNT = 20000
 #: Output tokens before ``lint`` on one oversized build edge.
 _LONG_EDGE_TOKENS = 150000
 
+#: One output name in a generated manifest. The alphabet excludes the ``$`` and
+#: ``|`` prefixes the parser deliberately skips.
+_BUILD_TARGET_NAME = st.text(
+    alphabet="abcdefghijklmnopqrstuvwxyz0123456789-_.",
+    min_size=1,
+    max_size=12,
+)
+
+
+@st.composite
+def _build_manifests(draw: st.DrawFn) -> tuple[str, set[str], list[int]]:
+    """Draw a manifest of build edges, its targets and boundary cuts."""
+    lines: list[str] = []
+    expected: set[str] = set()
+    for _ in range(draw(st.integers(min_value=1, max_value=8))):
+        outputs = draw(st.lists(_BUILD_TARGET_NAME, min_size=1, max_size=4))
+        rule = draw(_BUILD_TARGET_NAME)
+        lines.append(f"build {' '.join(outputs)}: {rule}")
+        expected.update(outputs)
+        if draw(st.booleans()):
+            lines.append(draw(st.sampled_from(["", "# comment", "phony:"])))
+    text = "\n".join(lines)
+    if draw(st.booleans()):
+        text += "\n"
+
+    cuts = {
+        index
+        for start in range(len(text))
+        if text.startswith("build ", start)
+        for index in range(start, min(start + len("build "), len(text)))
+    }
+    cuts.update(
+        index for index, character in enumerate(text) if character in {":", " "}
+    )
+    cuts.add(len(text))
+    cuts.update(
+        draw(st.lists(st.integers(min_value=0, max_value=len(text)), max_size=12))
+    )
+    return text, expected, sorted(cuts)
+
 
 class TestNetsukeManifestParserProperties:
     """The manifest parser does not depend on how its input is chunked."""
@@ -270,6 +310,21 @@ class TestNetsukeManifestParserProperties:
             parser.feed(chunk)
         parser.finish()
 
+        assert parser.targets == _parse_whole(text)
+
+    @given(manifest=_build_manifests())
+    def test_generated_build_edges_survive_arbitrary_chunks(
+        self, manifest: tuple[str, set[str], list[int]]
+    ) -> None:
+        """Every generated build edge is found however the stream is cut."""
+        text, expected, cuts = manifest
+
+        parser = driver_mod._NetsukeManifestParser()
+        for chunk in _chunks(text, cuts):
+            parser.feed(chunk)
+        parser.finish()
+
+        assert parser.targets == expected
         assert parser.targets == _parse_whole(text)
 
 

@@ -685,6 +685,34 @@ class TestCapturedRun:  # ruff:ignore[too-many-public-methods]  # one fixture co
             "the separator marks the indented phrase as source context"
         )
 
+    def test_an_error_detail_without_a_separator_still_excludes_source(
+        self, tmp_path: Path
+    ) -> None:
+        """An ``E `` detail alone identifies the pytest frame.
+
+        Without a separator, the error detail is the only signal that the
+        quoted phrase is source context rather than a disk report.
+        """
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.write("
+                    "'    message = \"No space left on device\"\\n')\n"
+                    "sys.stdout.write('>       assert message\\n')\n"
+                    "sys.stdout.write('E       AssertionError\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                10,
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            "the error detail marks the indented phrase as source context"
+        )
+
     def test_an_expectation_marker_beyond_the_prefix_still_excludes_the_line(
         self, tmp_path: Path
     ) -> None:
@@ -957,6 +985,25 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
             "an indented marker must still exclude the deep source block"
         )
 
+    def test_a_deep_frame_excludes_a_phrase_before_its_source(self) -> None:
+        """The quoted phrase may precede the source lines and the marker."""
+        sink = capture_mod._StreamSink(100)
+        lines = [
+            "___ test ___",
+            '    message = "No space left on device"',
+            *[f"    value{index} = 0" for index in range(12)],
+            "    >       assert False",
+            "E       AssertionError",
+        ]
+
+        for line in lines:
+            sink.feed(line + "\n")
+        evidence = sink.close()
+
+        assert capture_mod.streams_report_exhaustion(evidence, "") is False, (
+            "the frame must exclude a phrase that precedes its deep source"
+        )
+
     def test_a_non_frame_marker_does_not_hide_indented_evidence(self) -> None:
         """A lone ``>`` line without frame evidence leaves the report alone."""
         sink = capture_mod._StreamSink(100)
@@ -992,6 +1039,22 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
 
         assert any("No space left on device" in segment for segment in segments), (
             f"the line must be published, got {segments!r}"
+        )
+
+    def test_a_lookback_boundary_does_not_create_an_expectation(self) -> None:
+        """A window that starts at ``assert`` is not an assertion marker."""
+        sink = capture_mod._StreamSink(100)
+        prefix = "write failed: No space left on device x"
+        suffix = "x" * 57
+
+        sink.feed(prefix)
+        sink.feed("assert ")
+        sink.feed(suffix)
+        sink.feed("\n")
+        evidence = sink.close()
+
+        assert capture_mod.streams_report_exhaustion(evidence, "") is True, (
+            "a lookback boundary inside a word must not hide the disk report"
         )
 
     def test_every_stdout_chunk_reaches_the_streaming_sink(

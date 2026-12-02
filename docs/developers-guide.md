@@ -797,16 +797,17 @@ own call shape. A direct caller that supplies no snapshot still resolves the
 live process environment at `process.run`'s boundary.
 
 `NO_COLOR` is only a request, so it does not guarantee escape-free output.
-`capture.run` bounds each stream first, and `run_build_targets` then passes the
-retained window through `strip_ansi`, which removes CSI, OSC, DCS/SOS/PM/APC,
-and short ESC sequences. An OSC match stops at its first BEL or string
-terminator, so a hyperlink does not consume the diagnostic text that follows
-it. Captured gate output stays free of those escape sequences even when a
-recipe ignores `NO_COLOR`, so a coloured path cannot corrupt the captured
-report. Sanitization runs after the recipe exits; it cannot protect a path that
-the recipe itself consumes. Because the window is bounded before sanitization,
-escape bytes count against the capture budget; plain output still uses the
-whole budget.
+`capture.run` feeds each raw chunk through `_AnsiStripper` before the bounded
+window, so escape sequences cannot consume the display budget and hide a short
+diagnostic. `run_build_targets` then passes the retained window through
+`strip_ansi` again; both remove CSI, OSC, DCS/SOS/PM/APC, and short ESC
+sequences, and an OSC match stops at its first BEL or string terminator, so a
+hyperlink does not consume the diagnostic text that follows it. Captured gate
+output stays free of those escape sequences even when a recipe ignores
+`NO_COLOR`, so a coloured path cannot corrupt the captured report. Sanitization
+runs after the recipe exits; it cannot protect a path that the recipe itself
+consumes. The evidence buffer classifies both the raw and the stripped text, so
+an escape sequence written inside the phrase cannot split it past matching.
 
 Automatic build-driver selection treats a repository with neither manifest as
 "nothing to run" rather than a configuration error. That path must leave stdout

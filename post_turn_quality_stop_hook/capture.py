@@ -87,6 +87,12 @@ _ANSI_PENDING_LIMIT = 4096
 #: longer be recognised as an expectation.
 _SEGMENT_CONTEXT_CHARS = 64
 
+#: Characters retained for expectation-marker lookback. The extra character is
+#: the real character before the window: without it, a window that happens to
+#: start at ``assert`` would look like a marker at the start of a line and could
+#: hide a genuine disk report that precedes it.
+_EXPECTATION_LOOKBACK_CHARS = _SEGMENT_CONTEXT_CHARS + 1
+
 #: Most characters a protected strong group may accumulate before it is
 #: flushed. A child that repeats a strong report forever must not grow the
 #: pending group without bound; the first-and-last window keeps both ends.
@@ -329,7 +335,7 @@ class _LineSplitter:
             # Keep the intervening whitespace so a later expectation marker
             # still sees the word boundary it depends on.
             self._expectation_tail = (self._expectation_tail + text)[
-                -_SEGMENT_CONTEXT_CHARS:
+                -_EXPECTATION_LOOKBACK_CHARS:
             ]
             return True
         if stripped.startswith(":"):
@@ -355,7 +361,7 @@ class _LineSplitter:
             self._exclusion = "expectation"
         elif pending_expectation_word(combined):
             self._pending_expectation = True
-        self._expectation_tail = combined[-_SEGMENT_CONTEXT_CHARS:]
+        self._expectation_tail = combined[-_EXPECTATION_LOOKBACK_CHARS:]
 
     def _finalize_exclusion(self) -> None:
         """Accept a boundary-deferred marker now that the line has ended."""
