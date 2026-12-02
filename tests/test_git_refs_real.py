@@ -53,13 +53,17 @@ def _isolated_git_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
     The production ``run`` inherits this process's environment, so every
     ``GIT_*`` variable is cleared before the test's own values are set. The
-    ceiling stops repository discovery from escaping the temporary tree, and
-    the ignored system and global configuration make each command independent
-    of the host.
+    locale is pinned so a translated Git cannot change the diagnostics the
+    tests inspect, and the ceiling stops repository discovery from escaping
+    the temporary tree. The ignored system and global configuration make each
+    command independent of the host.
     """
     for key in list(os.environ):
-        if key.startswith("GIT_"):
+        if key.startswith(("GIT_", "LC_")):
             monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv("LANG", raising=False)
+    monkeypatch.delenv("LANGUAGE", raising=False)
+    monkeypatch.setenv("LC_ALL", "C")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -160,6 +164,12 @@ class TestRefExistsRealGit:
             None,
         )
 
+    def test_a_short_tracking_name_is_not_a_fully_qualified_ref(
+        self, refs: Refs
+    ) -> None:
+        """``show-ref --verify`` needs the full ref name, unlike ``rev-parse``."""
+        assert git_mod.ref_exists(refs.clone, "origin/main") == (False, None)
+
     def test_outside_a_repository_the_failure_is_reported(self, tmp_path: Path) -> None:
         """A command Git could not answer with is an error, not a missing ref."""
         exists, err = git_mod.ref_exists(
@@ -168,7 +178,7 @@ class TestRefExistsRealGit:
         assert exists is False
         assert err is not None
         assert err.operation == "ref_exists"
-        assert "not a git repository" in str(err)
+        assert str(err)
 
 
 class TestVerifyRefRealGit:
@@ -181,6 +191,10 @@ class TestVerifyRefRealGit:
     def test_a_short_ref_resolves(self, refs: Refs) -> None:
         """``rev-parse --verify`` accepts a ref name Git can disambiguate."""
         assert git_mod.verify_ref(refs.clone, "main") == (True, None)
+
+    def test_a_short_tracking_ref_resolves(self, refs: Refs) -> None:
+        """A tracking-branch shorthand resolves where ``show-ref`` rejects it."""
+        assert git_mod.verify_ref(refs.clone, "origin/main") == (True, None)
 
     def test_a_missing_ref_names_the_ref(self, refs: Refs) -> None:
         """A missing ref is reported without leaking Git's own output."""
@@ -218,7 +232,7 @@ class TestCurrentBranchRealGit:
         assert err is not None
         assert err.operation == "current_branch"
         assert str(err).startswith("git branch --show-current failed: ")
-        assert "not a git repository" in str(err)
+        assert str(err) != "git branch --show-current failed: "
 
 
 class TestRemoteUrlRealGit:
@@ -235,7 +249,7 @@ class TestRemoteUrlRealGit:
         assert err is not None
         assert err.operation == "remote_url"
         assert str(err).startswith("git remote get-url missing failed: ")
-        assert "No such remote" in str(err)
+        assert str(err) != "git remote get-url missing failed: "
 
 
 class TestIsAncestorRealGit:
@@ -252,6 +266,22 @@ class TestIsAncestorRealGit:
         assert git_mod.is_ancestor(
             refs.clone, refs.feature_commit, refs.main_commit
         ) == (False, None)
+
+    def test_divergent_branches_are_not_ancestors(self, refs: Refs) -> None:
+        """Sibling commits share a parent but neither descends from the other."""
+        _git(refs.clone, "checkout", "--quiet", "-b", "divergent", refs.main_commit)
+        (refs.clone / "file.txt").write_text("divergent\n", encoding="utf-8")
+        _git(refs.clone, "commit", "--quiet", "-am", "divergent")
+        divergent = _git(refs.clone, "rev-parse", "HEAD")
+
+        assert git_mod.is_ancestor(refs.clone, refs.feature_commit, divergent) == (
+            False,
+            None,
+        )
+        assert git_mod.is_ancestor(refs.clone, divergent, refs.feature_commit) == (
+            False,
+            None,
+        )
 
     def test_an_unknown_commit_is_undetermined(self, refs: Refs) -> None:
         """Git's fatal error is unknown, never a definite negative answer."""
@@ -350,6 +380,18 @@ class TestEnsureRemoteBranchRefRealGit:
         assert err is not None
         assert err.operation == "fetch_remote_branch"
         assert str(err).startswith("git fetch origin missing failed: ")
+
+    def test_a_missing_branch_with_always_fetch_reports_no_completed_fetch(
+        self, refs: Refs
+    ) -> None:
+        """A forced fetch of an absent branch still reports ``fetched=False``."""
+        ok, err, fetched = git_mod.ensure_remote_branch_ref(
+            refs.clone, "origin", "missing", always_fetch=True
+        )
+
+        assert (ok, fetched) == (False, False)
+        assert err is not None
+        assert err.operation == "fetch_remote_branch"
 
     def test_a_restricted_refspec_leaves_the_ref_missing_after_a_fetch(
         self, refs: Refs

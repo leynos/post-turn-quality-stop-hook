@@ -337,6 +337,13 @@ class TestIsAncestor:
             "a launched status 1 must stay a definite negative answer"
         )
 
+    def test_a_launched_status_one_ignores_its_diagnostics(self) -> None:
+        """Non-empty standard error does not turn status 1 into an error."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(1, stderr="fatal: not an ancestor")
+            ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
+        assert (ancestor, err) == (False, None)
+
     def test_a_launch_failure_is_undetermined(self) -> None:
         """A command Git never started cannot answer the comparison."""
         failure = process_mod.LaunchedProcess(
@@ -620,6 +627,31 @@ class TestEnsureRemoteBranchRef:
         assert (ok, err, fetched) == (True, None, True)
         fetch.assert_called_once_with(REPO, "upstream", "feature/x", observer=observer)
 
+    def test_the_check_fetch_check_order_is_pinned(self) -> None:
+        """An on-demand ensure checks, fetches, then checks again."""
+        events: list[str] = []
+        answers = iter([(False, None), (True, None)])
+
+        def check(*_args: object) -> tuple[bool, HookError | None]:
+            """Record one ref check and return the next scripted answer."""
+            events.append("check")
+            return next(answers)
+
+        def fetch(*_args: object, **_kwargs: object) -> tuple[bool, HookError | None]:
+            """Record the fetch and report success."""
+            events.append("fetch")
+            return True, None
+
+        with (
+            mock.patch.object(git_mod, "ref_exists", side_effect=check),
+            mock.patch.object(git_mod, "fetch_remote_branch", side_effect=fetch),
+        ):
+            ok, err, fetched = git_mod.ensure_remote_branch_ref(
+                REPO, "upstream", "feature/x", always_fetch=False
+            )
+        assert (ok, err, fetched) == (True, None, True)
+        assert events == ["check", "fetch", "check"]
+
 
 class TestEnsureBaseRef:
     """Tests for ensure_base_ref()'s prefix split and delegation."""
@@ -785,6 +817,45 @@ class TestEnsureBaseRef:
         assert err.operation == "ensure_base_ref"
         assert str(err) == "Cannot resolve base ref 'main'"
         assert fetched is False
+
+    def test_a_silent_primary_verification_failure_adds_no_fallback(self) -> None:
+        """The remote-prefix path returns verify_ref's silent failure as-is."""
+        with (
+            mock.patch.object(
+                git_mod, "ensure_remote_branch_ref", return_value=(True, None, True)
+            ),
+            mock.patch.object(git_mod, "verify_ref", return_value=(False, None)),
+        ):
+            ok, err, fetched = git_mod.ensure_base_ref(
+                REPO, "origin/main", always_fetch=True
+            )
+        assert (ok, err, fetched) == (False, None, True)
+
+    def test_the_ensure_verify_order_is_pinned(self) -> None:
+        """The remote-prefix path ensures the branch before verifying it."""
+        events: list[str] = []
+
+        def ensure(
+            *_args: object, **_kwargs: object
+        ) -> tuple[bool, HookError | None, bool]:
+            """Record the ensure call and report success."""
+            events.append("ensure")
+            return True, None, False
+
+        def verify(*_args: object) -> tuple[bool, HookError | None]:
+            """Record the verification call and report success."""
+            events.append("verify")
+            return True, None
+
+        with (
+            mock.patch.object(git_mod, "ensure_remote_branch_ref", side_effect=ensure),
+            mock.patch.object(git_mod, "verify_ref", side_effect=verify),
+        ):
+            ok, err, fetched = git_mod.ensure_base_ref(
+                REPO, "origin/main", always_fetch=False
+            )
+        assert (ok, err, fetched) == (True, None, False)
+        assert events == ["ensure", "verify"]
 
     def test_the_observer_is_forwarded_to_the_ensure(self) -> None:
         """The observer reaches the remote-branch helper unchanged."""
