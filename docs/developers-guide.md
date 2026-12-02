@@ -163,16 +163,17 @@ or writes standard output on its own:
   suffix, capped so a malformed stream cannot grow without bound. Candidate
   evidence lines and their surrounding context are retained in a separate
   bounded buffer, so a disk-exhaustion report in the dropped middle still
-  classifies the failure. A non-indented candidate the classifier accepts as
-  genuine exhaustion or watch-limit evidence also enters a first-and-last
-  window, so an early report survives a later flood of candidates that
-  expectation rules reject. Indented lines stay with their surrounding context,
-  because a following pytest marker may exclude them. Traceback state is
-  tracked as lines stream, and an oversized line is segmented with an overlap
-  rather than discarded, so neither a deep source excerpt nor a diagnostic late
-  in one line is lost. A line carrying an escape sequence is tested in both its
-  raw and ANSI-stripped forms, because an escape inside the phrase splits the
-  raw match. Git and other parsing consumers keep `process.run`'s full capture;
+  classifies the failure. A candidate the classifier accepts as genuine
+  exhaustion or watch-limit evidence enters a protected first-and-last group
+  with its following context, so an early report survives a later flood of
+  candidates that expectation rules reject while a pytest marker can still
+  exclude an indented source line. Traceback state is tracked as lines stream,
+  and an oversized line is segmented with an overlap rather than discarded.
+  Each continuation segment carries the line's original prefix, so an
+  expectation or source exclusion still applies to a later part of the line. A
+  line carrying an escape sequence is tested in both its raw and ANSI-stripped
+  forms, because an escape inside the phrase splits the raw match. Git and
+  other parsing consumers keep `process.run`'s full capture;
   `execution.run_build_targets` and the Netsuke target reader use the bounded
   runner.
 - `git.py` reads repository state and performs fetch and ref operations, and
@@ -1189,7 +1190,8 @@ The tests cover:
   executables, decode errors raised after the child exits, ANSI stripping
   before the budget and release of text after a complete escape,
   middle-of-stream and late-in-one-line exhaustion evidence, an early report
-  surviving a candidate flood, traceback and pytest source exclusion, the
+  and indented reports surviving a candidate flood, traceback and pytest source
+  exclusion, a long assertion line keeping its expectation exclusion, the
   streaming chunk sink, and a `tracemalloc` ceiling far below a twenty-megabyte
   stream measured in a fresh interpreter,
 - hermetic large-repository coverage in `tests/test_large_repo.py`: a

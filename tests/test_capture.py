@@ -479,8 +479,95 @@ class TestCapturedRun:
             "the early write failure must survive the later expectation flood"
         )
 
-    def test_every_stdout_line_reaches_the_streaming_sink(self, tmp_path: Path) -> None:
-        """A parser callback sees complete lines as the child writes them."""
+    def test_an_indented_watch_limit_survives_a_candidate_flood(
+        self, tmp_path: Path
+    ) -> None:
+        """A later indented watch-limit line is retained with its context.
+
+        The early bare disk phrase must be excluded by the watch limit, so the
+        protected evidence has to keep the watch line even though the context
+        window discards it.
+        """
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.write('No space left on device\\n')\n"
+                    "for _ in range(60000):\n"
+                    "    sys.stdout.write('assert error: ENOSPC\\n')\n"
+                    "sys.stdout.write("
+                    "'    System limit for number of file watchers reached\\n')\n"
+                    "for _ in range(60000):\n"
+                    "    sys.stdout.write('assert error: ENOSPC\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                100,
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            "the indented watch limit must suppress the bare disk phrase"
+        )
+
+    def test_an_indented_genuine_report_survives_a_candidate_flood(
+        self, tmp_path: Path
+    ) -> None:
+        """A real indented write failure is protected after context resolution."""
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "for _ in range(60000):\n"
+                    "    sys.stdout.write('assert error: ENOSPC\\n')\n"
+                    "sys.stdout.write("
+                    "'    write failed: No space left on device\\n')\n"
+                    "for _ in range(60000):\n"
+                    "    sys.stdout.write('assert error: ENOSPC\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                100,
+            ),
+        )
+
+        assert result.disk_exhausted is True, (
+            "an indented genuine write failure must still classify"
+        )
+
+    def test_a_long_assertion_line_keeps_its_expectation_exclusion(
+        self, tmp_path: Path
+    ) -> None:
+        """Continuation segments retain the line's assertion prefix.
+
+        Without the prefix, the segment holding the phrase would look like a
+        real failure instead of a test expectation.
+        """
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.write("
+                    "'assert ' + 'x' * (2 << 20) + "
+                    "'No space left on device\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                100,
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            "an assertion line remains an expectation across segments"
+        )
+
+    def test_every_stdout_chunk_reaches_the_streaming_sink(
+        self, tmp_path: Path
+    ) -> None:
+        """A parser callback sees the normalized text as the child writes it."""
         collected: list[str] = []
 
         capture_mod.run(

@@ -72,6 +72,12 @@ _LINE_OVERLAP_CHARS = 4096
 #: malformed stream cannot turn the sanitizer into an unbounded buffer.
 _ANSI_PENDING_LIMIT = 4096
 
+#: Prefix characters copied onto each continuation segment of a very long
+#: line. The classifier's expectation and source-excerpt rules are line-anchored;
+#: without the original prefix, a later segment of an ``assert`` line would no
+#: longer be recognised as an expectation.
+_SEGMENT_CONTEXT_CHARS = 64
+
 
 @dataclasses.dataclass(slots=True)
 class BoundedText:
@@ -174,17 +180,21 @@ class _LineSplitter:
 
     A line longer than the evidence budget is emitted in overlapping segments
     instead of being discarded. The overlap keeps a phrase that straddles a
-    segment boundary whole in the following segment, so a diagnostic late in a
-    very long line is still classified while memory stays bounded.
+    segment boundary whole in the following segment, and each continuation
+    carries the line's original prefix so line-anchored exclusions still
+    apply. A diagnostic late in a very long line is therefore classified while
+    memory stays bounded.
     """
 
-    __slots__ = ("_partial", "_sink", "_size")
+    __slots__ = ("_partial", "_prefix", "_segmented", "_sink", "_size")
 
     def __init__(self, sink: cabc.Callable[[str], None]) -> None:
         """Store the line sink and start with no partial line."""
         self._sink = sink
         self._partial: list[str] = []
         self._size = 0
+        self._prefix = ""
+        self._segmented = False
 
     def feed(self, text: str) -> None:
         """Split one normalized chunk and emit each complete line."""
@@ -194,16 +204,28 @@ class _LineSplitter:
                 self._append_partial(text)
                 return
             line = "".join([*self._partial, text[:newline]])
+            if self._segmented and self._prefix:
+                line = self._prefix + line
             self._partial.clear()
             self._size = 0
+            self._prefix = ""
+            self._segmented = False
             self._sink(line)
             text = text[newline + 1 :]
 
     def _append_partial(self, text: str) -> None:
         """Append to the unfinished line, segmenting it over the budget."""
         combined = "".join([*self._partial, text])
+        if len(combined) > _EVIDENCE_LIMIT_CHARS and not self._prefix:
+            self._prefix = combined[:_SEGMENT_CONTEXT_CHARS]
+        first_segment = not self._segmented
         while len(combined) > _EVIDENCE_LIMIT_CHARS:
-            self._sink(combined[:_EVIDENCE_LIMIT_CHARS])
+            segment = combined[:_EVIDENCE_LIMIT_CHARS]
+            if not first_segment:
+                segment = self._prefix + segment
+            self._sink(segment)
+            first_segment = False
+            self._segmented = True
             combined = combined[_EVIDENCE_LIMIT_CHARS - _LINE_OVERLAP_CHARS :]
         self._partial = [combined] if combined else []
         self._size = len(combined)
@@ -213,8 +235,12 @@ class _LineSplitter:
         if not self._partial:
             return
         line = "".join(self._partial)
+        if self._segmented and self._prefix:
+            line = self._prefix + line
         self._partial.clear()
         self._size = 0
+        self._prefix = ""
+        self._segmented = False
         self._sink(line)
 
 
@@ -284,6 +310,8 @@ class _EvidenceBuffer:
         "_keep_next",
         "_pending",
         "_strong",
+        "_strong_group",
+        "_strong_remaining",
     )
 
     def __init__(self, limit: int = _EVIDENCE_LIMIT_CHARS) -> None:
@@ -291,6 +319,8 @@ class _EvidenceBuffer:
         self._pending: collections.deque[tuple[str, bool]] = collections.deque()
         self._context = _LineWindow(limit)
         self._strong = _LineWindow(limit)
+        self._strong_group: list[str] = []
+        self._strong_remaining = 0
         self._keep_next = 0
         self._in_traceback = False
 
@@ -305,13 +335,12 @@ class _EvidenceBuffer:
                 # which may quote the exhaustion phrase without reporting it.
                 return
             self._in_traceback = False
-        if is_exhaustion_candidate(line):
-            # An indented line can be pytest source context that the following
-            # marker line excludes. Keeping an isolated copy in the protected
-            # window would lose that context and could report a false disk
-            # failure, so indented evidence stays with its surrounding lines.
-            if not line[:1].isspace() and _is_strong_evidence(line):
-                self._strong.append(line)
+        candidate = is_exhaustion_candidate(line)
+        strong = candidate and _is_strong_evidence(line)
+        self._record_strong_context(line, strong=strong)
+        if strong:
+            self._start_strong_group(line)
+        if candidate:
             for index in range(len(self._pending)):
                 text, _was_kept = self._pending[index]
                 self._pending[index] = (text, True)
@@ -321,6 +350,34 @@ class _EvidenceBuffer:
             self._keep_next -= 1
         self._pending.append((line, keep))
         self._evict_old_pending()
+
+    def _record_strong_context(self, line: str, *, strong: bool) -> None:
+        """Keep the lines after a strong report so source rules can apply."""
+        if self._strong_remaining <= 0:
+            return
+        # The anchored strong line keeps its full text; following context
+        # only needs enough to identify a pytest marker or watch limit.
+        self._strong_group.append(line if strong else line[:_SEGMENT_CONTEXT_CHARS])
+        self._strong_remaining -= 1
+        if self._strong_remaining == 0:
+            self._flush_strong_group()
+
+    def _start_strong_group(self, line: str) -> None:
+        """Start or extend a protected group with a strong report line."""
+        if self._strong_group:
+            # The report is already inside the active group's context; let
+            # the group continue and keep the report's own following context.
+            self._strong_remaining = _EVIDENCE_WINDOW_AFTER
+            return
+        self._strong_group = [line]
+        self._strong_remaining = _EVIDENCE_WINDOW_AFTER
+
+    def _flush_strong_group(self) -> None:
+        """Move a completed strong group into the protected window."""
+        for text in self._strong_group:
+            self._strong.append(text)
+        self._strong_group.clear()
+        self._strong_remaining = 0
 
     def _evict_old_pending(self) -> None:
         """Flush lines that have moved past the context window."""
@@ -336,6 +393,7 @@ class _EvidenceBuffer:
             text, kept = self._pending.popleft()
             if kept:
                 self._context.append(text)
+        self._flush_strong_group()
         lines = [*self._strong.lines(), *self._context.lines()]
         if not lines:
             return ""
