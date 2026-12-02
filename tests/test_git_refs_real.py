@@ -160,11 +160,8 @@ class TestRefExistsRealGit:
             None,
         )
 
-    def test_outside_a_repository_the_failure_is_reported(
-        self, refs: Refs, tmp_path: Path
-    ) -> None:
+    def test_outside_a_repository_the_failure_is_reported(self, tmp_path: Path) -> None:
         """A command Git could not answer with is an error, not a missing ref."""
-        del refs
         exists, err = git_mod.ref_exists(
             _outside_repository(tmp_path), "refs/heads/main"
         )
@@ -214,11 +211,8 @@ class TestCurrentBranchRealGit:
         _git(refs.clone, "checkout", "--quiet", "--detach", refs.main_commit)
         assert git_mod.current_branch(refs.clone) == (None, None)
 
-    def test_outside_a_repository_the_failure_is_reported(
-        self, refs: Refs, tmp_path: Path
-    ) -> None:
+    def test_outside_a_repository_the_failure_is_reported(self, tmp_path: Path) -> None:
         """Git's diagnostic becomes the failure message."""
-        del refs
         branch, err = git_mod.current_branch(_outside_repository(tmp_path))
         assert branch is None
         assert err is not None
@@ -403,15 +397,12 @@ class TestEnsureBaseRefRealGit:
             None,
         )
 
-    def test_a_local_base_is_verified_without_a_fetch(
-        self, refs: Refs, tmp_path: Path
-    ) -> None:
+    def test_a_local_base_is_verified_without_a_fetch(self, refs: Refs) -> None:
         """Even ``always_fetch`` cannot force a fetch for a local base.
 
         The remote is pointed at a missing path, so a fetch would fail; the
         call succeeds only because the local base takes the direct path.
         """
-        del tmp_path
         _git(
             refs.clone,
             "remote",

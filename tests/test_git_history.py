@@ -353,6 +353,19 @@ class TestIsAncestor:
         assert err is not None, "a launch failure must explain itself"
         assert err.operation == "is_ancestor"
 
+    def test_a_launch_oserror_names_the_command(self) -> None:
+        """The launch failure message names the comparison that never ran."""
+        with mock.patch.object(
+            git_mod, "run", side_effect=PermissionError(13, "Permission denied")
+        ):
+            ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
+        assert ancestor is None
+        assert err is not None
+        assert (
+            str(err) == "git merge-base --is-ancestor could not be started: "
+            "Permission denied"
+        )
+
     def test_another_status_is_reported_as_the_git_failure(self) -> None:
         """Any other status keeps Git's diagnostic as the failure."""
         with mock.patch.object(git_mod, "run") as mock_run:

@@ -55,6 +55,23 @@ class _RecordingFetchObserver:
         self.finishes.append((token, exit_code))
 
 
+class _TokenFetchObserver:
+    """Fetch observer that returns a token and records the finish callback."""
+
+    def __init__(self) -> None:
+        """Start with a fresh token and no recorded finishes."""
+        self.token = object()
+        self.finishes: list[tuple[object, int]] = []
+
+    def fetch_started(self) -> object:
+        """Return the token the finish callback must receive."""
+        return self.token
+
+    def fetch_finished(self, token: object, exit_code: int) -> None:
+        """Record the token and status of one finished fetch."""
+        self.finishes.append((token, exit_code))
+
+
 class TestHasUncommittedChanges:
     """Tests for has_uncommitted_changes()."""
 
@@ -449,6 +466,32 @@ class TestFetchRemoteBranch:
             mock_run.return_value = _completed(0)
             ok, err = git_mod.fetch_remote_branch(REPO, "upstream", "feature/x")
         assert (ok, err) == (True, None)
+
+    def test_a_successful_fetch_finishes_with_its_started_token(self) -> None:
+        """The finish callback receives the exact token the start returned."""
+        observer = _TokenFetchObserver()
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0)
+            ok, err = git_mod.fetch_remote_branch(
+                REPO, "upstream", "feature/x", observer=observer
+            )
+        assert (ok, err) == (True, None)
+        assert observer.finishes == [(observer.token, 0)]
+
+    def test_a_launch_failure_finishes_with_its_started_token(self) -> None:
+        """An OSError still finishes the record against the started token."""
+        observer = _TokenFetchObserver()
+        with mock.patch.object(
+            git_mod, "run", side_effect=PermissionError("git lost its execute bit")
+        ):
+            ok, err = git_mod.fetch_remote_branch(
+                REPO, "upstream", "feature/x", observer=observer
+            )
+        assert ok is False
+        assert err is not None
+        assert observer.finishes == [
+            (observer.token, git_mod.FETCH_LAUNCH_FAILURE_STATUS)
+        ]
 
     def test_a_failure_prefers_stderr_over_stdout(self) -> None:
         """Git's standard error becomes the failure message when present."""

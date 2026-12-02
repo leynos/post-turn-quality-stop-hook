@@ -167,9 +167,11 @@ def fetch_remote_branch[TokenT](
         fetch = run(["git", "fetch", "--quiet", remote, branch], repo)
     except OSError as exc:
         if observer is not None:
-            observer.fetch_finished(
-                typ.cast("TokenT", token), FETCH_LAUNCH_FAILURE_STATUS
-            )
+            # ``typing.cast`` erases its type argument at runtime, so a
+            # mutation of that argument cannot change behaviour. The token
+            # itself is covered by the token-observer tests.
+            finished_token = typ.cast("TokenT", token)  # pragma: no mutate
+            observer.fetch_finished(finished_token, FETCH_LAUNCH_FAILURE_STATUS)
         return False, hook_error(
             "fetch_remote_branch",
             f"git fetch {remote} {branch} could not be started: {exc}",
