@@ -195,19 +195,18 @@ def test_uncommitted_only_block_uses_the_exact_template(tmp_path: Path) -> None:
 
     result = _run_hook(repo)
 
+    expected_reason = render("uncommitted_required.j2")
     assert result.returncode == 0, (
         f"expected exit 0 but got {result.returncode}: {result.stderr!r}"
     )
-    assert len(result.stdout.splitlines()) == 1, (
-        f"expected one payload line but got {result.stdout!r}"
-    )
-    payload = json.loads(result.stdout)
-    assert payload["decision"] == "block", (
-        f"expected a blocking decision but got {payload['decision']!r}"
-    )
-    assert payload["reason"] == render("uncommitted_required.j2"), (
-        f"expected the rendered uncommitted template but got {payload['reason']!r}"
-    )
+    assert (
+        result.stdout
+        == json.dumps({
+            "decision": "block",
+            "reason": expected_reason,
+        })
+        + "\n"
+    ), f"expected the complete payload bytes but got {result.stdout!r}"
 
 
 @pytest.mark.usefixtures("git_env")
