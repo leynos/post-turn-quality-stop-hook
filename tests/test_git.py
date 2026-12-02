@@ -6,7 +6,6 @@ import subprocess  # ruff:ignore[suspicious-subprocess-import]
 from pathlib import Path
 from unittest import mock
 
-import pytest
 from git_assertions import assert_mocked_failure
 
 from post_turn_quality_stop_hook import git as git_mod
@@ -261,24 +260,6 @@ class TestHasUncommittedChanges:
             "has_uncommitted_changes",
             "git ls-files failed: ls output",
         )
-
-    @pytest.mark.parametrize(
-        ("stdout", "expected"),
-        [("", False), (" \n", False), ("file.py\n", True)],
-        ids=["empty", "whitespace-only", "filename"],
-    )
-    def test_untracked_output_uses_its_stripped_content(
-        self, stdout: str, expected: bool
-    ) -> None:
-        """A blank listing is clean; a real filename is dirty."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.side_effect = [
-                _completed(0),
-                _completed(0),
-                _completed(0, stdout=stdout),
-            ]
-            dirty, err = git_mod.has_uncommitted_changes(REPO)
-        assert (dirty, err) == (expected, None)
 
     def test_whitespace_only_untracked_output_is_clean(self) -> None:
         """Blank ls-files output is no files, not a dirty worktree."""

@@ -6,15 +6,26 @@ import os
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
 import sys
 import typing as typ
+from pathlib import Path
 from unittest import mock
 
 import pytest
+from branch_support import gate_ports
+from observer_support import no_warnings as _no_warnings
 from process_support import replace_process_environment
+from quality_support import (
+    UnusedRepositoryFacts,
+    UnusedRepositoryOperationsFactory,
+)
 
+from post_turn_quality_stop_hook import pipeline as pipeline_mod
 from post_turn_quality_stop_hook import process as process_mod
+from post_turn_quality_stop_hook import state as state_mod
+from post_turn_quality_stop_hook import upstream as upstream_mod
+from post_turn_quality_stop_hook.preparation_git import GitRepositoryPreparation
 
 if typ.TYPE_CHECKING:
-    from pathlib import Path
+    from post_turn_quality_stop_hook.state import GitFacts
 
 #: The status the real child in ``TestRunConstruction`` exits with, so the
 #: assertion proves the child's status is propagated rather than remapped.
@@ -252,3 +263,163 @@ class TestLaunchedProcessDefaults:
         assert result.stdout == "", f"expected empty stdout but got {result.stdout!r}"
         assert result.stderr == "", f"expected empty stderr but got {result.stderr!r}"
         assert result.launched is True, "a directly built result ran"
+
+
+def _unused_upstream_source(
+    _repo: Path,
+    _facts: GitFacts | None,
+    _observer: object,
+) -> upstream_mod.GitUpstreamHeadSource:
+    """Build a port that a preparation failure must never consult."""
+    return upstream_mod.GitUpstreamHeadSource(
+        _repo,
+        _facts,
+        refresh_upstream=True,
+        fetch_timeout_seconds=10.0,
+        on_warning=lambda _message: None,
+    )
+
+
+class TestRunOSError:
+    """Tests for run() handling of OSError (e.g. missing cwd)."""
+
+    def test_nonexistent_cwd_returns_error(self) -> None:
+        """run() with a nonexistent cwd returns rc=1 instead of raising."""
+        missing_path = Path("/nonexistent/path")
+        result = process_mod.run(["git", "status"], missing_path)
+        assert result.returncode == 1, (
+            f"expected returncode 1 for missing cwd but got {result.returncode!r}"
+        )
+        assert result.args == ["git", "status"], (
+            f"expected args preserved but got {result.args!r}"
+        )
+        assert result.stdout == "", f"expected empty stdout but got {result.stdout!r}"
+        assert result.stderr, "expected stderr to describe missing cwd"
+        assert str(missing_path) in result.stderr, (
+            f"expected missing path in stderr but got {result.stderr!r}"
+        )
+        assert isinstance(result, process_mod.LaunchedProcess)
+        assert result.launched is False, (
+            "a synthetic launch failure must say the command never started"
+        )
+
+    def test_a_cwd_that_is_a_file_returns_a_launch_failure(
+        self, tmp_path: Path
+    ) -> None:
+        """A non-directory cwd is answered like every other launch failure."""
+        not_a_directory = tmp_path / "not-a-directory"
+        not_a_directory.write_text("a file, not a directory", encoding="utf-8")
+
+        result = process_mod.run(["git", "status"], not_a_directory)
+
+        assert result.returncode == 1, (
+            f"expected returncode 1 for a file cwd but got {result.returncode!r}"
+        )
+        assert result.args == ["git", "status"], (
+            f"expected args preserved but got {result.args!r}"
+        )
+        assert result.stdout == "", f"expected empty stdout but got {result.stdout!r}"
+        assert str(not_a_directory) in result.stderr, (
+            f"expected the cwd in stderr but got {result.stderr!r}"
+        )
+        assert isinstance(result, process_mod.LaunchedProcess)
+        assert result.launched is False, (
+            "a synthetic launch failure must say the command never started"
+        )
+
+    def test_a_missing_executable_outside_the_cwd_still_raises(
+        self, tmp_path: Path
+    ) -> None:
+        """Only a missing cwd becomes a synthetic result, not a missing tool."""
+        with pytest.raises(FileNotFoundError):
+            process_mod.run(["definitely-not-an-installed-executable"], tmp_path)
+
+    def test_a_controlled_mismatched_filename_still_raises(
+        self, tmp_path: Path
+    ) -> None:
+        """A controlled failure whose filename is not the cwd is re-raised."""
+        expected = FileNotFoundError(
+            2, "No such file or directory", "another-executable"
+        )
+        with (
+            mock.patch.object(process_mod.subprocess, "run", side_effect=expected),
+            pytest.raises(FileNotFoundError),
+        ):
+            process_mod.run(["tool"], tmp_path)
+
+    @pytest.mark.parametrize(
+        ("exception", "command", "cwd_for"),
+        [
+            (
+                lambda path: FileNotFoundError(
+                    2, "No such file or directory", str(path / "missing")
+                ),
+                ["tool", "--flag"],
+                lambda path: path / "missing",
+            ),
+            (
+                lambda path: NotADirectoryError(20, "Not a directory", "/elsewhere"),
+                ["tool"],
+                lambda path: path,
+            ),
+        ],
+        ids=["file-not-found-cwd", "not-a-directory-elsewhere"],
+    )
+    def test_a_converted_oserror_reports_every_field(
+        self,
+        tmp_path: Path,
+        exception: typ.Callable[[Path], OSError],
+        command: list[str],
+        cwd_for: typ.Callable[[Path], Path],
+    ) -> None:
+        """A converted failure preserves its exception text and every field."""
+        expected = exception(tmp_path)
+
+        with mock.patch.object(process_mod.subprocess, "run", side_effect=expected):
+            result = process_mod.run(command, cwd_for(tmp_path))
+
+        assert result.args == command
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert result.stderr == str(expected), (
+            f"expected the exception text {str(expected)!r} but got {result.stderr!r}"
+        )
+        assert isinstance(result, process_mod.LaunchedProcess)
+        assert result.launched is False
+
+    def test_a_filename_less_file_not_found_matches_the_dot_cwd(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A missing filename names the cwd ``.`` rather than a phantom path."""
+        monkeypatch.chdir(tmp_path)
+        missing = FileNotFoundError(2, "No such file or directory")
+
+        with mock.patch.object(process_mod.subprocess, "run", side_effect=missing):
+            result = process_mod.run(["tool"], Path())
+
+        assert result.returncode == 1, (
+            f"a filename-less cwd failure must be synthetic, got {result!r}"
+        )
+        assert isinstance(result, process_mod.LaunchedProcess)
+        assert result.launched is False
+
+    def test_run_stop_checks_nonexistent_cwd(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Full pipeline exits cleanly when start_cwd does not exist."""
+        with mock.patch("shutil.which", return_value="/usr/bin/git"):
+            rc = pipeline_mod.run_stop_checks(
+                Path("/nonexistent/path"),
+                "origin/main",
+                state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
+                _unused_upstream_source,
+                branch_gate_ports_for=lambda _repo: gate_ports(),
+                preparation_for=GitRepositoryPreparation,
+                repository_facts_source=UnusedRepositoryFacts(),
+                repository_operations_for=UnusedRepositoryOperationsFactory(),
+                warn=_no_warnings,
+            )
+        assert rc == 0, f"expected run_stop_checks rc 0 but got {rc!r}"
+        assert capsys.readouterr().out == "", (
+            "expected no hook output when start_cwd does not exist"
+        )
