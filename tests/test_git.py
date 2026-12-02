@@ -424,6 +424,3 @@ class TestCurrentBranch:
             "current_branch",
             "git branch --show-current failed: output only",
         )
-
-
-# weave: run 'weave explain tests/test_git.py' for per-hunk detail, 'weave check' to verify your resolution
