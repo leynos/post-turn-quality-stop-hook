@@ -270,6 +270,7 @@ class _LineSplitter:
     """
 
     __slots__ = (
+        "_at_line_start",
         "_exclusion",
         "_expectation_tail",
         "_partial",
@@ -289,6 +290,7 @@ class _LineSplitter:
         self._segmented = False
         self._exclusion: str | None = None
         self._expectation_tail = ""
+        self._at_line_start = True
         self._segments = _LineWindow(_EVIDENCE_LIMIT_CHARS)
 
     def feed(self, text: str) -> None:
@@ -319,10 +321,13 @@ class _LineSplitter:
         """Track line-level exclusion markers as the line streams."""
         if self._exclusion is not None or not text:
             return
-        if not self._expectation_tail and is_source_excerpt(text):
-            self._exclusion = "source"
-            return
         combined = self._expectation_tail + text
+        if self._at_line_start:
+            if is_source_excerpt(combined):
+                self._exclusion = "source"
+                return
+            if combined.strip():
+                self._at_line_start = False
         end = expectation_marker_end(combined)
         if end is not None and end < len(combined):
             self._exclusion = "expectation"
@@ -393,6 +398,7 @@ class _LineSplitter:
         self._segmented = False
         self._exclusion = None
         self._expectation_tail = ""
+        self._at_line_start = True
         self._segments.clear()
 
 

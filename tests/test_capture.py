@@ -743,6 +743,18 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
             "the separator must appear once within the frame lookback"
         )
 
+    def test_a_source_marker_split_across_chunks_is_recognized(self) -> None:
+        """Leading indentation and ``>`` may arrive in different chunks."""
+        sink = capture_mod._StreamSink(100)
+
+        sink.feed('___ test ___\n    message = "No space left on device"\n    ')
+        sink.feed(">       assert message\n")
+        evidence = sink.close()
+
+        assert capture_mod.streams_report_exhaustion(evidence, "") is False, (
+            "the marker must exclude the source line after the split"
+        )
+
     def test_a_chunk_boundary_does_not_create_an_expectation(self) -> None:
         """``assert`` followed by ``ionError`` in the next chunk is one word."""
         segments: list[str] = []
