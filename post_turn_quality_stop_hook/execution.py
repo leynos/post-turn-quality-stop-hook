@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import typing as typ
 
+from post_turn_quality_stop_hook.capture import run as run_bounded
 from post_turn_quality_stop_hook.exhaustion import (
     streams_report_exhaustion,
     strip_ansi,
@@ -17,7 +18,6 @@ from post_turn_quality_stop_hook.exhaustion import (
 from post_turn_quality_stop_hook.process import (
     command_launched,
     resolve_executable,
-    run,
 )
 from post_turn_quality_stop_hook.quality_policy import (
     BuildTargetRequest,
@@ -128,7 +128,7 @@ def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its li
         dataclasses.replace(request.driver, executable=executable), request.targets
     )
     try:
-        p = run(cmd, repo, environ=environ, home=home)
+        p = run_bounded(cmd, repo, max_out, environ=environ, home=home)
     except OSError as exc:
         # Every launch failure is reported the same way, not only a missing
         # executable: an executable that loses its execute bit raises
@@ -146,15 +146,25 @@ def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its li
             targets=tuple(request.targets),
         )
     exit_code = int(p.returncode)
+    # The bounded runner classified the full streams while it drained them.
+    # A synthetic result (an invalid working directory) carries no flag, so
+    # its empty streams decide; a stubbed result in a test keeps the previous
+    # behaviour of classifying the streams it was given.
+    captured_exhaustion = getattr(p, "disk_exhausted", None)
+    if captured_exhaustion is None:
+        captured_exhaustion = streams_report_exhaustion(p.stdout, p.stderr)
+    disk_exhausted = exit_code != 0 and captured_exhaustion
     return CommandResult(
         kind=request.kind,
         cmd=" ".join(cmd),
         exit_code=exit_code,
+        # The window was bounded during capture, before sanitisation. It is
+        # already at or below the limit, so ``truncate`` has nothing left to
+        # remove; keeping the call documents the budget and covers a runner
+        # that returns more than it promised.
         stdout=truncate(strip_ansi(p.stdout), max_out),
         stderr=truncate(strip_ansi(p.stderr), max_out),
-        # The classification reads the untruncated streams, so the capture
-        # limit cannot hide a disk-exhaustion report.
-        disk_exhausted=exit_code != 0 and streams_report_exhaustion(p.stdout, p.stderr),
+        disk_exhausted=disk_exhausted,
         # The invocation names the targets it ran, so a record can report the
         # ones that started instead of every target in the group.
         targets=tuple(request.targets),

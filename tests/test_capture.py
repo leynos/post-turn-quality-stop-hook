@@ -1,0 +1,331 @@
+"""Exercise bounded subprocess capture and its truncation invariant."""
+
+from __future__ import annotations
+
+import itertools
+import sys
+import tracemalloc
+import typing as typ
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from post_turn_quality_stop_hook import capture as capture_mod
+from post_turn_quality_stop_hook import execution as exec_mod
+from post_turn_quality_stop_hook import process as process_mod
+
+if typ.TYPE_CHECKING:
+    from pathlib import Path
+
+#: Exit status the child in the first capture case returns.
+_CHILD_EXIT_STATUS = 3
+
+#: Output budget used by the allocation and drain cases.
+_OUTPUT_BUDGET = 12000
+
+
+def _python(code: str) -> list[str]:
+    """Return an argv that runs one Python snippet in a child process."""
+    return [sys.executable, "-c", code]
+
+
+def _feed_in_chunks(
+    accumulator: capture_mod.BoundedText,
+    text: str,
+    cuts: list[int],
+) -> None:
+    """Feed ``text`` through a chain of chunk boundaries."""
+    positions = sorted({0, len(text), *(min(cut, len(text)) for cut in cuts)})
+    for start, end in itertools.pairwise(positions):
+        accumulator.feed(text[start:end])
+
+
+class TestBoundedText:
+    """The accumulator produces exactly the truncation the full text would."""
+
+    @given(
+        text=st.text(max_size=2000),
+        max_chars=st.integers(min_value=-2, max_value=500),
+        cuts=st.lists(st.integers(min_value=0, max_value=2000), max_size=12),
+    )
+    def test_truncating_the_window_matches_truncating_the_full_text(
+        self, text: str, max_chars: int, cuts: list[int]
+    ) -> None:
+        """Every limit and every chunk split preserves the truncate result."""
+        accumulator = capture_mod.BoundedText(max_chars)
+        _feed_in_chunks(accumulator, text, cuts)
+
+        assert exec_mod.truncate(accumulator.text, max_chars) == exec_mod.truncate(
+            text, max_chars
+        ), (
+            "the retained window must truncate exactly like the full text, "
+            f"limit={max_chars}, window={accumulator.text!r}, full={text!r}"
+        )
+
+    def test_a_non_positive_limit_retains_nothing(self) -> None:
+        """A zero or negative budget keeps no text but still accepts input."""
+        accumulator = capture_mod.BoundedText(0)
+
+        accumulator.feed("output")
+        accumulator.feed("more output")
+
+        assert accumulator.text == ""
+
+    def test_text_below_twice_the_limit_is_retained_in_full(self) -> None:
+        """A stream that never exceeds twice the budget keeps every character."""
+        accumulator = capture_mod.BoundedText(10)
+        text = "abcdefghijklmnopqrst"
+
+        accumulator.feed(text)
+
+        assert accumulator.text == text
+
+    def test_overflow_retains_the_first_and_last_window(self) -> None:
+        """One character past twice the budget switches to head and tail."""
+        accumulator = capture_mod.BoundedText(5)
+        text = "abcdefghijklmnopqrstu"
+
+        accumulator.feed(text)
+
+        assert accumulator.text == "abcde" + "qrstu"
+
+
+class TestCapturedRun:
+    """Real children exercise the threaded runner and its contracts."""
+
+    def test_captures_both_streams_and_the_exit_status(self, tmp_path: Path) -> None:
+        """Standard output and error are captured separately with the status."""
+        result = capture_mod.run(
+            _python(
+                "import sys; "
+                "print('to stdout'); "
+                "print('to stderr', file=sys.stderr); "
+                "sys.exit(3)"
+            ),
+            tmp_path,
+            12000,
+        )
+
+        assert result.returncode == _CHILD_EXIT_STATUS, (
+            f"expected status {_CHILD_EXIT_STATUS}, got {result.returncode!r}"
+        )
+        assert "to stdout" in result.stdout, f"got {result.stdout!r}"
+        assert "to stderr" in result.stderr, f"got {result.stderr!r}"
+
+    def test_drains_high_output_on_both_streams_without_deadlocking(
+        self, tmp_path: Path
+    ) -> None:
+        """Both pipes are read concurrently, so a full pipe cannot wedge.
+
+        A single-threaded reader could drain stdout to its limit and then wait
+        for a child blocked writing stderr. The result also shows the window
+        stayed at the configured budget.
+        """
+        result = capture_mod.run(
+            _python(
+                "import sys\n"
+                "payload = 'x' * 1024\n"
+                "for _ in range(2048):\n"
+                "    sys.stdout.write(payload)\n"
+                "    sys.stderr.write(payload)\n"
+            ),
+            tmp_path,
+            256,
+        )
+
+        assert result.returncode == 0, result.stderr
+        budget = 256
+        assert len(exec_mod.truncate(result.stdout, budget)) == budget, (
+            f"expected a full stdout window, got {len(result.stdout)}"
+        )
+        assert len(exec_mod.truncate(result.stderr, budget)) == budget, (
+            f"expected a full stderr window, got {len(result.stderr)}"
+        )
+
+    def test_an_invalid_working_directory_uses_the_shared_synthetic_result(
+        self, tmp_path: Path
+    ) -> None:
+        """A missing cwd is a launch failure with empty output, not an escape."""
+        missing = tmp_path / "missing"
+
+        result = capture_mod.run(_python("pass"), missing, 12000)
+
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert str(missing) in result.stderr
+        assert process_mod.command_launched(result) is False, (
+            "no child started, so the result must not claim one did"
+        )
+
+    def test_a_missing_executable_raises_file_not_found(self, tmp_path: Path) -> None:
+        """The executable's absence belongs to the caller's launch handling."""
+        with pytest.raises(FileNotFoundError):
+            capture_mod.run(
+                ["definitely-not-a-real-executable-6d1f"],
+                tmp_path,
+                12000,
+            )
+
+    def test_a_decode_error_is_raised_after_the_child_exits(
+        self, tmp_path: Path
+    ) -> None:
+        """The reader drains, reaps the child, then reports the decode failure.
+
+        Raising from the reader thread would leave the child running and the
+        other pipe undrained. The marker proves the child reached its exit
+        path before the caller saw the exception.
+        """
+        marker = tmp_path / "child-exited"
+
+        with pytest.raises(UnicodeDecodeError):
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.buffer.write(b'\\xff\\xfe')\n"
+                    "sys.stdout.buffer.flush()\n"
+                    f"open({str(marker)!r}, 'w').close()\n"
+                ),
+                tmp_path,
+                12000,
+                errors="strict",
+            )
+
+        assert marker.exists(), "the child must have exited before the error surfaced"
+
+    def test_a_marker_in_the_dropped_middle_still_classifies(
+        self, tmp_path: Path
+    ) -> None:
+        """Evidence retention reads the whole stream, not only the window."""
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.write('x' * 20000 + '\\n')\n"
+                    "sys.stdout.write('No space left on device\\n')\n"
+                    "sys.stdout.write('x' * 20000 + '\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                1000,
+            ),
+        )
+
+        assert "No space left" not in result.stdout, (
+            "the middle of the stream must not survive into the display window"
+        )
+        assert result.disk_exhausted is True, (
+            "the classification must still see the dropped middle"
+        )
+
+    def test_a_zero_limit_still_drains_and_classifies(self, tmp_path: Path) -> None:
+        """A zero capture budget keeps no text but still reads the evidence."""
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys; "
+                    "sys.stdout.write('No space left on device\\n'); "
+                    "sys.exit(1)"
+                ),
+                tmp_path,
+                0,
+            ),
+        )
+
+        assert result.stdout == ""
+        assert result.disk_exhausted is True
+
+    def test_pytest_source_context_is_not_exhaustion(self, tmp_path: Path) -> None:
+        """Evidence keeps the context that excludes a quoted phrase.
+
+        The candidate line is outside the display window, so discarding its
+        neighbouring ``>`` and ``E`` lines would turn a pytest source excerpt
+        into a false disk report.
+        """
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.write('    message = \"No space left on device\"\\n')\n"
+                    "sys.stdout.write('>       assert message\\n')\n"
+                    "sys.stdout.write('E       AssertionError\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                10,
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            "a pytest source excerpt quoting the phrase is not disk exhaustion"
+        )
+
+    def test_newlines_are_translated_like_text_mode(self, tmp_path: Path) -> None:
+        """Carriage-return forms become the newlines text mode would produce."""
+        result = capture_mod.run(
+            _python(
+                "import sys; "
+                "sys.stdout.buffer.write(b'a\\r\\nb\\rc\\n'); "
+                "sys.stdout.buffer.flush()"
+            ),
+            tmp_path,
+            12000,
+        )
+
+        assert result.stdout == "a\nb\nc\n", f"got {result.stdout!r}"
+
+    def test_peak_allocation_stays_far_below_the_streamed_output(
+        self, tmp_path: Path
+    ) -> None:
+        """Twenty megabytes of output costs a bounded window, not the stream."""
+        tracemalloc.start()
+        try:
+            result = capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "line = 'x' * 1023 + '\\n'\n"
+                    "for _ in range(20480):\n"
+                    "    sys.stdout.write(line)\n"
+                ),
+                tmp_path,
+                12000,
+            )
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        assert result.returncode == 0, result.stderr
+        window = exec_mod.truncate(result.stdout, _OUTPUT_BUDGET)
+        assert len(window) == _OUTPUT_BUDGET, (
+            f"expected the configured window, got {len(result.stdout)}"
+        )
+        allocation_ceiling = 8 * 1024 * 1024
+        assert peak < allocation_ceiling, (
+            "capture must not retain the streamed output in memory, but peak "
+            f"allocation was {peak} bytes"
+        )
+
+
+class TestEvidenceCandidate:
+    """The coarse evidence filter keeps every token the classifier can read."""
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "No space left on device",
+            "write failed: ENOSPC",
+            "npm ERR! code ENOSPC",
+            "error: os error 28",
+            "System limit for number of file watchers reached",
+        ],
+    )
+    def test_diagnostic_lines_are_candidates(self, line: str) -> None:
+        """Each exhaustion and watch-limit shape survives the filter."""
+        assert capture_mod.is_exhaustion_candidate(line) is True
+
+    def test_unrelated_output_is_not_a_candidate(self) -> None:
+        """An ordinary line costs one cheap substring scan, not a regex pass."""
+        assert capture_mod.is_exhaustion_candidate("compiling module 17 of 20") is False

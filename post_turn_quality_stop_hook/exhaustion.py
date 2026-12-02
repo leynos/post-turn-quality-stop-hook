@@ -122,6 +122,45 @@ _WATCH_LIMIT = re.compile(
 )
 
 
+def is_exhaustion_candidate(line: str) -> bool:
+    """Return whether a line may contribute to exhaustion classification.
+
+    Streaming capture discards most output to bound memory, but the
+    classification needs every line that could report a full disk or a watch
+    limit. This predicate is deliberately wider than the classifier: it keeps
+    a candidate for the final pass, which then applies the exact rules
+    including the expectation, source-excerpt, recovery, and watch-limit
+    exclusions.
+
+    Parameters
+    ----------
+    line
+        One complete output line, without its newline.
+
+    Returns
+    -------
+    bool
+        ``True`` when the line carries a token the classifier can read.
+
+    """
+    folded = line.casefold()
+    if not any(
+        token in folded for token in ("enospc", "no space left", "os error 28", "watch")
+    ):
+        # The common case: avoid six regular-expression searches per line.
+        return False
+    return any(
+        pattern.search(line) is not None
+        for pattern in (
+            _DISK_EXHAUSTION,
+            _ENOSPC_REPORT,
+            _ENOSPC_CODE,
+            _STANDALONE_ENOSPC,
+            _WATCH_LIMIT,
+        )
+    )
+
+
 def shows_watch_limit(*texts: str) -> bool:
     """Return whether any supplied text reports the inotify watch limit.
 

@@ -38,7 +38,7 @@ class TestClassifierThroughPipeline:
         passing = pipeline_mod.BranchStateGateDecision(gate="test", outcome="pass")
 
         def fake_run(
-            cmd: list[str], _repo: Path, **_kwargs: object
+            cmd: list[str], _repo: Path, _max_chars: int, **_kwargs: object
         ) -> subprocess.CompletedProcess[str]:
             """Return the supplied output with a failed exit status."""
             return subprocess.CompletedProcess(
@@ -50,7 +50,7 @@ class TestClassifierThroughPipeline:
             mock.patch.object(
                 pipeline_mod, "get_build_targets", return_value=enumerated({"lint"})
             ),
-            mock.patch.object(exec_mod, "run", fake_run),
+            mock.patch.object(exec_mod, "run_bounded", fake_run),
             mock.patch.object(
                 pipeline_mod, "uncommitted_changes_gate", return_value=passing
             ),

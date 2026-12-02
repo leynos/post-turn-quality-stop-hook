@@ -267,7 +267,7 @@ class TestEnumerationErrorOutput:
         with (
             mock.patch.object(pipeline_mod, "select_build_driver", return_value=driver),
             mock.patch.object(pipeline_mod, "run_build_targets") as run_targets,
-            mock.patch.object(exec_mod, "run") as run_command,
+            mock.patch.object(exec_mod, "run_bounded") as run_command,
         ):
             report = pipeline_mod.run_quality_checks_if_needed(
                 state, repo, options, observer=observer
