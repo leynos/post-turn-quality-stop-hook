@@ -104,10 +104,7 @@ class TestRunConstruction:
         assert result.stdout == "hello\n", (
             f"expected the child's output but got {result.stdout!r}"
         )
-        assert isinstance(result, process_mod.LaunchedProcess), (
-            "TestRunConstruction::test_a_started_command_returns_text_and_does_no"
-            "t_raise_on_failure contract"
-        )
+        assert isinstance(result, process_mod.LaunchedProcess)
         assert result.launched is True, "a child that ran must report as launched"
 
     def test_invalid_utf8_output_is_replaced_not_raised(self, tmp_path: Path) -> None:
