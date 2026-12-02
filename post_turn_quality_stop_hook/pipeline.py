@@ -8,12 +8,14 @@ composes are separate units:
   pull-request rebase gates, returning values rather than printing;
 - :mod:`post_turn_quality_stop_hook.quality` composes target selection and
   command execution from its ports;
-- :mod:`post_turn_quality_stop_hook.formatting` renders the JSON payloads;
+- :mod:`post_turn_quality_stop_hook.formatting` renders the blocking reasons;
+- :mod:`post_turn_quality_stop_hook.output` serializes and writes the decision;
 - :mod:`post_turn_quality_stop_hook.observation` speaks the observer protocol.
 
-This module owns the run's order, its stage boundaries, and the emission that
-follows a decision. Entry points: ``prepare_run_stop_checks`` and
-``run_stop_checks``.
+This module owns the run's order and its stage boundaries. ``run_stop_checks``
+is the single emission point: preparation, quality and branch gates return
+decisions, and the first one is written once through the output adapter. Entry
+points: ``prepare_run_stop_checks`` and ``run_stop_checks``.
 
 Every decision-relevant event — a gate outcome, the quality selection, the
 commands a stage runs, a fixed operator warning, and whether the run blocked —
@@ -30,10 +32,9 @@ from __future__ import annotations
 import dataclasses
 import functools
 import logging
-import sys
 import typing as typ
 
-from post_turn_quality_stop_hook import formatting, observation
+from post_turn_quality_stop_hook import formatting, observation, output
 from post_turn_quality_stop_hook.branch_gates import (
     PrRebaseDecision,
     pr_rebase_decision,
@@ -60,20 +61,22 @@ from post_turn_quality_stop_hook.errors import HookError
 from post_turn_quality_stop_hook.execution import run_build_targets
 from post_turn_quality_stop_hook.fetch_observation import ObserverFetchObserver
 from post_turn_quality_stop_hook.formatting import (
-    block_and_print,
     disk_exhaustion_notice,
     low_space_notice,
+    preparation_failure_decision,
+    quality_failure_decision,
 )
 from post_turn_quality_stop_hook.observer import observer_for
 from post_turn_quality_stop_hook.quality import (
     QualityStage,
     evaluate_changes,
-    evaluation_report,
+    quality_report,
     select_categories,
 )
 from post_turn_quality_stop_hook.recording import InvocationLog
 from post_turn_quality_stop_hook.repository_facts import observe_repository_facts
 from post_turn_quality_stop_hook.state import (
+    BlockingDecision,
     BranchStateGateDecision,
     CategorySelection,
     GitFacts,
@@ -82,6 +85,7 @@ from post_turn_quality_stop_hook.state import (
     PreparationReady,
     PreparationStop,
     QualityEvaluation,
+    QualityReport,
     QualityStop,
     StopCheckOptions,
 )
@@ -129,7 +133,7 @@ __all__ = [
     # the historical ``from post_turn_quality_stop_hook.pipeline import *``
     # surface without an eager Git adapter import.
     "compush_check",
-    "pr_rebase_check",
+    "pr_rebase_gate",
     "prepare_run_stop_checks",
     "refresh_upstream_head",
     "run_branch_state_gates",
@@ -169,12 +173,13 @@ def _blocked_preparation(
     """Return a blocking preparation outcome for an immutable snapshot.
 
     ``reason`` is the fixed decision-log explanation; the failure's message is
-    kept only on the state, where it is rendered for the user.
+    rendered into the blocking decision but never recorded.
     """
     return PreparationBlock(
-        state=dataclasses.replace(state, ok=False, error=str(error)),
-        repo=repo,
+        state=state,
         error=error,
+        blocking=preparation_failure_decision(state, error),
+        repo=repo,
         reason=reason,
     )
 
@@ -389,20 +394,20 @@ def _free_space_stop(
     )
 
 
-def pr_rebase_check(  # ruff:ignore[too-many-arguments]  # state, options, observer and gate ports are distinct inputs.
+def pr_rebase_gate(  # ruff:ignore[too-many-arguments]  # state, options, observer and gate ports are distinct inputs.
     repo: Path,
     state: HookState,
     options: StopCheckOptions,
     *,
     observer: PipelineObserver,
     ports: BranchGatePorts,
-) -> int:
-    """Block the stop when the open pull request base is ahead of this branch.
+) -> BlockingDecision | None:
+    """Decide the stop when the open pull request base is ahead of this branch.
 
     The decision comes from :func:`~.branch_gates.pr_rebase_decision`; this
-    function reports the outcome through the observer and emits the payload.
-    It is also where the gate's zero-argument target reader is bound, so the
-    gate never imports the driver adapter.
+    function reports the outcome through the observer and returns the rendered
+    decision. It is also where the gate's zero-argument target reader is bound,
+    so the gate never imports the driver adapter.
 
     Parameters
     ----------
@@ -411,7 +416,7 @@ def pr_rebase_check(  # ruff:ignore[too-many-arguments]  # state, options, obser
         go through the ports, which the composition root bound to the same
         root.
     state
-        Hook state containing collected Git facts.
+        Domain facts containing collected Git facts.
     options
         Runtime options and configuration used for PR lookup.
     observer
@@ -425,8 +430,9 @@ def pr_rebase_check(  # ruff:ignore[too-many-arguments]  # state, options, obser
 
     Returns
     -------
-    int
-        Hook exit code, always ``0`` per the stop-hook contract.
+    BlockingDecision | None
+        Rendered decision when the gate blocks, otherwise ``None``. Emission
+        belongs to ``run_stop_checks``.
 
     """
     outcome: PrRebaseDecision = pr_rebase_decision(
@@ -444,8 +450,7 @@ def pr_rebase_check(  # ruff:ignore[too-many-arguments]  # state, options, obser
     if outcome.target_error is not None:
         observation.warn_build_targets_unavailable(observer, outcome.target_error)
     observation.record_gate_decision(observer, outcome.decision)
-    formatting.emit_decision_payload(outcome.decision)
-    return 0
+    return formatting.decision_blocking(outcome.decision)
 
 
 def _enumerating_with_environment(
@@ -500,13 +505,16 @@ def run_quality_checks_if_needed(
     options: StopCheckOptions,
     *,
     observer: PipelineObserver,
-) -> HookState | QualityStop | None:
+) -> BlockingDecision | QualityStop | None:
     """Run quality checks when changed files select build targets.
+
+    The quality report is created here so the stage can populate it as it
+    resolves categories, selects a driver, and runs target groups.
 
     Parameters
     ----------
     state
-        Reporting snapshot whose changed files drive the checks.
+        Domain facts whose changed files drive the checks.
     repo
         Repository path.
     options
@@ -519,8 +527,8 @@ def run_quality_checks_if_needed(
 
     Returns
     -------
-    HookState | QualityStop | None
-        A blocking report when checks fail or a driver cannot be selected, a
+    BlockingDecision | QualityStop | None
+        A blocking decision when checks fail or a driver cannot be selected, a
         ``QualityStop`` when every failure reports disk exhaustion (the stop
         must be allowed), or ``None`` when the gate is disabled, no checks
         ran, or checks passed. Emission belongs to ``run_stop_checks``.
@@ -548,12 +556,13 @@ def run_quality_checks_if_needed(
             # The error names the requested driver, which comes from the
             # environment, so the response keeps the detail while the record
             # keeps the fixed reason above.
-            return dataclasses.replace(
+            return quality_failure_decision(
                 state,
-                ok=False,
-                categories=selection.categories,
-                targets_requested=selection.targets_requested,
-                error=str(error),
+                QualityReport(
+                    categories=selection.categories,
+                    targets_requested=selection.targets_requested,
+                    error=str(error),
+                ),
             )
         case None:
             _publish_requested_targets(observer, selection)
@@ -590,9 +599,8 @@ def run_quality_checks_if_needed(
                     notice=disk_exhaustion_notice(repo, _failed_groups(evaluation))
                 )
             _record_quality_outcome(observer, evaluation)
-            return (
-                None if not evaluation.blocked else evaluation_report(state, evaluation)
-            )
+            blocked = quality_report(evaluation)
+            return None if blocked is None else quality_failure_decision(state, blocked)
 
 
 def _publish_requested_targets(
@@ -681,7 +689,7 @@ def run_branch_state_gates(  # ruff:ignore[too-many-arguments]  # repo, state, o
     observer: PipelineObserver,
     ports: BranchGatePorts,
     repository: RepositoryOperations,
-) -> int:
+) -> BlockingDecision | None:
     """Run branch-state gates in precedence order.
 
     Parameters
@@ -689,7 +697,7 @@ def run_branch_state_gates(  # ruff:ignore[too-many-arguments]  # repo, state, o
     repo
         Repository path.
     state
-        Hook state containing collected Git facts.
+        Domain facts containing collected Git facts.
     options
         Runtime options and configuration for gate evaluation.
     upstream_source
@@ -706,24 +714,23 @@ def run_branch_state_gates(  # ruff:ignore[too-many-arguments]  # repo, state, o
 
     Returns
     -------
-    int
-        Hook exit code. Returns ``0`` when a gate blocks or all gates pass.
+    BlockingDecision | None
+        The first blocking decision, or ``None`` when every gate passes or
+        skips. Emission belongs to ``run_stop_checks``.
 
     Notes
     -----
     Gate precedence is ``uncommitted_changes_gate``,
-    ``unpushed_commits_gate``, then ``pr_rebase_check``. The unpushed gate is
-    decided from state collected by ``refresh_upstream_head``. The first two
-    gates stop the run when they block; otherwise evaluation continues to the
-    next gate. ``pr_rebase_check`` returns the final hook exit code.
+    ``unpushed_commits_gate``, then ``pr_rebase_gate``. The unpushed gate is
+    decided from state collected by ``refresh_upstream_head``. The first gate
+    to block stops the run; otherwise evaluation continues to the next gate.
 
     """
     with observation.record_stage_start(observer, "gate_uncommitted_changes"):
         uncommitted_decision = uncommitted_changes_gate(repository, options)
     observation.record_gate_decision(observer, uncommitted_decision)
     if uncommitted_decision.should_block:
-        formatting.emit_decision_payload(uncommitted_decision)
-        return 0
+        return formatting.decision_blocking(uncommitted_decision)
     with observation.record_stage_start(observer, "gate_unpushed_commits"):
         refresh = refresh_upstream_head(
             state.git_facts,
@@ -735,17 +742,15 @@ def run_branch_state_gates(  # ruff:ignore[too-many-arguments]  # repo, state, o
     observation.record_gate_decision(observer, unpushed_decision)
     if unpushed_decision.should_block:
         if isinstance(refresh, UpstreamComparison):
-            formatting.emit_unpushed_block(refresh)
-        else:
-            formatting.emit_decision_payload(unpushed_decision)
-        return 0
+            return formatting.unpushed_blocking_decision(refresh)
+        return formatting.decision_blocking(unpushed_decision)
     with observation.record_stage_start(observer, "gate_pr_rebase"):
         # The rebase check can block in a network fetch. The two earlier
         # decisions were recorded above, before the fetch starts, so a signal
         # that interrupts it still leaves a finish record naming them rather
         # than reporting passed gates as never reached. The run's observer is
         # passed on so the fetch and the gate's own outcome are recorded too.
-        return pr_rebase_check(repo, state, options, observer=observer, ports=ports)
+        return pr_rebase_gate(repo, state, options, observer=observer, ports=ports)
 
 
 def _allow_stop(
@@ -767,11 +772,11 @@ def _allow_stop(
         # on.
         observation.record_quality_decision(observer, "quality_checks", "skip", reason)
     if notice is not None:
-        print(notice, file=sys.stderr)
+        output.emit_operator_notice(notice)
     return 0
 
 
-def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, base ref, options, adapters and recorder are distinct inputs.
+def run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals]  # working directory, base ref, options, adapters and recorder are distinct inputs.
     start_cwd: Path,
     base_ref: str,
     options: StopCheckOptions,
@@ -858,7 +863,7 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
                 observation.mark_blocked(
                     observer, blocked.reason or "preparation failed"
                 )
-                return block_and_print(blocked.state)
+                return output.emit_blocking_decision(blocked.blocking)
             case PreparationReady(state=state, repo=repo):
                 pass
 
@@ -879,15 +884,15 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
             # translation passes no reason: recording again would write the
             # same decision and a second ``quality_gate_skip`` event.
             return _allow_stop(observer, notice, None)
-        case HookState():
-            return block_and_print(quality_report)
+        case BlockingDecision():
+            return output.emit_blocking_decision(quality_report)
         case None:
             pass
 
     repository = repository_operations_for(repo)
     upstream_source = upstream_source_for(repo, state.git_facts, observer)
     with observation.record_stage_start(observer, "branch_state_gates"):
-        return run_branch_state_gates(
+        branch_block = run_branch_state_gates(
             repo,
             state,
             options,
@@ -896,3 +901,6 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
             ports=branch_gate_ports_for(repo),
             repository=repository,
         )
+    if branch_block is not None:
+        return output.emit_blocking_decision(branch_block)
+    return 0

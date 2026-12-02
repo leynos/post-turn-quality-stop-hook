@@ -320,7 +320,7 @@ def run_stop_checks_with_quality(
             "unpushed_commits_gate",
             return_value=passing,
         ) as unpushed,
-        mock.patch.object(pipeline_mod, "pr_rebase_check", return_value=0) as rebase,
+        mock.patch.object(pipeline_mod, "pr_rebase_gate", return_value=None) as rebase,
     ):
         rc = pipeline_mod.run_stop_checks(
             REPO,

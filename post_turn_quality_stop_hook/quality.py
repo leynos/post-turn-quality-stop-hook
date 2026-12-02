@@ -2,7 +2,7 @@
 
 Detects change categories, resolves them to declared build targets, runs the
 resulting target groups, and returns immutable stage results. The pipeline
-orchestrator owns stdout emission and blocking decisions.
+orchestrator owns reason rendering, blocking decisions and stdout emission.
 
 The work is split by responsibility: :mod:`post_turn_quality_stop_hook.\
 quality_targets` answers what could run, :mod:`post_turn_quality_stop_hook.\
@@ -19,7 +19,6 @@ run's observer, which is a no-op when the decision log is disabled.
 
 from __future__ import annotations
 
-import dataclasses
 import typing as typ
 
 from post_turn_quality_stop_hook import observation
@@ -32,8 +31,8 @@ from post_turn_quality_stop_hook.quality_targets import (
 )
 from post_turn_quality_stop_hook.state import (
     CategorySelection,
-    HookState,
     QualityEvaluation,
+    QualityReport,
     TargetSelection,
 )
 
@@ -44,8 +43,8 @@ __all__ = [
     "QualityStage",
     "enumerate_quality_targets",
     "evaluate_changes",
-    "evaluation_report",
     "execute_quality_targets",
+    "quality_report",
     "select_categories",
 ]
 
@@ -139,25 +138,28 @@ def _observe_quality(
     )
 
 
-def evaluation_report(state: HookState, evaluation: QualityEvaluation) -> HookState:
-    """Build a reporting snapshot from a quality evaluation.
+def quality_report(evaluation: QualityEvaluation) -> QualityReport | None:
+    """Build a reporting value, returning it only when the evaluation blocks.
+
+    The result is a new frozen value; the evaluation is not mutated. Rendering
+    the reason belongs to the boundary, so this unit imports no formatter or
+    template engine.
 
     Parameters
     ----------
-    state
-        Snapshot to copy.
     evaluation
-        Quality-stage result whose fields populate the new snapshot.
+        Quality-stage result to inspect.
 
     Returns
     -------
-    HookState
-        New snapshot with ``ok`` false when the evaluation blocks.
+    QualityReport | None
+        A new report when the evaluation blocks, or ``None`` when every
+        target passed.
 
     """
-    return dataclasses.replace(
-        state,
-        ok=not evaluation.blocked,
+    if not evaluation.blocked:
+        return None
+    return QualityReport(
         categories=evaluation.categories,
         build_driver=evaluation.build_driver,
         targets_requested=evaluation.targets_requested,

@@ -62,9 +62,14 @@ entry point (argument parsing, main). Implementation is split across:
   implements with the Git plumbing.
 - ``branch_gates.py`` — branch-state and pull-request rebase decisions, made
   from injected ports and without rendering.
+- ``formatting.py`` — pure blocking-reason rendering for quality and gate
+  payloads.
+- ``output.py`` — the only serializer and writer for the hook's stdout
+  payloads and its operator notices on stderr.
 - ``fetch_observation.py`` — the fetch-observer adapter for one real fetch.
 - ``decision_log/`` — the durable per-invocation decision log.
-- ``state.py`` — shared data structures, stage results, and runtime options.
+- ``state.py`` — blocking decisions, repository facts, quality reporting,
+  stage results, and runtime options.
 
 Exposing only ``main`` here keeps the package entry point clean while
 allowing consumers to import internals directly from the submodules

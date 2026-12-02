@@ -6,15 +6,14 @@ These tests kill the ``formatting`` failure-render survivors tracked in
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-
-import pytest
+from unittest import mock
 
 from post_turn_quality_stop_hook import formatting as formatting_mod
 from post_turn_quality_stop_hook.disk_space import LowSpace
+from post_turn_quality_stop_hook.errors import HookError
 from post_turn_quality_stop_hook.execution import CommandResult
-from post_turn_quality_stop_hook.state import HookState
+from post_turn_quality_stop_hook.state import HookState, QualityReport
 
 
 def _command(
@@ -78,10 +77,11 @@ class TestFormatReason:
     def test_golden_failure_reason(self) -> None:
         """A representative failing state renders the exact blocking reason."""
         state = HookState(
-            ok=False,
             base_ref="origin/main",
             base_commit="abc1234",
             changed_files=("src/a.py",),
+        )
+        report = QualityReport(
             categories=frozenset({"code"}),
             commands=(
                 _command(cmd="make lint", exit_code=1, stdout="boom", stderr="err!"),
@@ -107,44 +107,23 @@ class TestFormatReason:
                 "the next turn."
             ),
         ])
-        assert formatting_mod.format_reason(state) == expected
+        assert formatting_mod.format_reason(state, report) == expected
 
     def test_only_failing_commands_are_reported(self) -> None:
         """Commands with exit_code 0 are filtered out; non-zero ones remain."""
         state = HookState(
             base_ref="origin/main",
             base_commit="abc1234",
+        )
+        report = QualityReport(
             commands=(
                 _command(cmd="make good", exit_code=0, stdout="ok"),
                 _command(cmd="make bad", exit_code=1, stderr="nope"),
             ),
         )
-        reason = formatting_mod.format_reason(state)
+        reason = formatting_mod.format_reason(state, report)
         assert "Command failed (exit 1): make bad" in reason
         assert "make good" not in reason, "passing command must not be reported"
-
-
-class TestBlockPayloadEmission:
-    """The one emitter declares the hook's blocking payload shape."""
-
-    def test_emit_block_payload_writes_the_hook_contract(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A rendered reason becomes the documented blocking JSON."""
-        formatting_mod.emit_block_payload("please fix the build")
-
-        payload = json.loads(capsys.readouterr().out)
-        assert payload == {"decision": "block", "reason": "please fix the build"}
-
-    def test_the_reason_is_emitted_verbatim(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """The emitter adds no prefix or escaping beyond JSON encoding."""
-        reason = "first line\nsecond line"
-
-        formatting_mod.emit_block_payload(reason)
-
-        assert json.loads(capsys.readouterr().out)["reason"] == reason
 
 
 # ---------------------------------------------------------------------------
@@ -235,3 +214,23 @@ class TestDiskExhaustionNotice:
             f"expected the operator instruction but got {notice!r}"
         )
         assert "\n" not in notice, f"expected one line but got {notice!r}"
+
+
+class TestPreparationFailureDecision:
+    """The preparation stage has its own decision builder."""
+
+    def test_the_decision_names_the_preparation_error(self) -> None:
+        """A preparation failure renders its error without quality fields."""
+        state = HookState(base_ref="origin/main", base_commit="abc1234")
+        error = HookError("prepare_run_stop_checks", "git not found on PATH")
+
+        with mock.patch.object(
+            formatting_mod, "quality_failure_decision"
+        ) as quality_builder:
+            decision = formatting_mod.preparation_failure_decision(state, error)
+
+        assert decision.decision == "block"
+        assert "Error: git not found on PATH" in decision.reason, (
+            f"expected the preparation error but got {decision.reason!r}"
+        )
+        quality_builder.assert_not_called()

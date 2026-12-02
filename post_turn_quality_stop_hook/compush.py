@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import typing as typ
 
-from post_turn_quality_stop_hook import formatting
 from post_turn_quality_stop_hook.git import (
     get_upstream_ref,
     has_uncommitted_changes,
     has_unpushed_commits,
 )
+from post_turn_quality_stop_hook.output import emit_blocking_decision
+from post_turn_quality_stop_hook.state import BlockingDecision
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -51,8 +52,9 @@ def compush_check(repo: Path) -> int:
     if err is not None:
         return 0
     if dirty:
-        formatting.emit_block_payload(f"Please commit and push to {upstream_name}")
-        return 0
+        return emit_blocking_decision(
+            BlockingDecision(reason=f"Please commit and push to {upstream_name}")
+        )
 
     if upstream is None:
         return 0
@@ -61,5 +63,6 @@ def compush_check(repo: Path) -> int:
     if err is not None or not ahead:
         return 0
 
-    formatting.emit_block_payload(f"Please push committed changes to {upstream_name}")
-    return 0
+    return emit_blocking_decision(
+        BlockingDecision(reason=f"Please push committed changes to {upstream_name}")
+    )

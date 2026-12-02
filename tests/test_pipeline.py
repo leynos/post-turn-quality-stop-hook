@@ -48,6 +48,7 @@ from post_turn_quality_stop_hook import hook as hook_mod
 # Reporting telemetry moved out of `pipeline` into `observation`; its log
 # records carry that module's name.
 from post_turn_quality_stop_hook import observation as observation_mod
+from post_turn_quality_stop_hook import output as output_mod
 from post_turn_quality_stop_hook import pipeline as pipeline_mod
 from post_turn_quality_stop_hook import quality as quality_mod
 from post_turn_quality_stop_hook import quality_execution as quality_execution_mod
@@ -67,6 +68,20 @@ if typ.TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _emit_gate(decision: state_mod.BranchStateGateDecision) -> None:
+    """Emit the decision a blocking gate must carry."""
+    blocking = formatting_mod.decision_blocking(decision)
+    assert blocking is not None, "a blocking gate must carry a payload"
+    output_mod.emit_blocking_decision(blocking)
+
+
+def _emit_unpushed(comparison: upstream_port_mod.UpstreamComparison) -> None:
+    """Emit the unpushed decision rendered from a prepared comparison."""
+    output_mod.emit_blocking_decision(
+        formatting_mod.unpushed_blocking_decision(comparison)
+    )
 
 
 class _FixedRepositoryFacts:
@@ -417,7 +432,7 @@ class TestRunStopChecksBranchStateGates:
                 pipeline_mod, "unpushed_commits_gate", return_value=self._pass
             ) as unpushed,
             mock.patch.object(
-                pipeline_mod, "pr_rebase_check", return_value=0
+                pipeline_mod, "pr_rebase_gate", return_value=None
             ) as rebase,
         ):
             mocks.update(
@@ -501,7 +516,7 @@ class TestRunStopChecksBranchStateGates:
             mock.patch.object(
                 pipeline_mod, "unpushed_commits_gate", return_value=self._pass
             ),
-            mock.patch.object(pipeline_mod, "pr_rebase_check", return_value=0),
+            mock.patch.object(pipeline_mod, "pr_rebase_gate", return_value=None),
         ):
             rc = pipeline_mod.run_stop_checks(
                 REPO,
@@ -707,7 +722,7 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             repository,
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
         )
-        formatting_mod.emit_decision_payload(decision)
+        _emit_gate(decision)
 
         payload = json.loads(capsys.readouterr().out)
         assert decision.should_block is True
@@ -742,7 +757,7 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             FakeRepositoryOperations(branch=None, dirty=True),
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
         )
-        formatting_mod.emit_decision_payload(decision)
+        _emit_gate(decision)
 
         payload = json.loads(capsys.readouterr().out)
         assert decision.should_block is True
@@ -849,7 +864,7 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             assert isinstance(refresh, upstream_port_mod.UpstreamComparison), (
                 "the gate must decide from a refreshed comparison"
             )
-            formatting_mod.emit_unpushed_block(refresh)
+            _emit_unpushed(refresh)
         payload = json.loads(capsys.readouterr().out)
         assert decision.should_block is True
         assert payload["decision"] == "block"
@@ -982,7 +997,7 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             assert isinstance(refresh, upstream_port_mod.UpstreamComparison), (
                 "the gate must decide from a refreshed comparison"
             )
-            formatting_mod.emit_unpushed_block(refresh)
+            _emit_unpushed(refresh)
 
         payload = json.loads(capsys.readouterr().out)
         assert blocked.should_block is True
@@ -1017,7 +1032,7 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             assert isinstance(refresh, upstream_port_mod.UpstreamComparison), (
                 "the gate must decide from a refreshed comparison"
             )
-            formatting_mod.emit_unpushed_block(refresh)
+            _emit_unpushed(refresh)
 
         fetch.assert_called_once_with(
             REPO,
@@ -1055,7 +1070,7 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             assert isinstance(refresh, upstream_port_mod.UpstreamComparison), (
                 "the gate must decide from a refreshed comparison"
             )
-            formatting_mod.emit_unpushed_block(refresh)
+            _emit_unpushed(refresh)
 
         payload = json.loads(capsys.readouterr().out)
         assert decision.should_block is True
@@ -1261,7 +1276,7 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             assert isinstance(refresh, upstream_port_mod.UpstreamComparison), (
                 "the gate must decide from a refreshed comparison"
             )
-            formatting_mod.emit_unpushed_block(refresh)
+            _emit_unpushed(refresh)
 
         payload = json.loads(capsys.readouterr().out)
         fetch.assert_not_called()
@@ -1587,9 +1602,7 @@ class TestUnpushedDecisionSeam:
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """The emitter renders the same comparison the gate decided from."""
-        formatting_mod.emit_unpushed_block(
-            _comparison("origin", "feature", names=("origin",), ahead=True)
-        )
+        _emit_unpushed(_comparison("origin", "feature", names=("origin",), ahead=True))
 
         payload = json.loads(capsys.readouterr().out)
         assert payload["decision"] == "block"
@@ -1599,7 +1612,7 @@ class TestUnpushedDecisionSeam:
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """An unrenderable URL is replaced by the branch name alone."""
-        formatting_mod.emit_unpushed_block(
+        _emit_unpushed(
             _comparison(
                 "https://user:p/ss@example.invalid/hub.git", "feature", names=()
             )
@@ -1669,7 +1682,7 @@ class TestUnpushedUpstreamPort:
             assert isinstance(refresh, upstream_port_mod.UpstreamComparison), (
                 "the port must supply the comparison the gate decides from"
             )
-            formatting_mod.emit_unpushed_block(refresh)
+            _emit_unpushed(refresh)
 
         fetch.assert_not_called()
         ahead.assert_not_called()
@@ -2083,18 +2096,14 @@ class TestTargetEnumerationLogging:
                 state, REPO, options, observer=observer
             )
 
-        match result:
-            case state_mod.HookState():
-                pass
-            case _:
-                pytest.fail(f"expected a blocking report but got {result!r}")
-        assert result.ok is False, f"expected a failed report but got {result.ok!r}"
-        assert result.error == error, (
-            f"expected {error!r} in the report but got {result.error!r}"
+        assert isinstance(result, state_mod.BlockingDecision), (
+            f"expected a blocking decision but got {result!r}"
         )
-        assert result.targets_requested == ("check-fmt", "lint", "typecheck"), (
-            f"expected requested targets in the report but got "
-            f"{result.targets_requested!r}"
+        assert f"Error: {error}" in result.reason, (
+            f"expected {error!r} in the decision reason but got {result.reason!r}"
+        )
+        assert "Requested build targets: check-fmt lint typecheck" in result.reason, (
+            f"expected requested targets in the reason but got {result.reason!r}"
         )
         expected = (
             "Could not enumerate build targets (get_make_targets): "
@@ -2110,7 +2119,7 @@ class TestPrRebaseCheck:
     """Tests for the pull-request rebase gate.
 
     Every answer comes from a prepared port, so these tests run no Git,
-    GitHub, subprocess, or template renderer. ``pr_rebase_check`` renders the
+    GitHub, subprocess, or template renderer. ``pr_rebase_gate`` renders the
     payload the gate decided on, which is the seam the payload assertions use.
     """
 
@@ -2155,7 +2164,7 @@ class TestPrRebaseCheck:
         )
         branch_state = FakeBranchState(ancestor=True)
 
-        rc = pipeline_mod.pr_rebase_check(
+        decision = pipeline_mod.pr_rebase_gate(
             REPO,
             self._state(three_way=True),
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
@@ -2163,12 +2172,12 @@ class TestPrRebaseCheck:
             ports=self._ports(branch_state=branch_state, available=available),
         )
 
-        assert rc == 0
-        payload = json.loads(capsys.readouterr().out)
-        assert payload["decision"] == "block"
-        assert "Please rebase this branch onto `origin/main`" in payload["reason"]
-        assert "using the `rebase` skill" in payload["reason"]
-        assert ("`make typecheck`" in payload["reason"]) is (target_error is None)
+        assert capsys.readouterr().out == "", "the gate must not write stdout"
+        assert decision is not None, "an ahead base must return a blocking decision"
+        assert decision.decision == "block"
+        assert "Please rebase this branch onto `origin/main`" in decision.reason
+        assert "using the `rebase` skill" in decision.reason
+        assert ("`make typecheck`" in decision.reason) is (target_error is None)
         expected = (
             [
                 (
@@ -2204,7 +2213,7 @@ class TestPrRebaseCheck:
             enumerate_build_targets=FakeTargetEnumerator(frozenset()),
         )
 
-        rc = pipeline_mod.pr_rebase_check(
+        decision = pipeline_mod.pr_rebase_gate(
             REPO,
             state,
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
@@ -2212,7 +2221,7 @@ class TestPrRebaseCheck:
             ports=ports,
         )
 
-        assert rc == 0
+        assert decision is None, "a missing remote must not block"
         assert lookup.calls == [], "a missing remote must not reach the lookup"
         assert capsys.readouterr().out == ""
 
@@ -2248,7 +2257,7 @@ class TestPrRebaseCheck:
         """
         observer = _RecordingObserver()
 
-        rc = pipeline_mod.pr_rebase_check(
+        decision = pipeline_mod.pr_rebase_gate(
             REPO,
             self._state(),
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
@@ -2256,7 +2265,7 @@ class TestPrRebaseCheck:
             ports=self._ports(branch_state=branch_state),
         )
 
-        assert rc == 0
+        assert decision is None, "an undetermined gate must not block"
         assert observer.decisions == [("pr_rebase", "skip", reason, None)], (
             "expected the undetermined gate to be recorded as a skip but got"
             f" {observer.decisions!r}"
@@ -2275,7 +2284,7 @@ class TestPrRebaseCheck:
         """
         observer = _RecordingObserver()
 
-        rc = pipeline_mod.pr_rebase_check(
+        decision = pipeline_mod.pr_rebase_gate(
             REPO,
             self._state(),
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
@@ -2286,10 +2295,10 @@ class TestPrRebaseCheck:
             ),
         )
 
-        assert rc == 0
-        payload = json.loads(capsys.readouterr().out)
-        assert payload["decision"] == "block"
-        assert "`make typecheck`" not in payload["reason"]
+        assert capsys.readouterr().out == "", "the gate must not write stdout"
+        assert decision is not None, "the ahead base must return a decision"
+        assert decision.decision == "block"
+        assert "`make typecheck`" not in decision.reason
         assert observer.warnings == []
 
     def test_the_base_is_compared_with_the_captured_commit(
@@ -2304,7 +2313,7 @@ class TestPrRebaseCheck:
         observer = _RecordingObserver()
         branch_state = FakeBranchState(commit="captured")
 
-        rc = pipeline_mod.pr_rebase_check(
+        decision = pipeline_mod.pr_rebase_gate(
             REPO,
             self._state(),
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
@@ -2312,7 +2321,7 @@ class TestPrRebaseCheck:
             ports=self._ports(branch_state=branch_state),
         )
 
-        assert rc == 0
+        assert decision is None, "a passing gate must not return a decision"
         assert "merge_base:captured" in branch_state.calls, (
             f"the captured commit must pin the merge base, got {branch_state.calls!r}"
         )
@@ -2348,7 +2357,7 @@ class TestPrRebaseCheck:
             commit="captured", ancestor=True, branches=branches, commits=commits
         )
 
-        rc = pipeline_mod.pr_rebase_check(
+        decision = pipeline_mod.pr_rebase_gate(
             REPO,
             self._state(),
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
@@ -2356,7 +2365,7 @@ class TestPrRebaseCheck:
             ports=self._ports(branch_state=branch_state),
         )
 
-        assert rc == 0
+        assert decision is None, "a moved checkout must not block"
         assert observer.decisions == [
             (
                 "pr_rebase",
@@ -2381,7 +2390,7 @@ class TestPrRebaseCheck:
         observer = _RecordingObserver()
         branch_state = FakeBranchState(ancestor=True)
 
-        rc = pipeline_mod.pr_rebase_check(
+        decision = pipeline_mod.pr_rebase_gate(
             REPO,
             self._state(),
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
@@ -2393,14 +2402,14 @@ class TestPrRebaseCheck:
             ),
         )
 
-        assert rc == 0
+        assert capsys.readouterr().out == "", "the gate must not write stdout"
+        assert decision is not None, "the ahead base must return a decision"
         assert branch_state.merge_base_refs == ["reported-base"], (
             "the reported base commit must be the merge-base ref, got "
             f"{branch_state.merge_base_refs!r}"
         )
-        payload = json.loads(capsys.readouterr().out)
-        assert payload["decision"] == "block", (
-            f"expected the ahead base to block but got {payload['decision']!r}"
+        assert decision.decision == "block", (
+            f"expected the ahead base to block but got {decision.decision!r}"
         )
 
     def test_a_checkout_that_moves_during_the_target_read_is_a_skip(
@@ -2421,7 +2430,7 @@ class TestPrRebaseCheck:
             branches=["feature", "feature", "feature", "other"],
         )
 
-        rc = pipeline_mod.pr_rebase_check(
+        decision = pipeline_mod.pr_rebase_gate(
             REPO,
             self._state(),
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
@@ -2429,7 +2438,7 @@ class TestPrRebaseCheck:
             ports=self._ports(branch_state=branch_state),
         )
 
-        assert rc == 0
+        assert decision is None, "a moved checkout must not block"
         assert observer.decisions == [
             (
                 "pr_rebase",
@@ -2446,7 +2455,7 @@ class TestPrRebaseCheck:
         """A lookup that cannot bind to a commit leaves the gate undetermined."""
         observer = _RecordingObserver()
 
-        rc = pipeline_mod.pr_rebase_check(
+        decision = pipeline_mod.pr_rebase_gate(
             REPO,
             self._state(),
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
@@ -2459,7 +2468,7 @@ class TestPrRebaseCheck:
             ),
         )
 
-        assert rc == 0
+        assert decision is None, "an unreadable commit must not block"
         assert observer.decisions == [
             ("pr_rebase", "skip", "could not determine the current commit", None)
         ], f"an unreadable commit must skip, got {observer.decisions!r}"
@@ -2479,27 +2488,40 @@ class TestHookStateImmutability:
         """Check HookState cannot be mutated through attribute assignment."""
         state = state_mod.HookState()
         # The write is deliberately invalid; the frozen dataclass must reject it.
-        field_name = "ok"
+        field_name = "base_ref"
         with pytest.raises(dataclasses.FrozenInstanceError):
             setattr(state, field_name, False)
 
     def test_collection_fields_reject_mutation(self) -> None:
-        """Snapshots expose only immutable collection types."""
-        state = state_mod.HookState(
-            changed_files=("src/a.py",),
-            categories=frozenset({"code"}),
-            targets_requested=("check-fmt",),
-            commands=(_command(),),
+        """Domain snapshots expose only immutable collection types."""
+        state = state_mod.HookState(changed_files=("src/a.py",))
+
+        assert isinstance(state.changed_files, tuple), (
+            "the snapshot must expose its files as a tuple"
         )
-        mutations = (
-            ("categories", "add", "markdown"),
-            ("changed_files", "append", "src/b.py"),
-            ("commands", "append", _command()),
+        field_name = "changed_files"
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(state, field_name, (*state.changed_files, "src/b.py"))
+
+    def test_quality_report_is_a_new_frozen_value(self) -> None:
+        """A blocked evaluation yields a new frozen report; a pass yields None."""
+        blocked = state_mod.QualityEvaluation(
+            categories=frozenset({"code"}),
+            commands=(_command(exit_code=1),),
         )
 
-        for field, method, value in mutations:
-            with pytest.raises(AttributeError):
-                getattr(getattr(state, field), method)(value)
+        before = dataclasses.replace(blocked)
+
+        report = quality_mod.quality_report(blocked)
+        repeated = quality_mod.quality_report(blocked)
+
+        assert report is not None, "a blocked evaluation must produce a report"
+        assert repeated == report, "repeated calls must return equal reports"
+        assert blocked == before, "the evaluation must not be mutated"
+        field_name = "error"
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(report, field_name, "changed")
+        assert quality_mod.quality_report(state_mod.QualityEvaluation()) is None
 
     def test_recorded_commands_remain_frozen(self) -> None:
         """A recorded command cannot change the snapshot's blocked result."""
@@ -2538,66 +2560,26 @@ class TestFormatReason:
     """Tests for format_reason()."""
 
     def test_returns_non_empty_string(self) -> None:
-        """Check format_reason returns a non-empty string for a default state."""
-        state = state_mod.HookState()
-        reason = formatting_mod.format_reason(state)
+        """Check format_reason returns a non-empty string for default inputs."""
+        reason = formatting_mod.format_reason(
+            state_mod.HookState(), state_mod.QualityReport()
+        )
         assert isinstance(reason, str), f"expected str but got {type(reason)}"
         assert len(reason) > 0, "expected non-empty reason string"
 
     def test_contains_base_ref(self) -> None:
         """Check the formatted reason mentions the base ref."""
         state = state_mod.HookState(base_ref="origin/main")
-        reason = formatting_mod.format_reason(state)
+        reason = formatting_mod.format_reason(state, state_mod.QualityReport())
         assert "origin/main" in reason, (
             f"expected base_ref in reason but got {reason!r}"
         )
 
     def test_contains_error_message(self) -> None:
-        """Check the formatted reason includes the recorded error message."""
-        state = state_mod.HookState(error="something broke")
-        reason = formatting_mod.format_reason(state)
+        """Check the formatted reason includes the reported error message."""
+        reason = formatting_mod.format_reason(
+            state_mod.HookState(), state_mod.QualityReport(error="something broke")
+        )
         assert "something broke" in reason, (
             f"expected error message in reason but got {reason!r}"
         )
-
-
-# ---------------------------------------------------------------------------
-# block_and_print
-
-# ---------------------------------------------------------------------------
-
-
-class TestBlockAndPrint:
-    """Tests for block_and_print()."""
-
-    def test_writes_valid_json(self, capsys: pytest.CaptureFixture[str]) -> None:
-        """Check block_and_print writes a JSON object to stdout."""
-        state = state_mod.HookState()
-        formatting_mod.block_and_print(state)
-        out = json.loads(capsys.readouterr().out)
-        assert isinstance(out, dict), f"expected JSON object but got {type(out)}"
-
-    def test_json_has_decision_and_reason(
-        self, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """Check the printed JSON has both decision and reason keys."""
-        state = state_mod.HookState()
-        formatting_mod.block_and_print(state)
-        out = json.loads(capsys.readouterr().out)
-        assert "decision" in out, f"expected 'decision' key in {out}"
-        assert "reason" in out, f"expected 'reason' key in {out}"
-
-    def test_decision_is_block(self, capsys: pytest.CaptureFixture[str]) -> None:
-        """Check the printed decision is block."""
-        state = state_mod.HookState()
-        formatting_mod.block_and_print(state)
-        out = json.loads(capsys.readouterr().out)
-        assert out["decision"] == "block", (
-            f"expected block decision but got {out['decision']!r}"
-        )
-
-    def test_returns_zero(self) -> None:
-        """Check block_and_print returns 0."""
-        state = state_mod.HookState()
-        rc = formatting_mod.block_and_print(state)
-        assert rc == 0, f"expected return 0 but got {rc!r}"

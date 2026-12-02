@@ -80,8 +80,8 @@ class TestCaptureCheckResult:
 
 
 def test_short_circuit_message_allows_the_stop_and_explains() -> None:
-    """The message is a non-blocking systemMessage naming the streak."""
-    payload = json.loads(ho.short_circuit_message(SENTINEL_EXIT_CODE))
+    """The message text names the streak; the output adapter owns the wire shape."""
+    message = ho.short_circuit_message(SENTINEL_EXIT_CODE)
 
-    assert "decision" not in payload
-    assert f"{SENTINEL_EXIT_CODE} consecutive" in payload["systemMessage"]
+    assert f"{SENTINEL_EXIT_CODE} consecutive" in message
+    assert not message.startswith("{"), "the message must not assemble JSON"
