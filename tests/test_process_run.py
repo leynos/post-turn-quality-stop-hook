@@ -263,6 +263,9 @@ class TestLaunchedProcessDefaults:
         assert result.stdout == "", f"expected empty stdout but got {result.stdout!r}"
         assert result.stderr == "", f"expected empty stderr but got {result.stderr!r}"
         assert result.launched is True, "a directly built result ran"
+        assert result.disk_exhausted is False, (
+            "a directly built result has no disk classification"
+        )
 
 
 def _unused_upstream_source(
