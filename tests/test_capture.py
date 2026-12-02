@@ -886,6 +886,37 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
             "the complete assertion marker must still be excluded"
         )
 
+    def test_a_deep_pytest_source_block_still_excludes_the_phrase(self) -> None:
+        """The marker can be more than eight lines after the quoted source."""
+        sink = capture_mod._StreamSink(100)
+        lines = [
+            "___ test ___",
+            *[f"    value{index} = 0" for index in range(12)],
+            '    message = "No space left on device"',
+            ">       assert False",
+            "E       AssertionError",
+        ]
+
+        for line in lines:
+            sink.feed(line + "\n")
+        evidence = sink.close()
+
+        assert capture_mod.streams_report_exhaustion(evidence, "") is False, (
+            "the frame marker must still exclude the deep source block"
+        )
+
+    def test_a_non_frame_marker_does_not_hide_indented_evidence(self) -> None:
+        """A lone ``>`` line without frame evidence leaves the report alone."""
+        sink = capture_mod._StreamSink(100)
+
+        sink.feed("    write failed: No space left on device\n")
+        sink.feed("> cleanup\n")
+        evidence = sink.close()
+
+        assert capture_mod.streams_report_exhaustion(evidence, "") is True, (
+            "the indented report is not excluded by a bare marker"
+        )
+
     def test_a_source_marker_split_across_chunks_is_recognized(self) -> None:
         """Leading indentation and ``>`` may arrive in different chunks."""
         sink = capture_mod._StreamSink(100)

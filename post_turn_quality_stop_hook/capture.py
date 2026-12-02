@@ -62,6 +62,9 @@ _READ_SIZE = 65536
 _EVIDENCE_WINDOW_BEFORE = 32
 _EVIDENCE_WINDOW_AFTER = 8
 
+#: Lines after a pytest marker needed to recognise its ``E `` detail.
+_MARKER_LOOKAHEAD_LINES = 3
+
 #: Most evidence text retained per stream. A build that repeats a candidate
 #: diagnostic forever must not turn evidence retention into the unbounded
 #: allocation the bounded window exists to remove.
@@ -224,6 +227,10 @@ class _LineWindow:
             removed = self._tail.popleft()
             self._tail_size -= len(removed) + 1
             self._tail_start += 1
+
+    def has_lines(self) -> bool:
+        """Return whether any line is retained."""
+        return bool(self._head or self._tail)
 
     def lines(self) -> list[str]:
         """Return every retained line once, in stream order."""
@@ -449,7 +456,12 @@ class _EvidenceBuffer:
         "_context",
         "_in_traceback",
         "_keep_next",
+        "_limit",
+        "_marker_before",
+        "_marker_lines",
         "_pending",
+        "_recent",
+        "_source_block",
         "_strong",
         "_strong_group",
         "_strong_group_size",
@@ -458,9 +470,14 @@ class _EvidenceBuffer:
 
     def __init__(self, limit: int = _EVIDENCE_LIMIT_CHARS) -> None:
         """Start with no retained lines and no traceback state."""
+        self._limit = limit
         self._pending: collections.deque[tuple[str, bool]] = collections.deque()
         self._context = _LineWindow(limit)
         self._strong = _LineWindow(limit)
+        self._source_block = _LineWindow(limit)
+        self._recent: collections.deque[str] = collections.deque(maxlen=8)
+        self._marker_lines: list[str] | None = None
+        self._marker_before: list[str] = []
         self._strong_group: list[str] = []
         self._strong_group_size = 0
         self._strong_remaining = 0
@@ -468,7 +485,54 @@ class _EvidenceBuffer:
         self._in_traceback = False
 
     def feed(self, line: str) -> None:
-        """Accept one complete line and mark its context for retention."""
+        """Accept one complete line, resolving pytest source frames first."""
+        self._recent.append(line)
+        if self._marker_lines is not None:
+            self._marker_lines.append(line)
+            if len(self._marker_lines) > _MARKER_LOOKAHEAD_LINES:
+                self._resolve_marker()
+            return
+        if self._source_block.has_lines():
+            if line[:1].isspace():
+                self._source_block.append(line)
+                return
+            if line.lstrip().startswith(">"):
+                self._marker_before = list(self._recent)[:-1][-6:]
+                self._marker_lines = [line]
+                return
+            self._commit_source_block()
+            self._process_line(line)
+            return
+        if line[:1].isspace():
+            self._source_block.append(line)
+            return
+        self._process_line(line)
+
+    def _commit_source_block(self) -> None:
+        """Process held indented lines that no pytest frame excluded."""
+        for text in self._source_block.lines():
+            self._process_line(text)
+        self._source_block.clear()
+
+    def _resolve_marker(self) -> None:
+        """Commit or discard a held source block once its frame is known."""
+        if self._marker_lines is None:
+            return
+        lookahead = self._marker_lines[1:4]
+        is_frame = any(line.startswith("E ") for line in lookahead) or any(
+            is_pytest_separator(line) for line in self._marker_before
+        )
+        if is_frame:
+            self._source_block.clear()
+        else:
+            self._commit_source_block()
+            for line in self._marker_lines:
+                self._process_line(line)
+        self._marker_lines = None
+        self._marker_before = []
+
+    def _process_line(self, line: str) -> None:
+        """Mark one line's context for retention."""
         if "traceback (most recent call last)" in line.casefold():
             self._in_traceback = True
             return
@@ -554,6 +618,8 @@ class _EvidenceBuffer:
 
     def result(self) -> str:
         """Flush the window and return the retained evidence text."""
+        self._resolve_marker()
+        self._commit_source_block()
         while self._pending:
             text, kept = self._pending.popleft()
             if kept:
