@@ -25,6 +25,7 @@ import threading
 import typing as typ
 
 from post_turn_quality_stop_hook.exhaustion import (
+    ANSI_ESCAPE_COMPLETE,
     is_exhaustion_candidate,
     shows_disk_exhaustion,
     shows_watch_limit,
@@ -65,6 +66,11 @@ _EVIDENCE_LIMIT_CHARS = 1 << 20
 #: line. Without the overlap, a diagnostic straddling a segment boundary would
 #: be split between two lines and neither would classify it.
 _LINE_OVERLAP_CHARS = 4096
+
+#: Longest unterminated escape sequence held between chunks. A real ANSI
+#: sequence is far shorter; a longer unterminated one is treated as text so a
+#: malformed stream cannot turn the sanitizer into an unbounded buffer.
+_ANSI_PENDING_LIMIT = 4096
 
 
 @dataclasses.dataclass(slots=True)
@@ -243,6 +249,22 @@ class _LineWindow:
         return [*self._head, *self._tail]
 
 
+def _is_strong_evidence(line: str) -> bool:
+    """Return whether the classifier accepts this line on its own.
+
+    A line with an escape sequence can split the raw phrase, so the stripped
+    form is asked as well. This decides only whether to give the line a
+    protected first-and-last budget; the final classification still applies
+    every expectation, source, and watch-limit rule.
+    """
+    if shows_disk_exhaustion(line) or shows_watch_limit(line):
+        return True
+    if "\x1b" not in line:
+        return False
+    stripped = strip_ansi(line)
+    return shows_disk_exhaustion(stripped) or shows_watch_limit(stripped)
+
+
 class _EvidenceBuffer:
     """Retain candidate lines and their surrounding context, bounded.
 
@@ -284,7 +306,11 @@ class _EvidenceBuffer:
                 return
             self._in_traceback = False
         if is_exhaustion_candidate(line):
-            if shows_disk_exhaustion(line) or shows_watch_limit(line):
+            # An indented line can be pytest source context that the following
+            # marker line excludes. Keeping an isolated copy in the protected
+            # window would lose that context and could report a false disk
+            # failure, so indented evidence stays with its surrounding lines.
+            if not line[:1].isspace() and _is_strong_evidence(line):
                 self._strong.append(line)
             for index in range(len(self._pending)):
                 text, _was_kept = self._pending[index]
@@ -332,16 +358,27 @@ class _AnsiStripper:
         self._pending = ""
 
     def feed(self, text: str) -> str:
-        """Return the sanitized prefix and hold any trailing escape sequence."""
+        """Return the sanitized prefix and hold only an incomplete suffix."""
         if not text:
             return ""
         buffered = self._pending + text
-        last_escape = buffered.rfind("\x1b")
-        if last_escape < 0:
-            self._pending = ""
-            return buffered
-        self._pending = buffered[last_escape:]
-        return strip_ansi(buffered[:last_escape])
+        matches = list(ANSI_ESCAPE_COMPLETE.finditer(buffered))
+        if matches:
+            # Everything through the last complete sequence can be released
+            # now; only an incomplete sequence after it needs to wait.
+            last_end = matches[-1].end()
+            prefix = strip_ansi(buffered[:last_end])
+            return prefix + self._release_or_hold(buffered[last_end:])
+        return self._release_or_hold(buffered)
+
+    def _release_or_hold(self, text: str) -> str:
+        """Release plain text and hold a bounded incomplete escape suffix."""
+        last_escape = text.rfind("\x1b")
+        if last_escape >= 0 and len(text) - last_escape <= _ANSI_PENDING_LIMIT:
+            self._pending = text[last_escape:]
+            return strip_ansi(text[:last_escape])
+        self._pending = ""
+        return strip_ansi(text)
 
     def finish(self) -> str:
         """Return the sanitized held suffix."""
@@ -350,30 +387,26 @@ class _AnsiStripper:
 
 
 class _StreamSink:
-    """Feed one stream to its bounded window, evidence buffer and line sink."""
+    """Feed one stream to its bounded window, evidence buffer and chunk sink."""
 
-    __slots__ = ("_evidence", "_lines", "_on_line", "_stripper", "bounded")
+    __slots__ = ("_evidence", "_lines", "_on_chunk", "_stripper", "bounded")
 
     def __init__(
         self,
         max_chars: int,
-        on_line: cabc.Callable[[str], None] | None = None,
+        on_chunk: cabc.Callable[[str], None] | None = None,
     ) -> None:
-        """Create the window, evidence retention and optional line callback."""
+        """Create the window, evidence retention and optional chunk callback."""
         self.bounded = BoundedText(max_chars)
         self._evidence = _EvidenceBuffer()
-        self._on_line = on_line
+        self._on_chunk = on_chunk
         self._stripper = _AnsiStripper()
-        self._lines = _LineSplitter(self._handle_line)
-
-    def _handle_line(self, line: str) -> None:
-        """Publish one line to the optional parser and the evidence buffer."""
-        if self._on_line is not None:
-            self._on_line(line)
-        self._evidence.feed(line)
+        self._lines = _LineSplitter(self._evidence.feed)
 
     def feed(self, text: str) -> None:
         """Accept one normalized chunk."""
+        if self._on_chunk is not None:
+            self._on_chunk(text)
         self.bounded.feed(self._stripper.feed(text))
         self._lines.feed(text)
 
@@ -511,7 +544,7 @@ def run(  # ruff:ignore[too-many-arguments,too-many-locals]  # command, director
     environ: cabc.Mapping[str, str] | None = None,
     home: Path | None = None,
     errors: str = "replace",
-    on_stdout_line: cabc.Callable[[str], None] | None = None,
+    on_stdout_chunk: cabc.Callable[[str], None] | None = None,
 ) -> CapturedProcess | LaunchedProcess:
     """Run a command with bounded output and return its retained streams.
 
@@ -541,11 +574,12 @@ def run(  # ruff:ignore[too-many-arguments,too-many-locals]  # command, director
         Decode error policy. Production uses ``"replace"``, matching
         ``process.run``; a test passes ``"strict"`` to exercise the failure
         path.
-    on_stdout_line
-        Optional sink for every complete standard-output line. It runs on the
-        reader thread, before the line reaches the evidence buffer, so a
-        streaming parser sees the full manifest while the retained window
-        stays bounded. ``None`` discards the lines after evidence retention.
+    on_stdout_chunk
+        Optional sink for every normalized standard-output chunk. It runs on
+        the reader thread before the chunk reaches the window and evidence
+        buffer, so a streaming parser can consume the full manifest without
+        treating an oversized line's segments as complete lines. ``None``
+        discards the text after evidence retention.
 
     Returns
     -------
@@ -571,7 +605,7 @@ def run(  # ruff:ignore[too-many-arguments,too-many-locals]  # command, director
             raise
         return invalid_cwd
 
-    stdout_sink = _StreamSink(max_chars, on_stdout_line)
+    stdout_sink = _StreamSink(max_chars, on_stdout_chunk)
     stderr_sink = _StreamSink(max_chars)
     failures: list[BaseException] = []
     readers = _start_readers(

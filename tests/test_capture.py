@@ -113,6 +113,26 @@ class TestAnsiStripper:
         assert stripper.feed("text\x1b[0m") == "text"
         assert stripper.finish() == ""
 
+    def test_plain_text_after_a_complete_escape_is_released(self) -> None:
+        """Only an incomplete sequence is held, not the text that follows it.
+
+        Holding everything after the last escape would grow without bound for
+        a command that prints one colour code and then megabytes of text.
+        """
+        stripper = capture_mod._AnsiStripper()
+
+        assert stripper.feed("\x1b[31m") == ""
+        released = "".join(
+            stripper.feed("x" * capture_mod._READ_SIZE) for _ in range(128)
+        )
+
+        assert len(released) == 128 * capture_mod._READ_SIZE, (
+            f"expected every plain character to be released, got {len(released)}"
+        )
+        assert stripper._pending == "", (
+            f"expected no held suffix, got {len(stripper._pending)} characters"
+        )
+
 
 class TestCapturedRun:
     """Real children exercise the threaded runner and its contracts."""
@@ -272,6 +292,37 @@ class TestCapturedRun:
         )
         assert result.disk_exhausted is True, (
             "the stripped evidence line must still classify the failure"
+        )
+
+    def test_a_pytest_source_block_with_a_separator_is_not_exhaustion(
+        self, tmp_path: Path
+    ) -> None:
+        """The separator bounds the source block, so its phrase is excluded.
+
+        An isolated strong copy of the indented phrase would lose the marker
+        line that excludes it. The protected window therefore leaves indented
+        lines with their surrounding context.
+        """
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.write("
+                    "'________________________ test ________________________\\n')\n"
+                    "sys.stdout.write("
+                    "'    message = \"No space left on device\"\\n')\n"
+                    "sys.stdout.write('>       assert message\\n')\n"
+                    "sys.stdout.write('E       AssertionError\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                10,
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            "a pytest source block bounded by a separator is not a disk report"
         )
 
     def test_a_zero_limit_still_drains_and_classifies(self, tmp_path: Path) -> None:
@@ -440,11 +491,11 @@ class TestCapturedRun:
             ),
             tmp_path,
             100,
-            on_stdout_line=collected.append,
+            on_stdout_chunk=collected.append,
         )
 
-        assert collected == ["build check-fmt: phony", "build lint: phony"], (
-            f"expected every complete line, got {collected!r}"
+        assert "".join(collected) == ("build check-fmt: phony\nbuild lint: phony\n"), (
+            f"expected every chunk, got {collected!r}"
         )
 
     def test_newlines_are_translated_like_text_mode(self, tmp_path: Path) -> None:

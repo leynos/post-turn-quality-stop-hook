@@ -158,19 +158,23 @@ or writes standard output on its own:
   full text until it exceeds twice the configured limit, then the first and last
   `max_chars` characters. That window is not the full text, but truncating it
   produces exactly the result of truncating the full text; ANSI stripping
-  happens before the window, so escape sequences cannot consume the budget.
-  Candidate evidence lines and their surrounding context are retained in a
-  separate bounded buffer, so a disk-exhaustion report in the dropped middle
-  still classifies the failure. A candidate the classifier accepts as genuine
-  exhaustion or watch-limit evidence also enters a first-and-last window, so an
-  early report survives a later flood of candidates that expectation rules
-  reject. Traceback state is tracked as lines stream, and an oversized line is
-  segmented with an overlap rather than discarded, so neither a deep source
-  excerpt nor a diagnostic late in one line is lost. A line carrying an escape
-  sequence is tested in both its raw and ANSI-stripped forms, because an escape
-  inside the phrase splits the raw match. Git and other parsing consumers keep
-  `process.run`'s full capture; `execution.run_build_targets` and the Netsuke
-  target reader use the bounded runner.
+  happens before the window, so escape sequences cannot consume the budget. The
+  stripper releases text after a complete sequence and holds only an incomplete
+  suffix, capped so a malformed stream cannot grow without bound. Candidate
+  evidence lines and their surrounding context are retained in a separate
+  bounded buffer, so a disk-exhaustion report in the dropped middle still
+  classifies the failure. A non-indented candidate the classifier accepts as
+  genuine exhaustion or watch-limit evidence also enters a first-and-last
+  window, so an early report survives a later flood of candidates that
+  expectation rules reject. Indented lines stay with their surrounding context,
+  because a following pytest marker may exclude them. Traceback state is
+  tracked as lines stream, and an oversized line is segmented with an overlap
+  rather than discarded, so neither a deep source excerpt nor a diagnostic late
+  in one line is lost. A line carrying an escape sequence is tested in both its
+  raw and ANSI-stripped forms, because an escape inside the phrase splits the
+  raw match. Git and other parsing consumers keep `process.run`'s full capture;
+  `execution.run_build_targets` and the Netsuke target reader use the bounded
+  runner.
 - `git.py` reads repository state and performs fetch and ref operations, and
   its `FetchObserver` protocol lets a caller observe only fetches that really
   start. `head_commit` reads the commit a record reports. The location split
@@ -715,16 +719,20 @@ A target enumeration returns a `TargetEnumeration`: the declared targets or the
 command's own exit status. `netsuke generate` carries the status its child
 returned, or the shared launch-failure value when the executable could not be
 started; a Makefile read runs no command and records none. A Netsuke manifest
-is parsed line by line through the bounded capture runner, so every declared
-target is discovered while the retained failure report stays within the
-enumeration budget. Because that command can create worktree files, a launched
-enumeration marks the evaluation as possibly having changed the worktree, just
-as a build recipe does. `evaluate_changes` reports one warning for a
-quality-gate failure through the run's `PipelineObserver`, and
-`pr_rebase_check` reports its optional rebase hint the same way: neither unit
-writes the standard-library logger. Quality execution also emits the existing
-structured block reason. If enumeration fails while preparing that rebase hint,
-the hook keeps the rebase response and omits the unverified typecheck hint.
+is parsed incrementally from the capture runner's chunks. The parser keeps only
+the line prefix, the current token, and whether the output list has ended, so a
+build edge larger than the evidence limit still yields every target. A failed
+enumeration uses the capture's full-stream exhaustion classification rather
+than reclassifying the bounded windows, and the combined failure report is
+truncated once to the stated enumeration budget with the usual marker. Because
+that command can create worktree files, a launched enumeration marks the
+evaluation as possibly having changed the worktree, just as a build recipe does.
+`evaluate_changes` reports one warning for a quality-gate failure through the
+run's `PipelineObserver`, and `pr_rebase_check` reports its optional rebase
+hint the same way: neither unit writes the standard-library logger. Quality
+execution also emits the existing structured block reason. If enumeration fails
+while preparing that rebase hint, the hook keeps the rebase response and omits
+the unverified typecheck hint.
 
 Keep new driver support inside that boundary. Avoid spreading driver-specific
 conditionals across the stop-check pipeline.
@@ -1163,7 +1171,9 @@ The tests cover:
 - build-driver selection,
 - auto-mode quality-target skip logging when both build manifests are absent,
 - Make and Netsuke target discovery, including the released `netsuke generate`
-  CLI contract,
+  CLI contract, a 20,000-target streamed manifest, an oversized build edge
+  whose target follows more than a megabyte of outputs, middle-only disk and
+  watch-limit reports, and the bounded combined failure report,
 - category-to-target mapping,
 - blocking output, branch-state gates, and PR-rebase integration,
 - protected-branch skip behaviour for uncommitted changes and unpushed commits,
@@ -1177,9 +1187,10 @@ The tests cover:
   bounded window equals truncating the full text, plus real-child cases for
   both streams, deadlock resistance, invalid working directories, missing
   executables, decode errors raised after the child exits, ANSI stripping
-  before the budget, middle-of-stream and late-in-one-line exhaustion evidence,
-  an early report surviving a candidate flood, traceback source exclusion, the
-  streaming line sink, and a `tracemalloc` ceiling far below a twenty-megabyte
+  before the budget and release of text after a complete escape,
+  middle-of-stream and late-in-one-line exhaustion evidence, an early report
+  surviving a candidate flood, traceback and pytest source exclusion, the
+  streaming chunk sink, and a `tracemalloc` ceiling far below a twenty-megabyte
   stream measured in a fresh interpreter,
 - hermetic large-repository coverage in `tests/test_large_repo.py`: a
   thousand-file feature branch runs the real hook in-process against argv

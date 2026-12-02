@@ -205,6 +205,9 @@ class TestGetMakeTargets:
 #: Targets a generated manifest in the streaming test declares.
 _MANIFEST_TARGET_COUNT = 20000
 
+#: Output tokens before ``lint`` on one oversized build edge.
+_LONG_EDGE_TOKENS = 150000
+
 
 class TestGetNetsukeTargets:
     """Tests for get_netsuke_targets()."""
@@ -238,6 +241,117 @@ for index in range({_MANIFEST_TARGET_COUNT}):
         )
         assert enumeration.launched is True
 
+    def test_a_target_after_a_megabyte_of_outputs_is_still_found(
+        self, tmp_path: Path
+    ) -> None:
+        """An oversized build edge is parsed incrementally, not by segment.
+
+        The edge puts ``lint`` after more than a megabyte of earlier outputs.
+        Treating each captured segment as a complete line would lose it.
+        """
+        script = tmp_path / "netsuke"
+        script.write_text(
+            f"""\
+#!{sys.executable}
+import sys
+
+outputs = " ".join(f"target{{index}}" for index in range({_LONG_EDGE_TOKENS}))
+sys.stdout.write(f"build {{outputs}} lint: phony\\n")
+""",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+
+        enumeration = driver_mod.get_netsuke_targets(tmp_path, str(script))
+
+        assert isinstance(enumeration.available, frozenset)
+        assert "lint" in enumeration.available, (
+            "a target after the evidence limit must still be discovered"
+        )
+        expected_targets = _LONG_EDGE_TOKENS + 1
+        assert len(enumeration.available) == expected_targets
+
+    def test_a_middle_only_disk_report_classifies_the_enumeration_failure(
+        self, tmp_path: Path
+    ) -> None:
+        """The full-stream classification survives the bounded failure window."""
+        script = tmp_path / "netsuke"
+        script.write_text(
+            f"""\
+#!{sys.executable}
+import sys
+
+sys.stdout.write("x" * 20000 + "\\n")
+sys.stdout.write("No space left on device\\n")
+sys.stdout.write("x" * 20000 + "\\n")
+sys.exit(1)
+""",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+
+        targets = driver_mod.get_netsuke_targets(tmp_path, str(script)).available
+
+        assert isinstance(targets, HookError)
+        assert targets.disk_exhausted is True, (
+            "a report in the dropped middle must classify the failure"
+        )
+
+    def test_a_middle_only_watch_limit_still_suppresses_a_disk_phrase(
+        self, tmp_path: Path
+    ) -> None:
+        """The captured flag applies the watch-limit exclusion globally."""
+        script = tmp_path / "netsuke"
+        script.write_text(
+            f"""\
+#!{sys.executable}
+import sys
+
+sys.stdout.write("No space left on device\\n")
+sys.stdout.write("x" * 20000 + "\\n")
+sys.stdout.write("System limit for number of file watchers reached\\n")
+sys.exit(1)
+""",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+
+        targets = driver_mod.get_netsuke_targets(tmp_path, str(script)).available
+
+        assert isinstance(targets, HookError)
+        assert targets.disk_exhausted is False, (
+            "the watch limit must not be reported as disk exhaustion"
+        )
+
+    def test_the_failure_report_stays_within_the_configured_budget(
+        self, tmp_path: Path
+    ) -> None:
+        """Both retained streams are combined and then truncated once."""
+        script = tmp_path / "netsuke"
+        script.write_text(
+            f"""\
+#!{sys.executable}
+import sys
+
+sys.stdout.write("o" * 20000)
+sys.stderr.write("e" * 20000)
+sys.exit(1)
+""",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+
+        targets = driver_mod.get_netsuke_targets(tmp_path, str(script)).available
+
+        assert isinstance(targets, HookError)
+        message = str(targets)
+        assert len(message) <= driver_mod._NETSUKE_ENUMERATION_OUTPUT_CHARS, (
+            f"expected the report budget, got {len(message)} characters"
+        )
+        assert "... (output truncated) ..." in message, (
+            "the omitted middle must be marked"
+        )
+
     def test_returns_targets(self) -> None:
         """Successful netsuke generate call -> parsed target set."""
         with mock.patch.object(driver_mod, "run_bounded") as mock_run:
@@ -262,7 +376,7 @@ for index in range({_MANIFEST_TARGET_COUNT}):
             driver_mod._NETSUKE_ENUMERATION_OUTPUT_CHARS,
             environ=None,
             home=None,
-            on_stdout_line=mock.ANY,
+            on_stdout_chunk=mock.ANY,
         )
 
     def test_returns_error_on_failure(self) -> None:
@@ -286,7 +400,7 @@ for index in range({_MANIFEST_TARGET_COUNT}):
             driver_mod._NETSUKE_ENUMERATION_OUTPUT_CHARS,
             environ=None,
             home=None,
-            on_stdout_line=mock.ANY,
+            on_stdout_chunk=mock.ANY,
         )
 
     def test_a_coloured_watch_limit_is_not_disk_exhaustion(self) -> None:
@@ -674,7 +788,7 @@ class TestInvocationEnvironment:
             driver_mod._NETSUKE_ENUMERATION_OUTPUT_CHARS,
             environ=captured,
             home=None,
-            on_stdout_line=mock.ANY,
+            on_stdout_chunk=mock.ANY,
         )
 
 

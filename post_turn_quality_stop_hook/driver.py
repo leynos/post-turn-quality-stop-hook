@@ -11,6 +11,8 @@ import dataclasses
 import typing as typ
 
 from post_turn_quality_stop_hook.capture import run as run_bounded
+from post_turn_quality_stop_hook.errors import HookError
+from post_turn_quality_stop_hook.execution import truncate
 from post_turn_quality_stop_hook.exhaustion import (
     classified_error as hook_error,
 )
@@ -24,7 +26,6 @@ if typ.TYPE_CHECKING:
     import collections.abc as cabc
     from pathlib import Path
 
-    from post_turn_quality_stop_hook.errors import HookError
     from post_turn_quality_stop_hook.state import StopCheckOptions
 
 SUPPORTED_BUILD_DRIVERS = {"auto", "netsuke", "make"}
@@ -33,6 +34,11 @@ SUPPORTED_BUILD_DRIVERS = {"auto", "netsuke", "make"}
 #: the manifest streams, so this budget covers the failure report and the
 #: evidence needed to classify it, not the manifest itself.
 _NETSUKE_ENUMERATION_OUTPUT_CHARS = 12000
+
+#: Longest manifest token retained while parsing. A real target name is far
+#: shorter; a long malformed token is discarded rather than buffered without
+#: bound.
+_NETSUKE_TARGET_LIMIT = 4096
 
 #: Fixed reasons recorded for a driver selected by configuration. The text is
 #: bounded and path-free, so a record never carries an executable path or an
@@ -184,14 +190,89 @@ def _split_make_target_words(target_list: str) -> set[str]:
     return targets
 
 
-def _collect_netsuke_targets(line: str, targets: set[str]) -> None:
-    """Add the explicit build targets one manifest line declares."""
-    if not line.startswith("build "):
-        return
-    outputs, _separator, _rule = line.removeprefix("build ").partition(":")
-    for output in outputs.split():
-        if not output.startswith(("$", "|")):
-            targets.add(output)
+class _NetsukeManifestParser:
+    """Parse build edges incrementally from a manifest stream.
+
+    The bounded capture runner delivers chunks and segments an oversized line.
+    Treating each segment as a complete line would miss targets after the first
+    segment, so this parser walks characters and keeps only the small state a
+    build edge needs: the line prefix, the token being read, and whether the
+    output list has ended. Memory is bounded even for an enormous edge.
+    """
+
+    __slots__ = (
+        "_before_colon",
+        "_is_build",
+        "_prefix",
+        "_skip_line",
+        "_token",
+        "_token_overflow",
+        "targets",
+    )
+
+    def __init__(self) -> None:
+        """Start at the beginning of a line with no targets."""
+        self.targets: set[str] = set()
+        self._prefix = ""
+        self._is_build = False
+        self._before_colon = True
+        self._skip_line = False
+        self._token: list[str] = []
+        self._token_overflow = False
+
+    def feed(self, text: str) -> None:
+        """Consume one chunk of manifest text."""
+        for character in text:
+            if character == "\n":
+                self._finish_line()
+            elif not self._skip_line:
+                self._consume(character)
+
+    def _consume(self, character: str) -> None:
+        """Consume one character of the current line."""
+        if not self._is_build:
+            self._prefix += character
+            if self._prefix == "build ":
+                self._is_build = True
+                self._prefix = ""
+            elif not "build ".startswith(self._prefix):
+                self._skip_line = True
+            return
+        if not self._before_colon:
+            return
+        if character == ":":
+            self._flush_token()
+            self._before_colon = False
+        elif character.isspace():
+            self._flush_token()
+        elif len(self._token) < _NETSUKE_TARGET_LIMIT:
+            self._token.append(character)
+        else:
+            self._token_overflow = True
+
+    def _flush_token(self) -> None:
+        """Record the current output token unless it is a skipped form."""
+        if self._token and not self._token_overflow:
+            token = "".join(self._token)
+            if not token.startswith(("$", "|")):
+                self.targets.add(token)
+        self._token.clear()
+        self._token_overflow = False
+
+    def finish(self) -> None:
+        """Finish a final line that arrived without a newline."""
+        self._finish_line()
+
+    def _finish_line(self) -> None:
+        """Finish the current line and reset all per-line state."""
+        if self._is_build and self._before_colon:
+            self._flush_token()
+        self._prefix = ""
+        self._is_build = False
+        self._before_colon = True
+        self._skip_line = False
+        self._token.clear()
+        self._token_overflow = False
 
 
 def parse_netsuke_targets(manifest_stdout: str) -> set[str]:
@@ -208,10 +289,10 @@ def parse_netsuke_targets(manifest_stdout: str) -> set[str]:
         Parsed explicit build target names.
 
     """
-    targets: set[str] = set()
-    for line in manifest_stdout.splitlines():
-        _collect_netsuke_targets(line, targets)
-    return targets
+    parser = _NetsukeManifestParser()
+    parser.feed(manifest_stdout)
+    parser.finish()
+    return parser.targets
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -316,7 +397,7 @@ def get_netsuke_targets(
         command that read them.
 
     """
-    targets: set[str] = set()
+    parser = _NetsukeManifestParser()
     try:
         p = run_bounded(
             [executable, "generate"],
@@ -324,7 +405,7 @@ def get_netsuke_targets(
             _NETSUKE_ENUMERATION_OUTPUT_CHARS,
             environ=environ,
             home=home,
-            on_stdout_line=lambda line: _collect_netsuke_targets(line, targets),
+            on_stdout_chunk=parser.feed,
         )
     except FileNotFoundError:
         return TargetEnumeration(
@@ -350,17 +431,33 @@ def get_netsuke_targets(
     launched = command_launched(p)
     if p.returncode != 0:
         combined = f"{p.stderr.strip()}\n{p.stdout.strip()}".strip()
-        return TargetEnumeration(
-            available=hook_error(
+        message = truncate(
+            combined or f"{executable} generate failed",
+            _NETSUKE_ENUMERATION_OUTPUT_CHARS,
+        )
+        captured_exhaustion = getattr(p, "disk_exhausted", None)
+        error = (
+            hook_error(
                 "get_netsuke_targets",
-                combined or f"{executable} generate failed",
+                message,
                 stdout=p.stdout,
                 stderr=p.stderr,
-            ),
+            )
+            if captured_exhaustion is None
+            else HookError(
+                "get_netsuke_targets",
+                message,
+                disk_exhausted=captured_exhaustion,
+            )
+        )
+        return TargetEnumeration(
+            available=error,
             exit_status=p.returncode,
             launched=launched,
         )
 
+    parser.finish()
+    targets = parser.targets
     # A stubbed runner in a test may not invoke the streaming callback. When the
     # callback found nothing, parse the retained window so such a caller keeps
     # working. A real stream with targets is trusted: the window is only a

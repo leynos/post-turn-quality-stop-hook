@@ -26,6 +26,21 @@ ANSI_ESCAPE = re.compile(
     r")"
 )
 
+#: The same sequences, but only when fully terminated. Streaming sanitisation
+#: uses this to decide whether the text after an escape can be released or
+#: must wait for the next chunk. It deliberately has no ``\Z`` alternatives.
+ANSI_ESCAPE_COMPLETE = re.compile(
+    r"\x1B(?:"
+    r"\[[0-?]*[ -/]*[@-~]"  # CSI
+    r"|\][^\x07\x1B]*(?:\x07|\x1B\\)"  # OSC
+    r"|[PX^_][^\x1B]*(?:\x1B\\)"  # DCS, SOS, PM, APC
+    # A short ESC sequence. The lookahead keeps an incomplete CSI/OSC/DCS
+    # introducer from matching here, which would release its parameters as
+    # visible text instead of holding the sequence for the next chunk.
+    r"|(?![\[\]PX^_])[ -/]*[0-~]"
+    r")"
+)
+
 
 #: Unambiguous failure text, matched line by line.
 _DISK_EXHAUSTION = re.compile(
