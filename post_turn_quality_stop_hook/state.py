@@ -203,9 +203,9 @@ class BlockPayload:
     """A block's template and the facts it renders from.
 
     A gate decides which payload applies and which domain facts it names, but
-    does not render it. :func:`post_turn_quality_stop_hook.formatting.emit`
-    turns this value into the hook's JSON, so no decision unit imports a
-    template engine.
+    does not render it. ``formatting.decision_blocking`` renders this value into
+    a :class:`BlockingDecision`, which ``output.emit_blocking_decision``
+    serializes, so no decision unit imports a template engine.
 
     Attributes
     ----------

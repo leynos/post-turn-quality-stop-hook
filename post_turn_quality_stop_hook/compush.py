@@ -55,7 +55,6 @@ def compush_check(repo: Path) -> int:
         return emit_blocking_decision(
             BlockingDecision(reason=f"Please commit and push to {upstream_name}")
         )
-        return 0
 
     if upstream is None:
         return 0

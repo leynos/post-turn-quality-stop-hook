@@ -1358,6 +1358,7 @@ class TestOutputAdapterEmission:
             rc = hook.main()
 
         assert rc == 0, f"expected exit 0 but got {rc!r}"
+        emit.assert_called_once()
         decision = emit.call_args.args[0]
         assert decision.reason == str(error), (
             f"expected the configuration error but got {decision.reason!r}"
@@ -1392,6 +1393,7 @@ class TestOutputAdapterEmission:
             rc = hook.main()
 
         assert rc == 0, f"expected exit 0 but got {rc!r}"
+        emit.assert_called_once()
         decision = emit.call_args.args[0]
         assert decision.reason == str(error), (
             f"expected the command-line error but got {decision.reason!r}"

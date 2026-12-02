@@ -883,12 +883,13 @@ composes.
   derives the identity from a directory and `state_root` resolves the XDG
   location from an environment mapping and a home directory that the caller
   passes in. The adapter reports failures; it does not decide what they mean.
-- `hook_output.py` adapts the hook's wire format. Gates emit their decisions by
-  printing JSON at several sites in `pipeline.py`, so `capture_check_result`
+- `hook_output.py` adapts the hook's wire format. `run_stop_checks` emits at
+  most one blocking decision through `output.py`, and the early-CLI and legacy
+  `compush_check` paths use the same adapter, so `capture_check_result`
   captures standard output around the run, forwards it unchanged, and
   translates any JSON object line whose `decision` is `block` into
-  `CheckOutcome.BLOCKED`. This keeps the gates unaware of the breaker; a gate
-  that adds a new emission site is counted with no further change.
+  `CheckOutcome.BLOCKED`. This keeps the gates unaware of the breaker; a future
+  emission site that uses the adapter is counted with no further change.
   `short_circuit_message` renders the non-blocking `systemMessage`.
 - `hook.main` is the composition root. It derives the `StreakId` from the
   start directory and builds the `FileStreakStore` from `os.environ`, passing
