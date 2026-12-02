@@ -130,7 +130,9 @@ def is_exhaustion_candidate(line: str) -> bool:
     limit. This predicate is deliberately wider than the classifier: it keeps
     a candidate for the final pass, which then applies the exact rules
     including the expectation, source-excerpt, recovery, and watch-limit
-    exclusions.
+    exclusions. A line carrying an escape sequence is checked in both its raw
+    and ANSI-stripped forms, because an escape inside the phrase splits the
+    raw text and the classifier would otherwise never see the stripped one.
 
     Parameters
     ----------
@@ -143,14 +145,26 @@ def is_exhaustion_candidate(line: str) -> bool:
         ``True`` when the line carries a token the classifier can read.
 
     """
-    folded = line.casefold()
+    if _is_candidate_text(line):
+        return True
+    if "\x1b" in line:
+        # The full classifier matches both the raw and the stripped stream.
+        # An escape inside the phrase splits the raw match, so retention has
+        # to ask the same second question or the line is never classified.
+        return _is_candidate_text(strip_ansi(line))
+    return False
+
+
+def _is_candidate_text(text: str) -> bool:
+    """Return whether one text view carries a token the classifier can read."""
+    folded = text.casefold()
     if not any(
         token in folded for token in ("enospc", "no space left", "os error 28", "watch")
     ):
         # The common case: avoid six regular-expression searches per line.
         return False
     return any(
-        pattern.search(line) is not None
+        pattern.search(text) is not None
         for pattern in (
             _DISK_EXHAUSTION,
             _ENOSPC_REPORT,

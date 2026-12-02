@@ -1,6 +1,6 @@
 """Build execution and output capture.
 
-Runs build targets and captures, sanitises, and truncates their output. The
+Runs build targets and captures, sanitizes, and truncates their output. The
 target-selection policy and the result types live in `quality_policy`; this
 module is the adapter that turns subprocess results into those types.
 """
@@ -158,7 +158,7 @@ def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its li
         kind=request.kind,
         cmd=" ".join(cmd),
         exit_code=exit_code,
-        # The window was bounded during capture, before sanitisation. It is
+        # The window was bounded during capture, before sanitization. It is
         # already at or below the limit, so ``truncate`` has nothing left to
         # remove; keeping the call documents the budget and covers a runner
         # that returns more than it promised.

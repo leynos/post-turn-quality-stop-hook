@@ -35,7 +35,7 @@ def _live_home() -> Path | None:
         return None
 
 
-def _resolve_environment(
+def resolve_environment(
     environ: cabc.Mapping[str, str] | None, home: Path | None
 ) -> tuple[cabc.Mapping[str, str], Path | None]:
     """Resolve the environment and home one launch should use.
@@ -195,6 +195,38 @@ def _subprocess_env(
     return env
 
 
+def subprocess_env(
+    unset: typ.Iterable[str] = (),
+    *,
+    environ: cabc.Mapping[str, str],
+    home: Path | None = None,
+) -> dict[str, str]:
+    """Return the sanitized environment a child command receives.
+
+    This is the public boundary for adapters outside this module, such as the
+    bounded capture runner. It delegates to the private builder so the memoized
+    PATH helper remains an implementation detail and an adapter cannot depend
+    on its cache.
+
+    Parameters
+    ----------
+    unset
+        Names to remove from the supplied environment.
+    environ
+        Environment to start from.
+    home
+        Home directory to add tool directories beneath. ``None`` uses the
+        ``HOME`` the supplied environment names.
+
+    Returns
+    -------
+    dict[str, str]
+        A fresh environment mapping for one child.
+
+    """
+    return _subprocess_env(unset, environ=environ, home=home)
+
+
 def command_launched(result: subprocess.CompletedProcess[str]) -> bool:
     """Return whether ``result`` describes a command that actually started.
 
@@ -322,15 +354,11 @@ def resolve_executable(
     environment the child receives, gives both the one absolute path. A name
     that already contains a directory is returned unchanged.
     """
-    resolved = os.environ if environ is None else environ
-    available_home = home
-    is_direct_call = environ is None and not resolved.get("HOME")
-    if available_home is None and is_direct_call:
-        # Match what :func:`run` will do for the same caller. The probe must
-        # not reject an executable the launch that follows it can start, or a
-        # direct selection would skip the quality checks that command would
-        # have run.
-        available_home = _live_home()
+    # Match what :func:`run` will do for the same caller, including the live
+    # home a direct caller keeps. The probe must not reject an executable the
+    # launch that follows it can start, or a direct selection would skip the
+    # quality checks that command would have run.
+    resolved, available_home = resolve_environment(environ, home)
     path = _subprocess_env(environ=resolved, home=available_home).get(
         "PATH", os.defpath
     )
@@ -548,7 +576,7 @@ def _launch_failure(cmd: list[str], exc: OSError) -> LaunchedProcess:
     )
 
 
-def _invalid_cwd_result(
+def invalid_cwd_result(
     cmd: list[str], cwd: Path, exc: OSError
 ) -> LaunchedProcess | None:
     """Return the synthetic result when ``exc`` names the working directory.
@@ -620,7 +648,7 @@ def run(  # ruff:ignore[too-many-arguments]  # command, directory, deadline, uns
     # Resolve the process environment once, here rather than inside the
     # environment builder, so the home a child receives always comes from the
     # environment that child is given.
-    resolved_environ, resolved_home = _resolve_environment(environ, home)
+    resolved_environ, resolved_home = resolve_environment(environ, home)
     try:
         if timeout is not None:
             return _run_with_timeout(
@@ -648,7 +676,7 @@ def run(  # ruff:ignore[too-many-arguments]  # command, directory, deadline, uns
             stderr=completed.stderr,
         )
     except (FileNotFoundError, NotADirectoryError) as exc:
-        invalid_cwd = _invalid_cwd_result(cmd, cwd, exc)
+        invalid_cwd = invalid_cwd_result(cmd, cwd, exc)
         if invalid_cwd is None:
             raise
         return invalid_cwd

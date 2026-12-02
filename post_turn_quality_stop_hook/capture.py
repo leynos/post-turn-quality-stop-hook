@@ -30,9 +30,9 @@ from post_turn_quality_stop_hook.exhaustion import (
 )
 from post_turn_quality_stop_hook.process import (
     LaunchedProcess,
-    _invalid_cwd_result,
-    _resolve_environment,
-    _subprocess_env,
+    invalid_cwd_result,
+    resolve_environment,
+    subprocess_env,
 )
 
 if typ.TYPE_CHECKING:
@@ -136,7 +136,7 @@ class _NewlineTranslator:
         self._deferred_carriage_return = False
 
     def feed(self, text: str) -> str:
-        """Translate one decoded chunk and return its normalised text."""
+        """Translate one decoded chunk and return its normalized text."""
         if not text:
             return ""
         if self._deferred_carriage_return:
@@ -174,7 +174,7 @@ class _LineSplitter:
         self._discarding = False
 
     def feed(self, text: str) -> None:
-        """Split one normalised chunk and emit each complete line."""
+        """Split one normalized chunk and emit each complete line."""
         while text:
             if self._discarding:
                 newline = text.find("\n")
@@ -289,7 +289,7 @@ class _StreamSink:
         self._lines = _LineSplitter(self._evidence.feed)
 
     def feed(self, text: str) -> None:
-        """Accept one normalised chunk."""
+        """Accept one normalized chunk."""
         self.bounded.feed(text)
         self._lines.feed(text)
 
@@ -330,7 +330,7 @@ def _feed_decoded(
     sink: _StreamSink,
     data: bytes,
 ) -> None:
-    """Decode one chunk and feed the normalised text to the sink."""
+    """Decode one chunk and feed the normalized text to the sink."""
     sink.feed(translator.feed(decoder.decode(data)))
 
 
@@ -464,7 +464,7 @@ def run(  # ruff:ignore[too-many-arguments,too-many-locals]  # command, director
         standard streams are the retained windows, not the full output.
 
     """
-    resolved_environ, resolved_home = _resolve_environment(environ, home)
+    resolved_environ, resolved_home = resolve_environment(environ, home)
     try:
         proc = subprocess.Popen(  # ruff:ignore[subprocess-without-shell-equals-true]  # valid: argv is controlled, no shell.
             cmd,
@@ -472,10 +472,10 @@ def run(  # ruff:ignore[too-many-arguments,too-many-locals]  # command, director
             text=False,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env=_subprocess_env(unset, environ=resolved_environ, home=resolved_home),
+            env=subprocess_env(unset, environ=resolved_environ, home=resolved_home),
         )
     except (FileNotFoundError, NotADirectoryError) as exc:
-        invalid_cwd = _invalid_cwd_result(cmd, cwd, exc)
+        invalid_cwd = invalid_cwd_result(cmd, cwd, exc)
         if invalid_cwd is None:
             raise
         return invalid_cwd

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import itertools
+import json
+import subprocess  # ruff:ignore[suspicious-subprocess-import]
 import sys
-import tracemalloc
 import typing as typ
 
 import pytest
@@ -219,6 +220,38 @@ class TestCapturedRun:
             "the classification must still see the dropped middle"
         )
 
+    def test_an_ansi_split_phrase_in_the_dropped_middle_still_classifies(
+        self, tmp_path: Path
+    ) -> None:
+        """Colour inside the phrase must not make evidence retention miss it.
+
+        The raw line no longer matches the phrase, and the previous classifier
+        also matched the ANSI-stripped form. Retention asks the same second
+        question before deciding the line is irrelevant.
+        """
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.buffer.write(b'x' * 20000 + b'\\n')\n"
+                    "sys.stdout.buffer.write("
+                    "b'\\x1b[31mNo space left\\x1b[0m on device\\n')\n"
+                    "sys.stdout.buffer.write(b'x' * 20000 + b'\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                1000,
+            ),
+        )
+
+        assert "No space left" not in result.stdout, (
+            "the coloured phrase must be outside the display window"
+        )
+        assert result.disk_exhausted is True, (
+            "the stripped evidence line must still classify the failure"
+        )
+
     def test_a_zero_limit_still_drains_and_classifies(self, tmp_path: Path) -> None:
         """A zero capture budget keeps no text but still reads the evidence."""
         result = typ.cast(
@@ -280,29 +313,53 @@ class TestCapturedRun:
     def test_peak_allocation_stays_far_below_the_streamed_output(
         self, tmp_path: Path
     ) -> None:
-        """Twenty megabytes of output costs a bounded window, not the stream."""
-        tracemalloc.start()
-        try:
-            result = capture_mod.run(
-                _python(
-                    "import sys\n"
-                    "line = 'x' * 1023 + '\\n'\n"
-                    "for _ in range(20480):\n"
-                    "    sys.stdout.write(line)\n"
-                ),
-                tmp_path,
-                12000,
-            )
-            _current, peak = tracemalloc.get_traced_memory()
-        finally:
-            tracemalloc.stop()
+        """Twenty megabytes of output costs a bounded window, not the stream.
 
-        assert result.returncode == 0, result.stderr
-        window = exec_mod.truncate(result.stdout, _OUTPUT_BUDGET)
+        The measurement runs in a fresh interpreter, so it cannot disturb a
+        tracing session the test runner or another fixture already started.
+        The traced process only runs the capture itself; the twenty-megabyte
+        stream comes from a child of that process.
+        """
+        child_code = (
+            "import sys\n"
+            "line = 'x' * 1023 + '\\n'\n"
+            "for _ in range(20480):\n"
+            "    sys.stdout.write(line)\n"
+        )
+        measurement = f"""
+import json
+import sys
+import tracemalloc
+
+from post_turn_quality_stop_hook import capture
+
+child = {child_code!r}
+tracemalloc.start()
+result = capture.run([sys.executable, "-c", child], {str(tmp_path)!r}, 12000)
+_current, peak = tracemalloc.get_traced_memory()
+print(json.dumps({{
+    "returncode": result.returncode,
+    "stdout": result.stdout,
+    "peak": peak,
+}}))
+"""
+        completed = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv, no shell.
+            [sys.executable, "-c", measurement],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=25,
+        )
+
+        assert completed.returncode == 0, completed.stderr
+        observed = typ.cast("dict[str, object]", json.loads(completed.stdout))
+        assert observed["returncode"] == 0, observed
+        window = exec_mod.truncate(typ.cast("str", observed["stdout"]), _OUTPUT_BUDGET)
         assert len(window) == _OUTPUT_BUDGET, (
-            f"expected the configured window, got {len(result.stdout)}"
+            f"expected the configured window, got {len(window)}"
         )
         allocation_ceiling = 8 * 1024 * 1024
+        peak = typ.cast("int", observed["peak"])
         assert peak < allocation_ceiling, (
             "capture must not retain the streamed output in memory, but peak "
             f"allocation was {peak} bytes"
@@ -320,6 +377,8 @@ class TestEvidenceCandidate:
             "npm ERR! code ENOSPC",
             "error: os error 28",
             "System limit for number of file watchers reached",
+            "\x1b[31mNo space left\x1b[0m on device",
+            "write failed: \x1b[31mENOSPC\x1b[0m",
         ],
     )
     def test_diagnostic_lines_are_candidates(self, line: str) -> None:

@@ -160,8 +160,10 @@ or writes standard output on its own:
   produces exactly the result of truncating the full text. Candidate evidence
   lines and their surrounding context are retained in a separate bounded
   buffer, so a disk-exhaustion report in the dropped middle still classifies
-  the failure. Git and other parsing consumers keep `process.run`'s full
-  capture; only `execution.run_build_targets` uses the bounded runner.
+  the failure. A line carrying an escape sequence is tested in both its raw and
+  ANSI-stripped forms, because an escape inside the phrase splits the raw
+  match. Git and other parsing consumers keep `process.run`'s full capture; only
+  `execution.run_build_targets` uses the bounded runner.
 - `git.py` reads repository state and performs fetch and ref operations, and
   its `FetchObserver` protocol lets a caller observe only fetches that really
   start. `head_commit` reads the commit a record reports. The location split
