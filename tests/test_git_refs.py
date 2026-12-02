@@ -262,7 +262,9 @@ class TestEnsureBaseRef:
                 "ensure_remote_branch_ref",
                 return_value=(True, None, False),
             ) as ensure_branch,
-            mock.patch.object(git_mod, "verify_ref", return_value=(True, None)),
+            mock.patch.object(
+                git_mod, "verify_ref", return_value=(True, None)
+            ) as verify,
         ):
             ok, err, fetched = git_mod.ensure_base_ref(
                 REPO, "upstream/main", always_fetch=False, primary_remote="upstream"
@@ -272,6 +274,7 @@ class TestEnsureBaseRef:
         ensure_branch.assert_called_once_with(
             REPO, "upstream", "main", always_fetch=False, observer=None
         )
+        verify.assert_called_once_with(REPO, "upstream/main")
 
     def test_a_remote_fetch_failure_is_returned_unchanged(self) -> None:
         """A failed ensure stops before the ref is verified."""
