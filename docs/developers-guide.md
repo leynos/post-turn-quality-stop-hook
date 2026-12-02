@@ -770,11 +770,11 @@ quality gate reports its own outcomes under `quality_gate_skip` and
 
 ### Pipeline data contracts
 
-Five dataclasses cross the pipeline's stage boundaries. They are public
-submodule APIs: import each from the module that defines it, because the
-package root exports only `main`. Each is a frozen dataclass, but freezing is
-shallow: it prevents attribute rebinding, not mutation of a contained list or
-mapping. The pipeline treats every value as read-only after construction.
+Five dataclasses form the pipeline's data contracts. They are public submodule
+APIs: import each from the module that defines it, because the package root
+exports only `main`. Each is a frozen dataclass, but freezing is shallow: it
+prevents attribute rebinding, not mutation of a contained list or mapping. The
+pipeline treats every value as read-only after construction.
 
 | Dataclass            | Defining module     | Mutability                                           | Produced by                                                                    | Consumed by                                                                                                                                          |
 | -------------------- | ------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -858,10 +858,10 @@ precedence itself, including the Make fallback, is documented under
 `BuildTargetRequest` is the frozen record
 `BuildTargetRequest(driver, kind, targets)` that one build invocation is made
 from. `kind` is a free string; the producers use only `"code"` and
-`"markdown"`, and the value becomes `CommandResult.kind` and the command label
-in the decision log. `targets` is a mutable `list[str]` inside the frozen
-dataclass: freezing prevents rebinding the attribute, not appending to the
-list. The stage builds a fresh request for each target and treats it as
+`"markdown"`, and the value becomes `CommandResult.kind` and the kind label on
+the decision log's command record. `targets` is a mutable `list[str]` inside
+the frozen dataclass: freezing prevents rebinding the attribute, not appending
+to the list. The stage builds a fresh request for each target and treats it as
 read-only afterwards.
 
 `evaluate_changes` composes the producers. `enumerate_quality_targets` derives
@@ -881,8 +881,8 @@ Its edge cases are explicit:
 - An empty `targets` list returns `cmd=""`, `exit_code=0`, empty streams, and
   `launched=False`; no executable starts.
 - An executable that does not resolve, or a launch that raises `OSError`,
-  returns `exit_code=127`, `launched=False`, and an explanatory `stderr`. The
-  synthetic status is never reported as a child status.
+  returns `exit_code=127`, `launched=False`, and an explanatory `stderr` that
+  is not truncated. The synthetic status is never reported as a child status.
 - A child that starts returns its own `exit_code`, its captured streams, and
   `targets=tuple(request.targets)`.
 - `stdout` and `stderr` are truncated to `max_out` independently and from the
@@ -940,10 +940,12 @@ even though it remains in `targets_run`.
 
 Status behaviour follows the snapshot's purpose. `ok` starts true. A
 preparation block, a driver-selection failure, or a blocking evaluation sets it
-false. Branch-state gates do not change `HookState`: they return gate
-decisions, and `run_branch_state_gates` emits any blocking payload. The
-orchestrator `run_stop_checks` returns an integer exit code, and every block
-path prints the JSON decision and returns `0`; see
+false. A failed build command sets `ok` false but leaves `error` unset; `error`
+is reserved for a preparation failure, a driver-selection failure, or a
+target-enumeration failure. Branch-state gates do not change `HookState`: they
+return gate decisions, and `run_branch_state_gates` emits any blocking payload.
+The orchestrator `run_stop_checks` returns an integer exit code, and every
+block path prints the JSON decision and returns `0`; see
 [hook contract](#hook-contract).
 
 Defaults matter on the early paths. `prepare_run_stop_checks` constructs
@@ -979,8 +981,9 @@ the normal producer. It parses leniently: an unparsable or negative integer
 falls back to the default, `POST_TURN_BUILD_DRIVER` is validated later by
 `select_build_driver` after stripping and case-folding, and
 `POST_TURN_ALWAYS_FETCH` and `POST_TURN_MAX_OUTPUT_CHARS` are read only by
-`parse_env`, never by the dataclass. In particular, `parse_bool_env` treats only
-`1`, `true`, and `yes` as true; every other value is false.
+`parse_env`, never by the dataclass. In particular, for
+`POST_TURN_ALWAYS_FETCH`, `parse_bool_env` treats only `1`, `true`, and `yes`
+as true; every other value is false.
 
 `config` carries the merged `Config`, but `StopCheckOptions` does not consult
 it. The units that receive the options read the fields they own:
