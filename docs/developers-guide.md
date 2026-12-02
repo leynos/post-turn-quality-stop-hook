@@ -416,18 +416,18 @@ without changing the port, and no gate has to know the path exists.
 The changed-path answer carries the untracked subset as well as the union.
 `git.discover_changed_files` returns a frozen `ChangedFiles`, the adapter
 forwards the pair as `ChangedPaths`, and preparation stores the untracked list
-on `HookState`. `run_quality_checks_if_needed` reports the settled
-`QualityEvaluation` through its `on_evaluation` callback. Its
-`worktree_may_have_changed` flag covers a launched build recipe and a launched
-Netsuke `generate` enumeration. When it is false, the uncommitted gate receives
-the preparation snapshot and `git.has_uncommitted_changes` answers the
-untracked question from it instead of running another `ls-files`. A launched
-command withholds the snapshot, because it may have created or removed a
-worktree file, so the gate asks the live worktree. The two quiet diffs still
-run first and short-circuit on dirtiness, and a diff failure remains the
-unknown answer rather than a definite clean. The reuse assumes no external
-process creates a file between preparation and the gate; that is the
-performance trade-off the issue requested in place of the duplicate query.
+on `HookState`. `run_quality_checks_if_needed` returns the updated `HookState`
+when checks pass; its `worktree_may_have_changed` flag covers a launched build
+recipe and a launched Netsuke `generate` enumeration. When it is false, the
+uncommitted gate receives the preparation snapshot and
+`git.has_uncommitted_changes` answers the untracked question from it instead of
+running another `ls-files`. A launched command withholds the snapshot, because
+it may have created or removed a worktree file, so the gate asks the live
+worktree. The two quiet diffs still run first and short-circuit on dirtiness,
+and a diff failure remains the unknown answer rather than a definite clean. The
+reuse assumes no external process creates a file between preparation and the
+gate; that is the performance trade-off the issue requested in place of the
+duplicate query.
 
 `tests/test_repository_port.py` checks delegation, bound-root arguments, and
 error pass-through against a real feature-branch checkout. The gate and
@@ -1063,9 +1063,9 @@ those paths run through. There are twelve declaration blocks, grouped by reason:
   the write policy's ownership port, so the policy and the append adapter reach
   them only through Protocol-typed values.
 - `capture.py`'s bounded-capture seams (`_LineSplitter`, `_EvidenceBuffer`,
-  `_LineWindow`, `_AnsiStripper`, and `_is_strong_evidence`) are reached through
-  `_StreamSink`'s `__slots__` attributes and bound-method callbacks, which the
-  scan does not follow. `tests/test_capture.py` exercises every seam.
+  `_LineWindow`, `_AnsiStripper`, and the source-frame helpers) are reached
+  through `_StreamSink`'s `__slots__` attributes and bound-method callbacks,
+  which the scan does not follow. `tests/test_capture.py` exercises every seam.
 - `quality_policy.select_targets` remains the public combined rule even though
   `enumerate_quality_targets` now filters the stored request list instead of
   calling it. `tests/test_execution.py` covers the rule.

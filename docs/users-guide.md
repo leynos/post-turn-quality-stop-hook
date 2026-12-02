@@ -460,7 +460,7 @@ targets:
   named targets with `^[a-zA-Z0-9_-]+:`.
 - Netsuke targets are parsed from `netsuke generate`. Enumeration output is
   bounded: a failure report from `netsuke generate` is capped at 12,000
-  characters, and a target name of 4,096 characters or more is not selected.
+  characters, and a target name longer than 4,096 characters is not selected.
   The enumeration cap is fixed and is not set by `POST_TURN_MAX_OUTPUT_CHARS`.
 
 Requested targets that are absent from the selected driver are skipped. This

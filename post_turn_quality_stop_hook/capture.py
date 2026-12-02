@@ -32,6 +32,8 @@ from post_turn_quality_stop_hook.exhaustion import (
     is_pytest_separator,
     is_source_excerpt,
     is_strong_evidence,
+    is_watch_limit_evidence,
+    is_write_evidence,
     pending_expectation_word,
     streams_report_exhaustion,
     strip_ansi,
@@ -452,6 +454,7 @@ class _EvidenceBuffer:
         "_strong_group",
         "_strong_group_size",
         "_strong_remaining",
+        "_watch",
     )
 
     def __init__(self, limit: int = _EVIDENCE_LIMIT_CHARS) -> None:
@@ -460,6 +463,7 @@ class _EvidenceBuffer:
         self._pending: collections.deque[tuple[str, bool]] = collections.deque()
         self._context = _LineWindow(limit)
         self._strong = _LineWindow(limit)
+        self._watch = _LineWindow(limit)
         self._source_block = _LineWindow(limit)
         self._recent: collections.deque[str] = collections.deque(maxlen=8)
         self._marker_lines: list[str] | None = None
@@ -479,12 +483,12 @@ class _EvidenceBuffer:
                 self._resolve_marker()
             return
         if self._source_block.has_lines():
-            if line[:1].isspace():
-                self._source_block.append(line)
-                return
             if line.lstrip().startswith(">"):
                 self._marker_before = list(self._recent)[:-1][-6:]
                 self._marker_lines = [line]
+                return
+            if line[:1].isspace():
+                self._source_block.append(line)
                 return
             self._commit_source_block()
             self._process_line(line)
@@ -517,22 +521,31 @@ class _EvidenceBuffer:
         self._marker_lines = None
         self._marker_before = []
 
-    def _process_line(self, line: str) -> None:
-        """Mark one line's context for retention."""
+    def _skip_traceback_source(self, line: str) -> bool:
+        """Return whether the line is traceback source rather than evidence."""
         if "traceback (most recent call last)" in line.casefold():
             self._in_traceback = True
-            return
+            return True
         if self._in_traceback:
             if line[:1].isspace():
                 # An indented line after a traceback header is source code,
                 # which may quote the exhaustion phrase without reporting it.
-                return
+                return True
             self._in_traceback = False
+        return False
+
+    def _process_line(self, line: str) -> None:
+        """Mark one line's context for retention."""
+        if self._skip_traceback_source(line):
+            return
         candidate = is_exhaustion_candidate(line)
-        strong = candidate and is_strong_evidence(line)
-        self._record_strong_context(line, strong=strong)
-        if strong:
+        watch = candidate and is_watch_limit_evidence(line)
+        write = candidate and is_write_evidence(line)
+        self._record_strong_context(line, strong=write)
+        if write:
             self._start_strong_group(line)
+        if watch:
+            self._watch.append(line)
         if candidate:
             for index in range(len(self._pending)):
                 text, _was_kept = self._pending[index]
@@ -611,7 +624,11 @@ class _EvidenceBuffer:
             if kept:
                 self._context.append(text)
         self._flush_strong_group()
-        lines = [*self._strong.lines(), *self._context.lines()]
+        lines = [
+            *self._watch.lines(),
+            *self._strong.lines(),
+            *self._context.lines(),
+        ]
         if not lines:
             return ""
         return "\n".join(lines) + "\n"

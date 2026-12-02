@@ -880,6 +880,22 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
             "the whitespace keeps the assertion marker visible"
         )
 
+    def test_a_watch_flood_does_not_evict_a_write_report(self) -> None:
+        """Watch-limit evidence has its own window, separate from writes."""
+        sink = capture_mod._StreamSink(100)
+        watch = "System limit for number of file watchers reached"
+
+        for _ in range(25000):
+            sink.feed(watch + "\n")
+        sink.feed("write failed: No space left on device\n")
+        for _ in range(25000):
+            sink.feed(watch + "\n")
+        evidence = sink.close()
+
+        assert capture_mod.streams_report_exhaustion(evidence, "") is True, (
+            "the watch flood must not evict the explicit write failure"
+        )
+
     def test_a_mixed_case_assertion_word_split_across_chunks(self) -> None:
         """``Assert`` followed by ``ionError`` is not an expectation."""
         sink = capture_mod._StreamSink(100)
@@ -920,6 +936,25 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
 
         assert capture_mod.streams_report_exhaustion(evidence, "") is False, (
             "the frame marker must still exclude the deep source block"
+        )
+
+    def test_an_indented_pytest_marker_still_excludes_a_deep_block(self) -> None:
+        """The marker may itself carry leading indentation."""
+        sink = capture_mod._StreamSink(100)
+        lines = [
+            "___ test ___",
+            *[f"    value{index} = 0" for index in range(12)],
+            '    message = "No space left on device"',
+            "    >       assert False",
+            "E       AssertionError",
+        ]
+
+        for line in lines:
+            sink.feed(line + "\n")
+        evidence = sink.close()
+
+        assert capture_mod.streams_report_exhaustion(evidence, "") is False, (
+            "an indented marker must still exclude the deep source block"
         )
 
     def test_a_non_frame_marker_does_not_hide_indented_evidence(self) -> None:

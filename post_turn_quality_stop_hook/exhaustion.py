@@ -258,6 +258,24 @@ def is_strong_evidence(line: str) -> bool:
     return shows_disk_exhaustion(stripped) or shows_watch_limit(stripped)
 
 
+def is_watch_limit_evidence(line: str) -> bool:
+    """Return whether the line reports a watch limit in raw or stripped form."""
+    if shows_watch_limit(line):
+        return True
+    if "\x1b" in line:
+        return shows_watch_limit(strip_ansi(line))
+    return False
+
+
+def is_write_evidence(line: str) -> bool:
+    """Return whether the line reports disk exhaustion in raw or stripped form."""
+    if shows_disk_exhaustion(line):
+        return True
+    if "\x1b" in line:
+        return shows_disk_exhaustion(strip_ansi(line))
+    return False
+
+
 def shows_watch_limit(*texts: str) -> bool:
     """Return whether any supplied text reports the inotify watch limit.
 
