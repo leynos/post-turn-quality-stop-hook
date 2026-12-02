@@ -7,6 +7,7 @@ import json
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
 import sys
 import typing as typ
+from unittest import mock
 
 import pytest
 from hypothesis import given
@@ -31,15 +32,20 @@ def _python(code: str) -> list[str]:
     return [sys.executable, "-c", code]
 
 
+def _chunks(text: str, cuts: list[int]) -> list[str]:
+    """Split ``text`` at the supplied positions."""
+    positions = sorted({0, len(text), *(min(cut, len(text)) for cut in cuts)})
+    return [text[start:end] for start, end in itertools.pairwise(positions)]
+
+
 def _feed_in_chunks(
     accumulator: capture_mod.BoundedText,
     text: str,
     cuts: list[int],
 ) -> None:
     """Feed ``text`` through a chain of chunk boundaries."""
-    positions = sorted({0, len(text), *(min(cut, len(text)) for cut in cuts)})
-    for start, end in itertools.pairwise(positions):
-        accumulator.feed(text[start:end])
+    for chunk in _chunks(text, cuts):
+        accumulator.feed(chunk)
 
 
 class TestBoundedText:
@@ -90,6 +96,77 @@ class TestBoundedText:
         accumulator.feed(text)
 
         assert accumulator.text == "abcde" + "qrstu"
+
+
+class TestStreamingProperties:
+    """Streamed adapters agree with a single call under any chunk split."""
+
+    @given(
+        text=st.text(max_size=1000),
+        cuts=st.lists(st.integers(min_value=0, max_value=1000), max_size=10),
+    )
+    def test_ansi_stripping_is_chunk_invariant(
+        self, text: str, cuts: list[int]
+    ) -> None:
+        """The streamed sanitizer equals ``strip_ansi`` of the full text."""
+        stripper = capture_mod._AnsiStripper()
+        streamed = (
+            "".join(stripper.feed(chunk) for chunk in _chunks(text, cuts))
+            + stripper.finish()
+        )
+
+        assert streamed == capture_mod.strip_ansi(text)
+
+    @given(
+        text=st.text(max_size=1000),
+        cuts=st.lists(st.integers(min_value=0, max_value=1000), max_size=10),
+    )
+    def test_newline_translation_is_chunk_invariant(
+        self, text: str, cuts: list[int]
+    ) -> None:
+        """The streamed translator equals one call on the full text."""
+        whole = capture_mod._NewlineTranslator()
+        expected = whole.feed(text) + whole.finish()
+
+        chunked = capture_mod._NewlineTranslator()
+        actual = (
+            "".join(chunked.feed(chunk) for chunk in _chunks(text, cuts))
+            + chunked.finish()
+        )
+
+        assert actual == expected
+
+    @given(
+        text=st.text(alphabet="abc ", min_size=33, max_size=200).map(
+            lambda value: "No space left on device " + value
+        ),
+        cuts=st.lists(st.integers(min_value=0, max_value=200), max_size=10),
+    )
+    def test_segments_keep_the_prefix_and_the_budget(
+        self, text: str, cuts: list[int]
+    ) -> None:
+        """Continuations start with the original prefix and stay bounded."""
+        limit = 32
+        overlap = 8
+        context = 4
+        segments: list[str] = []
+        with (
+            mock.patch.object(capture_mod, "_EVIDENCE_LIMIT_CHARS", limit),
+            mock.patch.object(capture_mod, "_LINE_OVERLAP_CHARS", overlap),
+            mock.patch.object(capture_mod, "_SEGMENT_CONTEXT_CHARS", context),
+        ):
+            splitter = capture_mod._LineSplitter(segments.append)
+            for chunk in _chunks(text, cuts):
+                splitter.feed(chunk)
+            splitter.finish()
+
+        assert segments, "a line over the budget must produce segments"
+        for segment in segments:
+            assert len(segment) <= limit + context
+        for segment in segments[1:]:
+            assert segment.startswith(text[:context]), (
+                f"continuation lost the prefix: {segment!r}"
+            )
 
 
 class TestAnsiStripper:
@@ -756,6 +833,21 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
 
         assert capture_mod.streams_report_exhaustion(evidence, "") is False, (
             "the pending expectation word must survive the whitespace"
+        )
+
+    def test_a_completed_expectation_at_a_chunk_boundary_is_excluded(
+        self,
+    ) -> None:
+        """The ``expected ... :`` form is complete at the chunk boundary."""
+        sink = capture_mod._StreamSink(100)
+
+        sink.feed("No space left on device " + "x" * (2 << 20))
+        sink.feed(" expected" + " " * 128 + ":")
+        sink.feed("\n")
+        evidence = sink.close()
+
+        assert capture_mod.streams_report_exhaustion(evidence, "") is False, (
+            "the completed colon form must not be deferred away"
         )
 
     def test_an_assertion_after_a_pending_expectation_is_excluded(self) -> None:

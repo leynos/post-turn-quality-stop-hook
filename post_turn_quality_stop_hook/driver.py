@@ -18,6 +18,7 @@ from post_turn_quality_stop_hook.exhaustion import (
 )
 from post_turn_quality_stop_hook.launch_status import LAUNCH_FAILURE_STATUS
 from post_turn_quality_stop_hook.process import (
+    LaunchedProcess,
     command_launched,
     is_executable_available,
 )
@@ -25,6 +26,9 @@ from post_turn_quality_stop_hook.process import (
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     from pathlib import Path
+
+    #: The bounded runner seam: a callable with ``run_bounded``'s shape.
+    BoundedRunner = cabc.Callable[..., LaunchedProcess]
 
     from post_turn_quality_stop_hook.state import StopCheckOptions
 
@@ -275,26 +279,6 @@ class _NetsukeManifestParser:
         self._token_overflow = False
 
 
-def parse_netsuke_targets(manifest_stdout: str) -> set[str]:
-    """Parse generated Ninja build edges from ``netsuke generate``.
-
-    Parameters
-    ----------
-    manifest_stdout
-        Generated Ninja manifest printed by Netsuke.
-
-    Returns
-    -------
-    set[str]
-        Parsed explicit build target names.
-
-    """
-    parser = _NetsukeManifestParser()
-    parser.feed(manifest_stdout)
-    parser.finish()
-    return parser.targets
-
-
 @dataclasses.dataclass(slots=True, frozen=True)
 class TargetEnumeration:
     """Declared build targets, with the status of the command that read them.
@@ -362,12 +346,13 @@ def get_make_targets(repo: Path) -> TargetEnumeration:
         )
 
 
-def get_netsuke_targets(
+def get_netsuke_targets(  # ruff:ignore[too-many-arguments]  # repository, executable, environment, home and runner are distinct inputs.
     repo: Path,
     executable: str = "netsuke",
     *,
     environ: cabc.Mapping[str, str] | None = None,
     home: Path | None = None,
+    runner: BoundedRunner | None = None,
 ) -> TargetEnumeration:
     """Collect available Netsuke targets from a repository.
 
@@ -389,6 +374,9 @@ def get_netsuke_targets(
     home
         Home directory the child's tool directories are added beneath.
         ``None`` uses the ``HOME`` the supplied environment names.
+    runner
+        Bounded process runner. ``None`` uses :func:`capture.run`; a test can
+        supply a fake without patching this module.
 
     Returns
     -------
@@ -398,8 +386,9 @@ def get_netsuke_targets(
 
     """
     parser = _NetsukeManifestParser()
+    bounded = run_bounded if runner is None else runner
     try:
-        p = run_bounded(
+        p = bounded(
             [executable, "generate"],
             repo,
             _NETSUKE_ENUMERATION_OUTPUT_CHARS,
@@ -435,20 +424,10 @@ def get_netsuke_targets(
             combined or f"{executable} generate failed",
             _NETSUKE_ENUMERATION_OUTPUT_CHARS,
         )
-        captured_exhaustion = getattr(p, "disk_exhausted", None)
-        error = (
-            hook_error(
-                "get_netsuke_targets",
-                message,
-                stdout=p.stdout,
-                stderr=p.stderr,
-            )
-            if captured_exhaustion is None
-            else HookError(
-                "get_netsuke_targets",
-                message,
-                disk_exhausted=captured_exhaustion,
-            )
+        error = HookError(
+            "get_netsuke_targets",
+            message,
+            disk_exhausted=p.disk_exhausted,
         )
         return TargetEnumeration(
             available=error,
@@ -457,24 +436,18 @@ def get_netsuke_targets(
         )
 
     parser.finish()
-    targets = parser.targets
-    # A stubbed runner in a test may not invoke the streaming callback. When the
-    # callback found nothing, parse the retained window so such a caller keeps
-    # working. A real stream with targets is trusted: the window is only a
-    # bounded subset, and parsing a truncated edge line could invent a target.
-    if not targets:
-        targets.update(parse_netsuke_targets(p.stdout))
     return TargetEnumeration(
-        available=frozenset(targets), exit_status=0, launched=launched
+        available=frozenset(parser.targets), exit_status=0, launched=launched
     )
 
 
-def get_build_targets(
+def get_build_targets(  # ruff:ignore[too-many-arguments]  # repository, driver, environment, home and runner are distinct inputs.
     repo: Path,
     driver: BuildDriver,
     *,
     environ: cabc.Mapping[str, str] | None = None,
     home: Path | None = None,
+    runner: BoundedRunner | None = None,
 ) -> TargetEnumeration:
     """Collect available build targets for a selected driver.
 
@@ -489,6 +462,9 @@ def get_build_targets(
         starts a command. ``None`` resolves this process's environment.
     home
         Home directory the child's tool directories are added beneath.
+    runner
+        Bounded process runner for a driver that starts a command. ``None``
+        uses :func:`capture.run`.
 
     Returns
     -------
@@ -498,7 +474,13 @@ def get_build_targets(
 
     """
     if driver.name == "netsuke":
-        return get_netsuke_targets(repo, driver.executable, environ=environ, home=home)
+        return get_netsuke_targets(
+            repo,
+            driver.executable,
+            environ=environ,
+            home=home,
+            runner=runner,
+        )
     return get_make_targets(repo)
 
 

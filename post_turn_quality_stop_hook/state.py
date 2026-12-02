@@ -146,7 +146,11 @@ class HookState:
     untracked_files
         Non-ignored untracked files observed with ``changed_files``, or
         ``None`` when the snapshot is unavailable. The uncommitted gate may
-        reuse it while no build recipe has run.
+        reuse it while no command that could change the worktree has run.
+    worktree_may_have_changed
+        Whether quality evaluation launched a build recipe or a Netsuke
+        ``generate`` enumeration. A true value makes the preparation
+        untracked snapshot stale for the uncommitted gate.
     git_facts
         Best-effort Git facts, or ``None`` when collection is unavailable.
     fetched
@@ -159,6 +163,7 @@ class HookState:
     changed_files: tuple[str, ...] = ()
     git_facts: GitFacts | None = None
     untracked_files: tuple[str, ...] | None = None
+    worktree_may_have_changed: bool = False
     fetched: bool = False
 
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess  # ruff:ignore[suspicious-subprocess-import]
 from pathlib import Path
 from unittest import mock
 
@@ -14,6 +13,7 @@ from post_turn_quality_stop_hook import driver as driver_mod
 from post_turn_quality_stop_hook import execution as exec_mod
 from post_turn_quality_stop_hook import process as process_mod
 from post_turn_quality_stop_hook import quality_policy as policy_mod
+from post_turn_quality_stop_hook.exhaustion import streams_report_exhaustion
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -22,10 +22,14 @@ from post_turn_quality_stop_hook import quality_policy as policy_mod
 
 def _completed(
     returncode: int, stdout: str = "", stderr: str = ""
-) -> subprocess.CompletedProcess[str]:
-    """Build a CompletedProcess with the given return code and output."""
-    return subprocess.CompletedProcess(
-        args=["unit-test"], returncode=returncode, stdout=stdout, stderr=stderr
+) -> process_mod.LaunchedProcess:
+    """Build a typed result with the given status and classified output."""
+    return process_mod.LaunchedProcess(
+        args=["unit-test"],
+        returncode=returncode,
+        stdout=stdout,
+        stderr=stderr,
+        disk_exhausted=streams_report_exhaustion(stdout, stderr),
     )
 
 
@@ -94,9 +98,12 @@ class TestRunBuildTargets:
         """Successful run -> a CommandResult dict."""
         driver = driver_mod.BuildDriver("netsuke", "netsuke", "Netsukefile")
         request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt", "lint"])
-        with mock.patch.object(exec_mod, "run_bounded") as mock_run:
-            mock_run.return_value = _completed(0, stdout="ok\n", stderr="")
-            result = exec_mod.run_build_targets(REPO, request, 12000)
+
+        def runner(*_args: object, **_kwargs: object) -> process_mod.LaunchedProcess:
+            """Return one prepared successful result."""
+            return _completed(0, stdout="ok\n", stderr="")
+
+        result = exec_mod.run_build_targets(REPO, request, 12000, runner=runner)
         assert result.kind == "code", f"expected kind code but got {result.kind!r}"
         assert result.exit_code == 0, f"expected exit_code 0 but got {result.exit_code}"
         assert "ok" in result.stdout, (

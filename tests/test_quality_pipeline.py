@@ -291,8 +291,8 @@ class TestRunStopChecksQualityIntegration:
         result.unpushed.assert_not_called()
         result.rebase.assert_not_called()
 
-    def test_the_quality_gate_reports_the_evaluation_it_settled_on(self) -> None:
-        """The orchestrator receives the evaluation, including its mutation flag.
+    def test_the_quality_gate_returns_the_mutation_flag_on_a_pass(self) -> None:
+        """A passing gate returns the state with its worktree-change flag.
 
         The flag is how the caller learns whether a build recipe or Netsuke
         enumeration may have invalidated the preparation untracked snapshot.
@@ -304,7 +304,6 @@ class TestRunStopChecksQualityIntegration:
         evaluation = state_mod.QualityEvaluation(
             commands=(_command(kind="code"),), worktree_may_have_changed=True
         )
-        received: list[state_mod.QualityEvaluation] = []
         with (
             mock.patch.object(pipeline_mod, "select_build_driver", return_value=driver),
             mock.patch.object(
@@ -312,15 +311,10 @@ class TestRunStopChecksQualityIntegration:
             ),
         ):
             result = pipeline_mod.run_quality_checks_if_needed(
-                state,
-                REPO,
-                options,
-                observer=observer,
-                on_evaluation=received.append,
+                state, REPO, options, observer=observer
             )
 
-        assert result is None, f"expected a passing gate but got {result!r}"
-        assert received == [evaluation], (
-            f"the callback must receive the evaluation, got {received!r}"
+        assert isinstance(result, state_mod.HookState), (
+            f"expected the updated state but got {result!r}"
         )
-        assert received[0].worktree_may_have_changed is True
+        assert result.worktree_may_have_changed is True

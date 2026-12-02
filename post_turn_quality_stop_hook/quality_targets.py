@@ -15,6 +15,7 @@ none.
 
 from __future__ import annotations
 
+import dataclasses
 import typing as typ
 
 from post_turn_quality_stop_hook import observation
@@ -109,9 +110,30 @@ def _group_targets(
     )
 
 
+@dataclasses.dataclass(slots=True, frozen=True)
+class TargetEnumerationOutcome:
+    """The selection or failure from one target enumeration.
+
+    Attributes
+    ----------
+    selection
+        Present and skipped targets when the enumeration succeeded.
+    error
+        The enumeration failure when it did not.
+    enumeration_launched
+        Whether the enumerating command started. A failed Netsuke
+        ``generate`` can still have changed the worktree.
+
+    """
+
+    selection: TargetSelection | None = None
+    error: HookError | None = None
+    enumeration_launched: bool = False
+
+
 def enumerate_quality_targets(
     stage: QualityStage, selection: CategorySelection
-) -> TargetSelection | HookError:
+) -> TargetEnumerationOutcome:
     """Enumerate declared targets and select the requested ones.
 
     Parameters
@@ -123,14 +145,16 @@ def enumerate_quality_targets(
 
     Returns
     -------
-    TargetSelection | HookError
-        Present and missing targets, or an enumeration failure.
+    TargetEnumerationOutcome
+        Present and missing targets or an enumeration failure, together with
+        whether the enumeration command launched.
 
     """
     enumeration = _enumerate_targets(stage)
+    launched = enumeration.launched
     match enumeration.available:
         case HookError() as error:
-            return error
+            return TargetEnumerationOutcome(error=error, enumeration_launched=launched)
         case available:
             # The selection already holds the combined request list, so
             # filtering it avoids expanding the category lists a third time.
@@ -138,24 +162,27 @@ def enumerate_quality_targets(
                 target for target in selection.targets_requested if target in available
             ]
             code_requested, markdown_requested = _group_targets(selection)
-            return TargetSelection(
-                targets_requested=selection.targets_requested,
-                targets_present=tuple(present),
-                targets_skipped=tuple(
-                    target
-                    for target in selection.targets_requested
-                    if target not in available
+            return TargetEnumerationOutcome(
+                selection=TargetSelection(
+                    targets_requested=selection.targets_requested,
+                    targets_present=tuple(present),
+                    targets_skipped=tuple(
+                        target
+                        for target in selection.targets_requested
+                        if target not in available
+                    ),
+                    code_targets=tuple(
+                        target for target in code_requested if target in available
+                    ),
+                    markdown_targets=tuple(
+                        target for target in markdown_requested if target in available
+                    ),
+                    # Keep the whole enumeration for the record. ``targets_present``
+                    # stays the requested subset the run selects and executes; a
+                    # code-only change would otherwise report a declared ``release``
+                    # target as unavailable.
+                    targets_available=tuple(sorted(available)),
+                    enumeration_launched=launched,
                 ),
-                code_targets=tuple(
-                    target for target in code_requested if target in available
-                ),
-                markdown_targets=tuple(
-                    target for target in markdown_requested if target in available
-                ),
-                # Keep the whole enumeration for the record. ``targets_present``
-                # stays the requested subset the run selects and executes; a
-                # code-only change would otherwise report a declared ``release``
-                # target as unavailable.
-                targets_available=tuple(sorted(available)),
-                enumeration_launched=enumeration.launched,
+                enumeration_launched=launched,
             )

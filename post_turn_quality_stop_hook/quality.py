@@ -26,6 +26,7 @@ from post_turn_quality_stop_hook.errors import HookError
 from post_turn_quality_stop_hook.quality_execution import execute_quality_targets
 from post_turn_quality_stop_hook.quality_stage import QualityStage
 from post_turn_quality_stop_hook.quality_targets import (
+    TargetEnumerationOutcome,
     enumerate_quality_targets,
     select_categories,
 )
@@ -80,7 +81,9 @@ def evaluate_changes(
     _observe_quality(stage, selection, None, ())
 
     match enumerate_quality_targets(stage, selection):
-        case HookError() as error:
+        case TargetEnumerationOutcome(
+            error=HookError() as error, enumeration_launched=launched
+        ):
             _report_enumeration_failure(stage, error)
             _observe_quality(stage, selection, None, ())
             return QualityEvaluation(
@@ -88,8 +91,12 @@ def evaluate_changes(
                 build_driver=stage.driver.name,
                 targets_requested=selection.targets_requested,
                 error=error,
+                # A failed enumeration may still have written worktree files.
+                worktree_may_have_changed=launched,
             )
-        case targets:
+        case TargetEnumerationOutcome(
+            selection=TargetSelection() as targets, enumeration_launched=launched
+        ):
             # Publish the enumerated selection before the first group starts.
             # The first command is blocking, so a signal that interrupts it
             # must still leave the available and skipped targets in the finish
@@ -108,9 +115,12 @@ def evaluate_changes(
                 commands=commands,
                 # A Netsuke enumeration is a command too, and it can create
                 # worktree files even when no target is selected to run.
-                worktree_may_have_changed=targets.enumeration_launched
+                worktree_may_have_changed=launched
                 or any(command.launched for command in commands),
             )
+        case _:
+            message = "target enumeration returned neither a selection nor an error"
+            raise RuntimeError(message)
 
 
 def _report_enumeration_failure(stage: QualityStage, error: HookError) -> None:

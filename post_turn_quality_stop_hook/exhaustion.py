@@ -215,15 +215,21 @@ def pending_expectation_word(text: str) -> bool:
     return _PENDING_EXPECTATION.search(text) is not None
 
 
-def expectation_marker_end(text: str) -> int | None:
-    """Return the end offset of the first expectation marker, or ``None``.
+def has_complete_expectation_marker(text: str) -> bool:
+    """Return whether text holds an expectation marker safe to accept now.
 
-    A streaming scanner uses this to tell a marker that is followed by more
-    text from one that merely touches the end of the current chunk, which may
-    still be extended by the next chunk.
+    A match that touches the end of the chunk is accepted unless it is the
+    bare ``assert`` or ``assertion`` word, which the next chunk could extend
+    into a longer identifier. The ``expected``/``actual`` colon form and the
+    ``==``/``!=`` forms are complete even at the boundary.
     """
-    match = _EXPECTATION.search(text)
-    return None if match is None else match.end()
+    for match in _EXPECTATION.finditer(text):
+        if match.end() < len(text):
+            return True
+        token = match.group(0).rstrip()
+        if not token.endswith(("assert", "assertion")):
+            return True
+    return False
 
 
 def is_source_excerpt(text: str) -> bool:

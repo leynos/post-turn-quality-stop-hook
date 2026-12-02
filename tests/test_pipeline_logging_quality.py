@@ -115,7 +115,9 @@ class TestQualityRecording:
                 state, REPO, options, observer=observer
             )
 
-        assert result is None
+        assert isinstance(result, state_mod.HookState), (
+            f"expected the updated state but got {result!r}"
+        )
         assert events_of(observer, "telemetry") == []
         assert events_of(observer, "gate_decided") == [
             ("quality_checks", "pass", "quality checks passed", None)
@@ -201,7 +203,9 @@ class TestQualityRecording:
         *,
         select_driver: object,
         targets: set[str] | HookError | None = None,
-    ) -> state_mod.BlockingDecision | state_mod.QualityStop | None:
+    ) -> (
+        state_mod.BlockingDecision | state_mod.QualityStop | state_mod.HookState | None
+    ):
         """Run the quality gate with prepared driver and target answers."""
         state = state_mod.HookState(changed_files=("src/app.py",))
         options = state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
@@ -287,7 +291,7 @@ class TestQualityRecording:
             targets={"release"},
         )
 
-        assert result is None, "no block may be emitted"
+        assert isinstance(result, state_mod.HookState), "no block may be emitted"
         assert events_of(observer, "gate_decided") == [
             (
                 "quality_checks",

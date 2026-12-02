@@ -26,7 +26,7 @@ import typing as typ
 
 from post_turn_quality_stop_hook.exhaustion import (
     ANSI_ESCAPE_COMPLETE,
-    expectation_marker_end,
+    has_complete_expectation_marker,
     has_expectation_marker,
     is_exhaustion_candidate,
     is_pytest_separator,
@@ -356,8 +356,7 @@ class _LineSplitter:
                 return
             if combined.strip():
                 self._at_line_start = False
-        end = expectation_marker_end(combined)
-        if end is not None and end < len(combined):
+        if has_complete_expectation_marker(combined):
             self._exclusion = "expectation"
         elif pending_expectation_word(combined):
             self._pending_expectation = True
@@ -649,8 +648,6 @@ class CapturedProcess(LaunchedProcess):
     large stream therefore still classifies the failure.
     """
 
-    disk_exhausted: bool
-
     def __init__(  # ruff:ignore[too-many-arguments]  # mirrors the stdlib result it extends.
         self,
         args: list[str],
@@ -662,8 +659,14 @@ class CapturedProcess(LaunchedProcess):
         launched: bool = True,
     ) -> None:
         """Store the bounded result and its exhaustion classification."""
-        super().__init__(args, returncode, stdout, stderr, launched=launched)
-        self.disk_exhausted = disk_exhausted
+        super().__init__(
+            args,
+            returncode,
+            stdout,
+            stderr,
+            launched=launched,
+            disk_exhausted=disk_exhausted,
+        )
 
 
 def _feed_decoded(
@@ -811,6 +814,15 @@ def run(  # ruff:ignore[too-many-arguments,too-many-locals]  # command, director
         A :class:`CapturedProcess` for a started child, or the shared
         synthetic result for a working directory that does not exist. The
         standard streams are the retained windows, not the full output.
+
+    Notes
+    -----
+    Build targets run without a timeout here, matching the ``process.run``
+    call this path previously used; a hung build behaves as it did before.
+    Timed commands such as Git fetches keep ``process.run``'s process-group
+    supervision. A timed bounded runner would have to share that supervision.
+    The environment builder and invalid-working-directory result are the same
+    helpers ``process.run`` uses.
 
     """
     resolved_environ, resolved_home = resolve_environment(environ, home)

@@ -555,6 +555,10 @@ class LaunchedProcess(subprocess.CompletedProcess[str]):
     #: Whether the command was started. The synthetic results set it ``False``.
     launched: bool
 
+    #: Whether the captured output reported disk exhaustion. A plain result
+    #: from this module has no output classification, so it stays ``False``.
+    disk_exhausted: bool
+
     def __init__(  # ruff:ignore[too-many-arguments]  # mirrors the stdlib result it extends.
         self,
         args: list[str],
@@ -563,10 +567,12 @@ class LaunchedProcess(subprocess.CompletedProcess[str]):
         stderr: str = "",
         *,
         launched: bool = True,
+        disk_exhausted: bool = False,
     ) -> None:
         """Store the process result and whether the command actually started."""
         super().__init__(args, returncode, stdout, stderr)
         self.launched = launched
+        self.disk_exhausted = disk_exhausted
 
 
 def _launch_failure(cmd: list[str], exc: OSError) -> LaunchedProcess:

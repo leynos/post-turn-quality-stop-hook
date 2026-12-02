@@ -506,14 +506,13 @@ def _failed_groups(evaluation: QualityEvaluation) -> tuple[str, ...]:
     return tuple(groups)
 
 
-def run_quality_checks_if_needed(  # ruff:ignore[too-many-arguments]  # state, repository, options, observer and the evaluation callback are distinct inputs.
+def run_quality_checks_if_needed(  # ruff:ignore[too-many-return-statements]  # each outcome returns at its branch.
     state: HookState,
     repo: Path,
     options: StopCheckOptions,
     *,
     observer: PipelineObserver,
-    on_evaluation: cabc.Callable[[QualityEvaluation], None] | None = None,
-) -> BlockingDecision | QualityStop | None:
+) -> BlockingDecision | QualityStop | HookState | None:
     """Run quality checks when changed files select build targets.
 
     The quality report is created here so the stage can populate it as it
@@ -532,19 +531,16 @@ def run_quality_checks_if_needed(  # ruff:ignore[too-many-arguments]  # state, r
         commands the stage runs. It is required, so no caller silently drops
         the gate outcome; a caller that does not observe passes a
         ``NullObserver``.
-    on_evaluation
-        Receives the evaluation the stage settled on. The orchestrator uses
-        its ``worktree_may_have_changed`` flag to decide whether the
-        preparation untracked snapshot is still usable at the uncommitted
-        gate. ``None`` discards the evaluation.
 
     Returns
     -------
-    BlockingDecision | QualityStop | None
+    BlockingDecision | QualityStop | HookState | None
         A blocking decision when checks fail or a driver cannot be selected, a
         ``QualityStop`` when every failure reports disk exhaustion (the stop
-        must be allowed), or ``None`` when the gate is disabled, no checks
-        ran, or checks passed. Emission belongs to ``run_stop_checks``.
+        must be allowed), an updated ``HookState`` when checks ran and passed,
+        or ``None`` when the gate is disabled or no checks ran. The updated
+        state carries whether the worktree may have changed. Emission belongs
+        to ``run_stop_checks``.
 
     """
     if not options.config.gate_quality_checks:
@@ -603,8 +599,6 @@ def run_quality_checks_if_needed(  # ruff:ignore[too-many-arguments]  # state, r
                 observer=observer,
             )
             evaluation = evaluate_changes(stage, selection)
-            if on_evaluation is not None:
-                on_evaluation(evaluation)
             if evaluation.indeterminate:
                 # Disk exhaustion is not a verdict on the change: the stop is
                 # allowed with a notice instead of re-prompting the agent,
@@ -615,7 +609,12 @@ def run_quality_checks_if_needed(  # ruff:ignore[too-many-arguments]  # state, r
                 )
             _record_quality_outcome(observer, evaluation)
             blocked = quality_report(evaluation)
-            return None if blocked is None else quality_failure_decision(state, blocked)
+            if blocked is not None:
+                return quality_failure_decision(state, blocked)
+            return dataclasses.replace(
+                state,
+                worktree_may_have_changed=evaluation.worktree_may_have_changed,
+            )
 
 
 def _publish_requested_targets(
@@ -799,6 +798,16 @@ def _allow_stop(
     return 0
 
 
+def _untracked_snapshot(state: HookState) -> tuple[str, ...] | None:
+    """Return the untracked paths the uncommitted gate may reuse.
+
+    The preparation snapshot is current only while no quality command that
+    could change the worktree has launched. ``None`` tells the gate to ask the
+    live worktree instead.
+    """
+    return None if state.worktree_may_have_changed else state.untracked_files
+
+
 def run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals,complex-structure]  # working directory, base ref, options, adapters and recorder are distinct inputs; the build-command flag is local to one run.
     start_cwd: Path,
     base_ref: str,
@@ -897,39 +906,29 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals,complex-s
         observer, repository_facts_source, repo, base_ref, state.git_facts
     )
 
-    build_commands_launched = False
-
-    def _note_quality_evaluation(evaluation: QualityEvaluation) -> None:
-        """Record whether evaluation may have changed the worktree."""
-        nonlocal build_commands_launched
-        build_commands_launched = evaluation.worktree_may_have_changed
-
     with observation.record_stage_start(observer, "quality_checks"):
-        quality_report = run_quality_checks_if_needed(
+        quality_result = run_quality_checks_if_needed(
             state,
             repo,
             options,
             observer=observer,
-            on_evaluation=_note_quality_evaluation,
         )
-    match quality_report:
+    match quality_result:
         case QualityStop(notice=notice):
             # The quality stage recorded its own skip before returning, so the
             # translation passes no reason: recording again would write the
             # same decision and a second ``quality_gate_skip`` event.
             return _allow_stop(observer, notice, None)
         case BlockingDecision():
-            return output.emit_blocking_decision(quality_report)
+            return output.emit_blocking_decision(quality_result)
+        case HookState() as updated:
+            state = updated
         case None:
             pass
 
     repository = repository_operations_for(repo)
     upstream_source = upstream_source_for(repo, state.git_facts, observer)
-    # The preparation snapshot answers the untracked question only while no
-    # command has run that could have changed the worktree. A launched recipe
-    # or Netsuke enumeration may have created or removed a file, so the gate
-    # asks the live worktree instead.
-    untracked = None if build_commands_launched else state.untracked_files
+    untracked = _untracked_snapshot(state)
     with observation.record_stage_start(observer, "branch_state_gates"):
         branch_block = run_branch_state_gates(
             repo,

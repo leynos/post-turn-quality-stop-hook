@@ -202,16 +202,17 @@ class TestQualityUnits:
                 policy_mod, "targets_for_categories", side_effect=count_expansion
             ),
         ):
-            targets = quality_mod.enumerate_quality_targets(stage, selection)
+            outcome = quality_mod.enumerate_quality_targets(stage, selection)
 
         assert expansions == [], (
             "enumeration must reuse the selection's groups, but expanded "
             f"for {expansions!r}"
         )
+        targets = outcome.selection
         assert isinstance(targets, state_mod.TargetSelection)
         assert targets.code_targets == ("check-fmt", "lint", "typecheck")
         assert targets.markdown_targets == ("markdownlint", "nixie")
-        assert targets.enumeration_launched is False
+        assert outcome.enumeration_launched is False
 
     def test_a_launched_enumeration_is_recorded(self) -> None:
         """A target read that started a command is reported to the caller."""
@@ -220,10 +221,10 @@ class TestQualityUnits:
             enumerate_targets=lambda _repo, _driver: enumerated({"lint"}, launched=True)
         )
 
-        targets = quality_mod.enumerate_quality_targets(stage, selection)
+        outcome = quality_mod.enumerate_quality_targets(stage, selection)
 
-        assert isinstance(targets, state_mod.TargetSelection)
-        assert targets.enumeration_launched is True
+        assert isinstance(outcome.selection, state_mod.TargetSelection)
+        assert outcome.enumeration_launched is True
 
     def test_overlapping_category_mappings_keep_group_membership(self) -> None:
         """A target declared by both categories stays in both groups.
@@ -245,8 +246,9 @@ class TestQualityUnits:
                     "md-only",
                 })
             )
-            targets = quality_mod.enumerate_quality_targets(stage, selection)
+            outcome = quality_mod.enumerate_quality_targets(stage, selection)
 
+        targets = outcome.selection
         assert selection.code_targets == ("shared", "code-only"), (
             f"expected the code mapping, got {selection.code_targets!r}"
         )
@@ -297,13 +299,15 @@ class TestQualityUnits:
                 launched=False,
             )
         )
-        targets = quality_mod.enumerate_quality_targets(stage, selection)
+        outcome = quality_mod.enumerate_quality_targets(stage, selection)
+        targets = outcome.selection
 
         # The selection now also carries the driver's full enumeration. The
         # review of the decision-log branch asked that the record report every
         # declared target, not only the requested subset, so the expected value
         # includes ``targets_available``; ``targets_present`` keeps its old
         # meaning for selection and execution.
+        assert outcome.enumeration_launched is False
         assert targets == state_mod.TargetSelection(
             targets_requested=(
                 "check-fmt",
@@ -326,13 +330,14 @@ class TestQualityUnits:
             targets_requested=("check-fmt", "lint", "typecheck"),
         )
         stage = _stage(enumerate_targets=lambda _repo, _driver: enumerated({"build"}))
-        targets = quality_mod.enumerate_quality_targets(stage, selection)
+        outcome = quality_mod.enumerate_quality_targets(stage, selection)
+        targets = outcome.selection
 
         match targets:
             case state_mod.TargetSelection():
                 pass
             case _:
-                pytest.fail(f"expected a target selection but got {targets!r}")
+                pytest.fail(f"expected a target selection but got {outcome!r}")
         assert targets.targets_present == (), (
             f"expected no present targets but got {targets.targets_present!r}"
         )
@@ -352,12 +357,27 @@ class TestQualityUnits:
             targets_requested=("check-fmt",),
         )
         stage = _stage(enumerate_targets=lambda _repo, _driver: enumerated(error))
-        targets = quality_mod.enumerate_quality_targets(stage, selection)
+        outcome = quality_mod.enumerate_quality_targets(stage, selection)
 
-        assert targets is error, (
+        assert outcome.error is error, (
             f"expected the enumeration error to be returned unchanged but got "
-            f"{targets!r}"
+            f"{outcome!r}"
         )
+        assert outcome.selection is None
+        assert outcome.enumeration_launched is True
+
+    def test_a_launched_enumeration_error_marks_the_worktree_changed(self) -> None:
+        """A failed Netsuke generate may still have written worktree files."""
+        error = HookError("get_make_targets", "permission denied")
+        selection = quality_mod.select_categories(("src/app.py",))
+        stage = _stage(
+            enumerate_targets=lambda _repo, _driver: enumerated(error, launched=True)
+        )
+
+        evaluation = quality_mod.evaluate_changes(stage, selection)
+
+        assert evaluation.error is error
+        assert evaluation.worktree_may_have_changed is True
 
     def test_execute_quality_targets_runs_each_target_separately(self) -> None:
         """A failure in one target does not prevent later targets from running."""

@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 import shutil
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
 import sys
+import typing as typ
 from pathlib import Path
 from unittest import mock
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from netsuke_install_rules import SEMVER
 from quality_support import enumerated
 
@@ -20,6 +24,10 @@ from post_turn_quality_stop_hook import process as process_mod
 from post_turn_quality_stop_hook import quality as quality_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook.errors import HookError
+from post_turn_quality_stop_hook.exhaustion import streams_report_exhaustion
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -28,11 +36,50 @@ from post_turn_quality_stop_hook.errors import HookError
 
 def _completed(
     returncode: int, stdout: str = "", stderr: str = ""
-) -> subprocess.CompletedProcess[str]:
-    """Build a CompletedProcess with the given return code and output."""
-    return subprocess.CompletedProcess(
-        args=["unit-test"], returncode=returncode, stdout=stdout, stderr=stderr
+) -> process_mod.LaunchedProcess:
+    """Build a typed result with the given status and classified output."""
+    return process_mod.LaunchedProcess(
+        args=["unit-test"],
+        returncode=returncode,
+        stdout=stdout,
+        stderr=stderr,
+        disk_exhausted=streams_report_exhaustion(stdout, stderr),
     )
+
+
+def _streamed(
+    returncode: int, stdout: str = "", stderr: str = ""
+) -> cabc.Callable[..., process_mod.LaunchedProcess]:
+    """Return a runner that feeds the streaming callback and a typed result."""
+
+    def runner(
+        _cmd: list[str],
+        _cwd: Path,
+        _max_chars: int,
+        *,
+        on_stdout_chunk: object = None,
+        **_kwargs: object,
+    ) -> process_mod.LaunchedProcess:
+        """Feed the chunk callback, then return the prepared result."""
+        if callable(on_stdout_chunk):
+            on_stdout_chunk(stdout)
+        return _completed(returncode, stdout=stdout, stderr=stderr)
+
+    return runner
+
+
+def _chunks(text: str, cuts: list[int]) -> list[str]:
+    """Split ``text`` at the supplied positions."""
+    positions = sorted({0, len(text), *(min(cut, len(text)) for cut in cuts)})
+    return [text[start:end] for start, end in itertools.pairwise(positions)]
+
+
+def _parse_whole(text: str) -> set[str]:
+    """Parse a manifest delivered in one call."""
+    parser = driver_mod._NetsukeManifestParser()
+    parser.feed(text)
+    parser.finish()
+    return parser.targets
 
 
 REPO = Path("/fake/repo")
@@ -209,6 +256,23 @@ _MANIFEST_TARGET_COUNT = 20000
 _LONG_EDGE_TOKENS = 150000
 
 
+class TestNetsukeManifestParserProperties:
+    """The manifest parser does not depend on how its input is chunked."""
+
+    @given(
+        text=st.text(max_size=1000),
+        cuts=st.lists(st.integers(min_value=0, max_value=1000), max_size=10),
+    )
+    def test_chunking_does_not_change_targets(self, text: str, cuts: list[int]) -> None:
+        """A chunked parse equals the whole-text parse."""
+        parser = driver_mod._NetsukeManifestParser()
+        for chunk in _chunks(text, cuts):
+            parser.feed(chunk)
+        parser.finish()
+
+        assert parser.targets == _parse_whole(text)
+
+
 class TestGetNetsukeTargets:
     """Tests for get_netsuke_targets()."""
 
@@ -354,29 +418,23 @@ sys.exit(1)
 
     def test_returns_targets(self) -> None:
         """Successful netsuke generate call -> parsed target set."""
-        with mock.patch.object(driver_mod, "run_bounded") as mock_run:
-            mock_run.return_value = _completed(
+        enumeration = driver_mod.get_netsuke_targets(
+            REPO,
+            runner=_streamed(
                 0,
                 stdout="\n".join([
                     "ninja_required_version = 1.11",
                     "build check-fmt: phony",
                     "build lint: phony",
                 ]),
-            )
-            enumeration = driver_mod.get_netsuke_targets(REPO)
+            ),
+        )
+
         assert enumeration.available == {"check-fmt", "lint"}, (
             f"expected target set but got {enumeration.available!r}"
         )
         assert enumeration.exit_status == 0, (
             f"expected a successful status but got {enumeration.exit_status!r}"
-        )
-        mock_run.assert_called_once_with(
-            ["netsuke", "generate"],
-            REPO,
-            driver_mod._NETSUKE_ENUMERATION_OUTPUT_CHARS,
-            environ=None,
-            home=None,
-            on_stdout_chunk=mock.ANY,
         )
 
     def test_returns_error_on_failure(self) -> None:
@@ -592,7 +650,7 @@ class TestNetsukeCliContract:
         )
 
         assert result.returncode == 0, result.stderr
-        assert driver_mod.parse_netsuke_targets(result.stdout) == {
+        assert _parse_whole(result.stdout) == {
             "check-fmt",
             "markdownlint",
         }
@@ -779,7 +837,7 @@ class TestInvocationEnvironment:
         """Enumeration passes the snapshot on, so probe and launch agree."""
         captured = {"PATH": "/captured/bin", "HOME": "/captured/home"}
         with mock.patch.object(driver_mod, "run_bounded") as mock_run:
-            mock_run.return_value = _completed(0, stdout="build lint: phony\n")
+            mock_run.side_effect = _streamed(0, stdout="build lint: phony\n")
             driver_mod.get_netsuke_targets(REPO, environ=captured)
 
         mock_run.assert_called_once_with(
@@ -797,7 +855,7 @@ class TestNetsukeTargets:
 
     def test_parse_netsuke_targets_from_manifest(self) -> None:
         """Check build targets are parsed from the build lines of a manifest."""
-        targets = driver_mod.parse_netsuke_targets(
+        targets = _parse_whole(
             "\n".join([
                 "ninja_required_version = 1.11",
                 "build check-fmt: phony",

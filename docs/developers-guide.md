@@ -1043,9 +1043,9 @@ prevents phantom dead-code findings when the project uses syntax that an older
 tool runtime cannot parse. `make skylos` runs the scan on its own.
 
 `pyproject.toml` carries typed entry-point declarations under
-`[[tool.skylos.dead_code.entrypoints]]` for the decision-log call paths,
-because the pinned scan cannot follow the seams those paths run through. There
-are five groups of declaration, each for a different reason:
+`[[tool.skylos.dead_code.entrypoints]]` for the decision-log, capture, and
+target-selection call paths, because the pinned scan cannot follow the seams
+those paths run through. There are twelve declaration blocks, grouped by reason:
 
 - The unpushed-upstream adapters are reached through the `UpstreamHeadSource`
   protocol, which the scan does not model, so `upstream.py`'s fetch chain and
@@ -1060,6 +1060,13 @@ are five groups of declaration, each for a different reason:
 - `DescriptorClaim.holds_hook_records` and `DescriptorOwnership.claim` implement
   the write policy's ownership port, so the policy and the append adapter reach
   them only through Protocol-typed values.
+- `capture.py`'s bounded-capture seams (`_LineSplitter`, `_EvidenceBuffer`,
+  `_LineWindow`, `_AnsiStripper`, and `_is_strong_evidence`) are reached through
+  `_StreamSink`'s `__slots__` attributes and bound-method callbacks, which the
+  scan does not follow. `tests/test_capture.py` exercises every seam.
+- `quality_policy.select_targets` remains the public combined rule even though
+  `enumerate_quality_targets` now filters the stored request list instead of
+  calling it. `tests/test_execution.py` covers the rule.
 
 Treat each finding as dead code until its runtime caller is verified. Remove
 genuine dead code. Prefer a typed Skylos entry-point rule for an implicit
