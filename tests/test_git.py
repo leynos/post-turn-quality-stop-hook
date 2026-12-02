@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import dataclasses
+import os
+import shutil
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
 import typing as typ
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 from post_turn_quality_stop_hook import git as git_mod
 from post_turn_quality_stop_hook import process as process_mod
@@ -49,6 +54,25 @@ class _RecordingFetchObserver:
         return None
 
     def fetch_finished(self, token: CommandToken | None, exit_code: int) -> None:
+        """Record one fetch finish with its token and status."""
+        self.finishes.append((token, exit_code))
+
+
+class _TokenFetchObserver:
+    """Fetch observer that returns a distinct token for each fetch."""
+
+    def __init__(self) -> None:
+        """Create the token and empty recordings."""
+        self.token = object()
+        self.starts = 0
+        self.finishes: list[tuple[object, int]] = []
+
+    def fetch_started(self) -> object:
+        """Count one fetch start and return the token."""
+        self.starts += 1
+        return self.token
+
+    def fetch_finished(self, token: object, exit_code: int) -> None:
         """Record one fetch finish with its token and status."""
         self.finishes.append((token, exit_code))
 
@@ -245,6 +269,77 @@ class TestHasUncommittedChanges:
         assert err is not None
         mock_run.assert_called_once_with(["git", "diff", "--quiet"], REPO)
 
+    def test_the_diff_failure_message_is_exact(self) -> None:
+        """The first failing query is named with its complete message."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(128, stderr="fatal: bad")
+            dirty, err = git_mod.has_uncommitted_changes(REPO)
+        assert dirty is None
+        assert err is not None
+        assert (err.operation, err.message) == (
+            "has_uncommitted_changes",
+            "git diff --quiet failed: fatal: bad",
+        )
+
+    def test_the_staged_diff_failure_falls_back_to_stdout(self) -> None:
+        """Each query names its own argv and falls back to stdout."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.side_effect = [
+                _completed(0),
+                _completed(128, stdout="staged output\n"),
+            ]
+            dirty, err = git_mod.has_uncommitted_changes(REPO)
+        assert dirty is None
+        assert err is not None
+        assert (err.operation, err.message) == (
+            "has_uncommitted_changes",
+            "git diff --cached --quiet failed: staged output",
+        )
+
+    def test_the_ls_files_failure_message_is_exact(self) -> None:
+        """The untracked query reports its own hard-coded failure message."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.side_effect = [
+                _completed(0),
+                _completed(0),
+                _completed(128, stdout="ls output\n"),
+            ]
+            dirty, err = git_mod.has_uncommitted_changes(REPO)
+        assert dirty is None
+        assert err is not None
+        assert (err.operation, err.message) == (
+            "has_uncommitted_changes",
+            "git ls-files failed: ls output",
+        )
+
+    def test_whitespace_only_untracked_output_is_clean(self) -> None:
+        """Blank ls-files output is no files, not a dirty worktree."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.side_effect = [
+                _completed(0),
+                _completed(0),
+                _completed(0, stdout=" \n\t\n"),
+            ]
+            dirty, err = git_mod.has_uncommitted_changes(REPO)
+        assert (dirty, err) == (False, None)
+
+    def test_the_launch_failure_message_is_exact(self) -> None:
+        """A synthetic result names the query and its captured diagnostic."""
+        unlaunched = process_mod.LaunchedProcess(
+            args=["git", "diff", "--quiet"],
+            returncode=1,
+            stderr="cannot enter the repository",
+            launched=False,
+        )
+        with mock.patch.object(git_mod, "run", return_value=unlaunched):
+            dirty, err = git_mod.has_uncommitted_changes(REPO)
+        assert dirty is None
+        assert err is not None
+        assert (err.operation, err.message) == (
+            "has_uncommitted_changes",
+            "git diff --quiet could not be started: cannot enter the repository",
+        )
+
 
 # ---------------------------------------------------------------------------
 # get_upstream_ref
@@ -298,6 +393,106 @@ class TestFetchRemoteBranchLaunchFailure:
         )
 
 
+class TestFetchRemoteBranch:
+    """Tests for fetch_remote_branch()'s command and observations."""
+
+    def test_a_successful_fetch_uses_the_exact_command(self) -> None:
+        """The fetch is the documented argv in the requested repository."""
+        observer = _TokenFetchObserver()
+        with mock.patch.object(git_mod, "run", return_value=_completed(0)) as run:
+            ok, err = git_mod.fetch_remote_branch(
+                REPO, "origin", "main", observer=observer
+            )
+
+        assert (ok, err) == (True, None)
+        run.assert_called_once_with(["git", "fetch", "--quiet", "origin", "main"], REPO)
+        assert observer.finishes == [(observer.token, 0)], (
+            f"the fetch's own status must be reported, got {observer.finishes!r}"
+        )
+
+    def test_a_failed_fetch_prefers_stderr_and_names_the_operation(self) -> None:
+        """The exact failure names the fetch and carries Git's stderr."""
+        observer = _TokenFetchObserver()
+        with mock.patch.object(
+            git_mod,
+            "run",
+            return_value=_completed(128, stderr="fatal: offline", stdout="ignored"),
+        ):
+            ok, err = git_mod.fetch_remote_branch(
+                REPO, "origin", "main", observer=observer
+            )
+
+        assert ok is False
+        assert err is not None
+        assert (err.operation, err.message) == (
+            "fetch_remote_branch",
+            "git fetch origin main failed: fatal: offline",
+        )
+        assert observer.finishes == [(observer.token, 128)]
+
+    def test_a_failed_fetch_falls_back_to_stdout(self) -> None:
+        """A silent failure still reports whatever stdout captured."""
+        with mock.patch.object(
+            git_mod, "run", return_value=_completed(128, stdout="output only\n")
+        ):
+            ok, err = git_mod.fetch_remote_branch(REPO, "origin", "main")
+
+        assert ok is False
+        assert err is not None
+        assert err.message == "git fetch origin main failed: output only", (
+            f"expected the stdout fallback but got {err.message!r}"
+        )
+
+    def test_a_launch_oserror_reports_the_token_and_exact_message(self) -> None:
+        """An unstartable fetch still finishes the observation with its token."""
+        observer = _TokenFetchObserver()
+        with mock.patch.object(
+            git_mod, "run", side_effect=PermissionError(13, "Permission denied")
+        ):
+            ok, err = git_mod.fetch_remote_branch(
+                REPO, "origin", "main", observer=observer
+            )
+
+        assert ok is False
+        assert err is not None
+        assert (err.operation, err.message) == (
+            "fetch_remote_branch",
+            "git fetch origin main could not be started: [Errno 13] Permission denied",
+        )
+        assert observer.finishes == [
+            (observer.token, git_mod.FETCH_LAUNCH_FAILURE_STATUS)
+        ], (
+            "a launch failure must finish the observation with the sentinel"
+            f" status, got {observer.finishes!r}"
+        )
+
+    def test_a_synthetic_launch_failure_reports_the_sentinel_status(self) -> None:
+        """A launched=False result is a launch failure, not a failed fetch."""
+        observer = _TokenFetchObserver()
+        synthetic = process_mod.LaunchedProcess(
+            args=["git", "fetch", "--quiet", "origin", "main"],
+            returncode=1,
+            stderr="cannot enter the repository",
+            launched=False,
+        )
+        with mock.patch.object(git_mod, "run", return_value=synthetic):
+            ok, err = git_mod.fetch_remote_branch(
+                REPO, "origin", "main", observer=observer
+            )
+
+        assert ok is False
+        assert err is not None
+        assert err.message == (
+            "git fetch origin main failed: cannot enter the repository"
+        ), f"expected the captured diagnostic but got {err.message!r}"
+        assert observer.finishes == [
+            (observer.token, git_mod.FETCH_LAUNCH_FAILURE_STATUS)
+        ], (
+            "a synthetic result must report the sentinel status, got"
+            f" {observer.finishes!r}"
+        )
+
+
 class TestGetUpstreamRef:
     """Tests for get_upstream_ref()."""
 
@@ -316,17 +511,53 @@ class TestGetUpstreamRef:
         )
 
     def test_no_upstream(self) -> None:
-        """Check a failed rev-parse yields no upstream ref and an error message."""
+        """Check a failed rev-parse yields no upstream ref and its message."""
         with mock.patch.object(git_mod, "run") as mock_run:
             mock_run.return_value = _completed(128, stderr="no upstream")
             ref, err = git_mod.get_upstream_ref(REPO)
         assert ref is None, f"expected no upstream ref but got {ref!r}"
-        assert "no upstream" in str(err or ""), (
-            f"expected no-upstream message but got {err!r}"
+        assert err is not None, "expected an error when no upstream is configured"
+        assert (err.operation, err.message) == ("get_upstream_ref", "no upstream"), (
+            f"expected the exact failure message but got {err!r}"
         )
         mock_run.assert_called_once_with(
             ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
             REPO,
+        )
+
+    def test_stderr_precedes_stdout(self) -> None:
+        """Git's diagnostic is preferred over any standard output."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(
+                128, stderr="fatal: no upstream", stdout="ignored\n"
+            )
+            ref, err = git_mod.get_upstream_ref(REPO)
+        assert ref is None
+        assert err is not None
+        assert err.message == "fatal: no upstream", (
+            f"expected stderr to win but got {err.message!r}"
+        )
+
+    def test_stdout_is_the_fallback(self) -> None:
+        """A failure with no stderr still reports the captured stdout."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(128, stdout="output only\n")
+            ref, err = git_mod.get_upstream_ref(REPO)
+        assert ref is None
+        assert err is not None
+        assert err.message == "output only", (
+            f"expected stdout to explain the failure but got {err.message!r}"
+        )
+
+    def test_the_default_message_names_the_missing_upstream(self) -> None:
+        """A silent failure still explains that no upstream is configured."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(128)
+            ref, err = git_mod.get_upstream_ref(REPO)
+        assert ref is None
+        assert err is not None
+        assert err.message == "no upstream configured", (
+            f"expected the default message but got {err.message!r}"
         )
 
     def test_empty_stdout(self) -> None:
@@ -336,10 +567,21 @@ class TestGetUpstreamRef:
             ref, err = git_mod.get_upstream_ref(REPO)
         assert ref is None, f"expected no upstream ref but got {ref!r}"
         assert err is not None, "expected an error when upstream stdout is empty"
+        assert (err.operation, err.message) == (
+            "get_upstream_ref",
+            "git rev-parse returned empty upstream",
+        ), f"expected the exact empty-output message but got {err!r}"
         mock_run.assert_called_once_with(
             ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
             REPO,
         )
+
+    def test_success_output_is_stripped(self) -> None:
+        """Surrounding whitespace in the ref is not part of the name."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0, stdout="origin/main  \n")
+            ref, err = git_mod.get_upstream_ref(REPO)
+        assert (ref, err) == ("origin/main", None)
 
 
 # ---------------------------------------------------------------------------
@@ -370,9 +612,312 @@ class TestCurrentBranch:
             mock_run.return_value = _completed(128, stderr="fatal: not a repo")
             branch, err = git_mod.current_branch(REPO)
         assert branch is None
-        assert "fatal: not a repo" in str(err or "")
+        assert err is not None
+        assert (err.operation, err.message) == (
+            "current_branch",
+            "git branch --show-current failed: fatal: not a repo",
+        )
+
+    def test_a_silent_failure_falls_back_to_stdout(self) -> None:
+        """A failure with no stderr still reports the captured stdout."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(128, stdout="output only\n")
+            branch, err = git_mod.current_branch(REPO)
+        assert branch is None
+        assert err is not None
+        assert err.message == "git branch --show-current failed: output only", (
+            f"expected the stdout fallback but got {err.message!r}"
+        )
 
 
 # ---------------------------------------------------------------------------
-# resolve_upstream
+# repo_root
 # ---------------------------------------------------------------------------
+
+
+class TestRepoRoot:
+    """Tests for repo_root()."""
+
+    def test_returns_the_stripped_repository_root(self) -> None:
+        """The root is the stripped rev-parse output."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0, stdout="/repo/root  \n")
+            root, err = git_mod.repo_root(REPO)
+        assert (root, err) == (Path("/repo/root"), None)
+        mock_run.assert_called_once_with(["git", "rev-parse", "--show-toplevel"], REPO)
+
+    @pytest.mark.parametrize(
+        ("result", "message"),
+        [
+            (
+                _completed(128, stderr="fatal: not a repo", stdout="ignored"),
+                "fatal: not a repo",
+            ),
+            (_completed(128, stdout="output only\n"), "output only"),
+            (_completed(128), "not a git repository"),
+        ],
+        ids=["stderr-preferred", "stdout-fallback", "default-message"],
+    )
+    def test_a_failure_reports_the_available_output(
+        self, result: subprocess.CompletedProcess[str], message: str
+    ) -> None:
+        """Git's stderr, then stdout, then a default explain the failure."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = result
+            root, err = git_mod.repo_root(REPO)
+        assert root is None
+        assert err is not None
+        assert (err.operation, err.message) == ("repo_root", message)
+
+    def test_empty_success_output_is_an_error(self) -> None:
+        """A successful command with no path cannot name a root."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0, stdout=" \n\t")
+            root, err = git_mod.repo_root(REPO)
+        assert root is None
+        assert err is not None
+        assert (err.operation, err.message) == (
+            "repo_root",
+            "git rev-parse --show-toplevel returned empty output",
+        )
+
+
+# ---------------------------------------------------------------------------
+# remote_names
+# ---------------------------------------------------------------------------
+
+
+class TestRemoteNames:
+    """Tests for remote_names()."""
+
+    def test_returns_every_name_sorted(self) -> None:
+        """Remote names are sorted and duplicates are retained."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0, stdout="upstream\norigin\norigin\n")
+            names, err = git_mod.remote_names(REPO)
+        assert (names, err) == (["origin", "origin", "upstream"], None)
+        mock_run.assert_called_once_with(["git", "remote"], REPO)
+
+    @pytest.mark.parametrize(
+        ("result", "message"),
+        [
+            (
+                _completed(128, stderr="fatal: no remotes", stdout="ignored"),
+                "git remote failed: fatal: no remotes",
+            ),
+            (_completed(128, stdout="output only\n"), "git remote failed: output only"),
+            (_completed(128), "git remote failed: "),
+        ],
+        ids=["stderr-preferred", "stdout-fallback", "no-output"],
+    )
+    def test_a_failure_reports_the_available_output(
+        self, result: subprocess.CompletedProcess[str], message: str
+    ) -> None:
+        """Git's stderr, then stdout, then no detail explain the failure."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = result
+            names, err = git_mod.remote_names(REPO)
+        assert names is None
+        assert err is not None
+        assert (err.operation, err.message) == ("remote_names", message)
+
+
+# ---------------------------------------------------------------------------
+# is_three_way_merge_configured
+# ---------------------------------------------------------------------------
+
+
+class TestIsThreeWayMergeConfigured:
+    """Tests for is_three_way_merge_configured()."""
+
+    @pytest.mark.parametrize(
+        ("stdout", "expected"),
+        [
+            ("zdiff3\n", True),
+            ("diff3-zealous\n", True),
+            (" zdiff3 \n", True),
+            ("diff3\n", False),
+            ("merge\n", False),
+            ("ZDIFF3\n", False),
+            ("", False),
+        ],
+        ids=[
+            "zdiff3",
+            "diff3-zealous",
+            "padded",
+            "diff3",
+            "merge",
+            "other-case",
+            "empty",
+        ],
+    )
+    def test_only_the_three_way_styles_are_configured(
+        self, stdout: str, expected: bool
+    ) -> None:
+        """Only ``zdiff3`` and ``diff3-zealous`` ask for three-way markers."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(0, stdout=stdout)
+            configured = git_mod.is_three_way_merge_configured(REPO)
+        assert configured is expected
+        mock_run.assert_called_once_with(
+            ["git", "config", "--get", "merge.conflictStyle"], REPO
+        )
+
+    def test_an_unset_key_is_not_three_way(self) -> None:
+        """The exit status decides first, whatever stdout carries."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(1, stdout="zdiff3\n")
+            configured = git_mod.is_three_way_merge_configured(REPO)
+        assert configured is False
+
+
+# ---------------------------------------------------------------------------
+# Real Git behaviour
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class _IsolatedRepository:
+    """A real repository and the isolated environment that created it."""
+
+    repo: Path
+    env: dict[str, str]
+
+
+def _run_isolated_git(cwd: Path, env: dict[str, str], *args: str) -> str:
+    """Run one Git command in an isolated environment and return its stdout."""
+    git_program = shutil.which("git")
+    assert git_program is not None, "the fixture skips when Git is unavailable"
+    completed = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv, no shell.
+        [git_program, *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return completed.stdout.strip()
+
+
+@pytest.fixture
+def isolated_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> _IsolatedRepository:
+    """Create a repository with a bare origin and an isolated Git environment.
+
+    The fixture isolates the process environment as well, because the adapter
+    under test reads it: a developer's global configuration must not decide
+    what these behavioural checks observe.
+    """
+    if shutil.which("git") is None:
+        pytest.skip("git is required for repository fixtures")
+
+    home = tmp_path / "home"
+    home.mkdir()
+    global_config = home / "gitconfig"
+    global_config.write_text("", encoding="utf-8")
+
+    for key in [name for name in os.environ if name.startswith("GIT_")]:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+
+    env = os.environ.copy()
+    env.update({
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    })
+
+    origin = tmp_path / "origin.git"
+    _run_isolated_git(tmp_path, env, "init", "--bare", "--quiet", str(origin))
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _run_isolated_git(repo, env, "init", "--quiet", "-b", "feature")
+    _run_isolated_git(repo, env, "config", "user.name", "Test")
+    _run_isolated_git(repo, env, "config", "user.email", "test@example.com")
+    _run_isolated_git(repo, env, "config", "commit.gpgsign", "false")
+    _run_isolated_git(repo, env, "commit", "--allow-empty", "--quiet", "-m", "initial")
+    _run_isolated_git(repo, env, "remote", "add", "origin", str(origin))
+    _run_isolated_git(
+        repo, env, "push", "--quiet", "--set-upstream", "origin", "feature"
+    )
+    return _IsolatedRepository(repo=repo, env=env)
+
+
+class TestThreeWayMergeBehaviour:
+    """The real Git configuration answers the conflict-style question."""
+
+    @pytest.mark.parametrize(
+        ("configured", "expected"),
+        [
+            (None, False),
+            ("zdiff3", True),
+            ("diff3-zealous", True),
+            ("diff3", False),
+            ("merge", False),
+        ],
+        ids=["unset", "zdiff3", "diff3-zealous", "diff3", "merge"],
+    )
+    def test_a_real_repository_reports_its_effective_style(
+        self,
+        isolated_repository: _IsolatedRepository,
+        configured: str | None,
+        expected: bool,
+    ) -> None:
+        """Local configuration decides the answer without a merge."""
+        if configured is not None:
+            _run_isolated_git(
+                isolated_repository.repo,
+                isolated_repository.env,
+                "config",
+                "merge.conflictStyle",
+                configured,
+            )
+
+        configured_three_way = git_mod.is_three_way_merge_configured(
+            isolated_repository.repo
+        )
+
+        assert configured_three_way is expected
+
+
+class TestUnpushedCommitsBehaviour:
+    """The exactly-one-ahead boundary decides on a real history."""
+
+    def test_a_freshly_pushed_branch_is_not_ahead(
+        self, isolated_repository: _IsolatedRepository
+    ) -> None:
+        """The upstream is origin/feature and no local commit is pending."""
+        upstream, upstream_err = git_mod.get_upstream_ref(isolated_repository.repo)
+        ahead, ahead_err = git_mod.has_unpushed_commits(
+            isolated_repository.repo, "origin/feature"
+        )
+
+        assert (upstream, upstream_err) == ("origin/feature", None)
+        assert (ahead, ahead_err) == (False, None)
+
+    def test_exactly_one_local_commit_is_ahead(
+        self, isolated_repository: _IsolatedRepository
+    ) -> None:
+        """One commit beyond the upstream must not be mistaken for zero."""
+        _run_isolated_git(
+            isolated_repository.repo,
+            isolated_repository.env,
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "local",
+        )
+
+        ahead, err = git_mod.has_unpushed_commits(
+            isolated_repository.repo, "origin/feature"
+        )
+
+        assert (ahead, err) == (True, None), (
+            f"one unpushed commit must report ahead, got {ahead!r} and {err!r}"
+        )

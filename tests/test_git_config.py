@@ -6,6 +6,7 @@ import subprocess  # ruff:ignore[suspicious-subprocess-import]
 from pathlib import Path
 from unittest import mock
 
+import pytest
 from git_support import _git_output, _real_repository
 
 from post_turn_quality_stop_hook import git as git_mod
@@ -65,8 +66,32 @@ class TestGitConfigGet:
             mock_run.return_value = _completed(128, stderr="fatal: bad config")
             value, err = git_mod.git_config_get(REPO, "branch.feature.remote")
         assert value is None, f"expected no value but got {value!r}"
-        assert "fatal: bad config" in str(err or ""), (
-            f"expected fatal error in message but got {err!r}"
+        assert err is not None
+        assert (err.operation, err.message) == (
+            "git_config_get",
+            "fatal: bad config",
+        ), f"expected the exact failure but got {err!r}"
+
+    def test_read_failure_falls_back_to_stdout(self) -> None:
+        """A silent failure still reports whatever stdout captured."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(128, stdout="output only\n")
+            value, err = git_mod.git_config_get(REPO, "branch.feature.remote")
+        assert value is None
+        assert err is not None
+        assert err.message == "output only", (
+            f"expected the stdout fallback but got {err.message!r}"
+        )
+
+    def test_read_failure_without_output_uses_the_default(self) -> None:
+        """A silent failure with no output names the failing command."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(128)
+            value, err = git_mod.git_config_get(REPO, "branch.feature.remote")
+        assert value is None
+        assert err is not None
+        assert err.message == "git config --get branch.feature.remote failed", (
+            f"expected the default failure message but got {err.message!r}"
         )
 
 
@@ -110,8 +135,32 @@ class TestGitConfigGetFirst:
             mock_run.return_value = _completed(128, stderr="fatal: bad config")
             value, err = git_mod.git_config_get_first(REPO, "branch.feature.merge")
         assert value is None, f"expected no value but got {value!r}"
-        assert "fatal: bad config" in str(err or ""), (
-            f"expected fatal error in message but got {err!r}"
+        assert err is not None
+        assert (err.operation, err.message) == (
+            "git_config_get_first",
+            "fatal: bad config",
+        ), f"expected the exact failure but got {err!r}"
+
+    def test_read_failure_falls_back_to_stdout(self) -> None:
+        """A silent failure still reports whatever stdout captured."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(128, stdout="output only\n")
+            value, err = git_mod.git_config_get_first(REPO, "branch.feature.merge")
+        assert value is None
+        assert err is not None
+        assert err.message == "output only", (
+            f"expected the stdout fallback but got {err.message!r}"
+        )
+
+    def test_read_failure_without_output_uses_the_default(self) -> None:
+        """A silent failure with no output names the failing command."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(128)
+            value, err = git_mod.git_config_get_first(REPO, "branch.feature.merge")
+        assert value is None
+        assert err is not None
+        assert err.message == "git config --get-all branch.feature.merge failed", (
+            f"expected the default failure message but got {err.message!r}"
         )
 
 
@@ -166,6 +215,36 @@ class TestResolveUpstream:
             mock.patch.object(git_mod, "git_config_get", return_value=(None, None)),
             mock.patch.object(
                 git_mod, "git_config_get_first", return_value=(None, None)
+            ),
+        ):
+            remote, branch, err = git_mod.resolve_upstream(REPO)
+        assert (remote, branch, err) == (None, None, None)
+
+    def test_returns_none_when_only_the_remote_is_configured(self) -> None:
+        """A remote without a merge ref is not a complete upstream."""
+        with (
+            mock.patch.object(
+                git_mod, "current_branch", return_value=("feature", None)
+            ),
+            mock.patch.object(git_mod, "git_config_get", return_value=("origin", None)),
+            mock.patch.object(
+                git_mod, "git_config_get_first", return_value=(None, None)
+            ),
+        ):
+            remote, branch, err = git_mod.resolve_upstream(REPO)
+        assert (remote, branch, err) == (None, None, None)
+
+    def test_returns_none_when_only_the_merge_ref_is_configured(self) -> None:
+        """A merge ref without a remote is not a complete upstream."""
+        with (
+            mock.patch.object(
+                git_mod, "current_branch", return_value=("feature", None)
+            ),
+            mock.patch.object(git_mod, "git_config_get", return_value=(None, None)),
+            mock.patch.object(
+                git_mod,
+                "git_config_get_first",
+                return_value=("refs/heads/feature", None),
             ),
         ):
             remote, branch, err = git_mod.resolve_upstream(REPO)
@@ -275,6 +354,138 @@ class TestHeadCommit:
         assert isinstance(err, HookError), f"expected a HookError but got {err!r}"
         assert err.operation == "head_commit", (
             f"expected the head_commit stage but got {err.operation!r}"
+        )
+
+
+class TestHeadCommitMessages:
+    """Tests for head_commit()'s subprocess construction and messages."""
+
+    def test_success_is_stripped_and_uses_the_exact_command(self) -> None:
+        """The commit hash is the stripped rev-parse output."""
+        with mock.patch.object(
+            git_mod, "run", return_value=_completed(0, stdout=" abc123 \n")
+        ) as run:
+            head, err = git_mod.head_commit(REPO)
+
+        assert (head, err) == ("abc123", None)
+        run.assert_called_once_with(
+            ["git", "rev-parse", "--verify", "HEAD^{commit}"], REPO
+        )
+
+    def test_a_failure_prefers_stderr_and_names_the_command(self) -> None:
+        """Git's diagnostic wins over stdout and the message is exact."""
+        with mock.patch.object(
+            git_mod,
+            "run",
+            return_value=_completed(128, stderr="fatal: bad", stdout="ignored"),
+        ):
+            commit, err = git_mod.head_commit(REPO)
+
+        assert commit is None
+        assert err is not None
+        assert (err.operation, err.message) == (
+            "head_commit",
+            "git rev-parse HEAD failed: fatal: bad",
+        )
+
+    def test_a_failure_falls_back_to_stdout(self) -> None:
+        """A silent failure still reports whatever stdout captured."""
+        with mock.patch.object(
+            git_mod, "run", return_value=_completed(128, stdout="output only\n")
+        ):
+            commit, err = git_mod.head_commit(REPO)
+
+        assert commit is None
+        assert err is not None
+        assert err.message == "git rev-parse HEAD failed: output only", (
+            f"expected the stdout fallback but got {err.message!r}"
+        )
+
+    def test_empty_output_is_reported_exactly(self) -> None:
+        """A successful command with no hash cannot name a commit."""
+        with mock.patch.object(
+            git_mod, "run", return_value=_completed(0, stdout=" \n")
+        ):
+            commit, err = git_mod.head_commit(REPO)
+
+        assert commit is None
+        assert err is not None
+        assert (err.operation, err.message) == (
+            "head_commit",
+            "git rev-parse HEAD returned empty output",
+        )
+
+    def test_a_launch_failure_is_reported_exactly(self) -> None:
+        """An executable that cannot start is named with its OS reason."""
+        with mock.patch.object(
+            git_mod, "run", side_effect=PermissionError(13, "Permission denied")
+        ):
+            head, err = git_mod.head_commit(REPO)
+
+        assert head is None
+        assert err is not None
+        assert (err.operation, err.message) == (
+            "head_commit",
+            (
+                "git rev-parse --verify HEAD^{commit} could not be started:"
+                " Permission denied"
+            ),
+        )
+
+
+class TestRemoteUrl:
+    """Tests for remote_url()."""
+
+    def test_a_configured_remote_is_stripped(self) -> None:
+        """The URL is the stripped ``git remote get-url`` output."""
+        with mock.patch.object(
+            git_mod,
+            "run",
+            return_value=_completed(0, stdout=" https://hub.invalid/x \n"),
+        ) as run:
+            url, err = git_mod.remote_url(REPO, "origin")
+
+        assert (url, err) == ("https://hub.invalid/x", None)
+        run.assert_called_once_with(["git", "remote", "get-url", "origin"], REPO)
+
+    @pytest.mark.parametrize(
+        ("result", "message"),
+        [
+            (
+                _completed(128, stderr="fatal: no such remote", stdout="ignored"),
+                "git remote get-url origin failed: fatal: no such remote",
+            ),
+            (
+                _completed(128, stdout="output only\n"),
+                "git remote get-url origin failed: output only",
+            ),
+            (_completed(128), "git remote get-url origin failed: "),
+        ],
+        ids=["stderr-preferred", "stdout-fallback", "no-output"],
+    )
+    def test_a_failure_reports_the_available_output(
+        self, result: subprocess.CompletedProcess[str], message: str
+    ) -> None:
+        """Git's stderr, then stdout, then no detail explain the failure."""
+        with mock.patch.object(git_mod, "run", return_value=result):
+            url, err = git_mod.remote_url(REPO, "origin")
+
+        assert url is None
+        assert err is not None
+        assert (err.operation, err.message) == ("remote_url", message)
+
+    def test_empty_output_is_an_error(self) -> None:
+        """A successful command with no URL cannot name a remote."""
+        with mock.patch.object(
+            git_mod, "run", return_value=_completed(0, stdout=" \n")
+        ):
+            url, err = git_mod.remote_url(REPO, "origin")
+
+        assert url is None
+        assert err is not None
+        assert (err.operation, err.message) == (
+            "remote_url",
+            "git remote get-url origin returned empty output",
         )
 
 

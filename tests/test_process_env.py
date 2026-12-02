@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess  # ruff:ignore[suspicious-subprocess-import]
 import sys
 import typing as typ
 from pathlib import Path
@@ -24,6 +25,28 @@ from post_turn_quality_stop_hook.preparation_git import GitRepositoryPreparation
 
 if typ.TYPE_CHECKING:
     from post_turn_quality_stop_hook.state import GitFacts
+
+
+#: The status the real child in ``TestRunConstruction`` exits with, so the
+#: assertion proves the child's status is propagated rather than remapped.
+_CHILD_EXIT_STATUS = 7
+
+
+def _replace_process_environment(
+    monkeypatch: pytest.MonkeyPatch, environ: dict[str, str]
+) -> None:
+    """Replace the process environment while keeping mutmut's marker visible.
+
+    mutmut decides which instrumented function ran by reading
+    ``MUTANT_UNDER_TEST`` at call time. A test that replaces ``os.environ``
+    wholesale would hide the marker, so its calls would never be associated
+    with the mutant they exercise.
+    """
+    replacement = dict(environ)
+    marker = os.environ.get("MUTANT_UNDER_TEST")
+    if marker is not None:
+        replacement["MUTANT_UNDER_TEST"] = marker
+    monkeypatch.setattr(process_mod.os, "environ", replacement)
 
 
 def _unused_upstream_source(
@@ -59,6 +82,57 @@ class TestRunOSError:
         assert str(missing_path) in result.stderr, (
             f"expected missing path in stderr but got {result.stderr!r}"
         )
+        assert isinstance(result, process_mod.LaunchedProcess)
+        assert result.launched is False, (
+            "a synthetic launch failure must say the command never started"
+        )
+
+    def test_a_cwd_that_is_a_file_returns_a_launch_failure(
+        self, tmp_path: Path
+    ) -> None:
+        """A non-directory cwd is answered like every other launch failure."""
+        not_a_directory = tmp_path / "not-a-directory"
+        not_a_directory.write_text("a file, not a directory", encoding="utf-8")
+
+        result = process_mod.run(["git", "status"], not_a_directory)
+
+        assert result.returncode == 1, (
+            f"expected returncode 1 for a file cwd but got {result.returncode!r}"
+        )
+        assert result.args == ["git", "status"], (
+            f"expected args preserved but got {result.args!r}"
+        )
+        assert result.stdout == "", f"expected empty stdout but got {result.stdout!r}"
+        assert str(not_a_directory) in result.stderr, (
+            f"expected the cwd in stderr but got {result.stderr!r}"
+        )
+        assert isinstance(result, process_mod.LaunchedProcess)
+        assert result.launched is False, (
+            "a synthetic launch failure must say the command never started"
+        )
+
+    def test_a_missing_executable_outside_the_cwd_still_raises(
+        self, tmp_path: Path
+    ) -> None:
+        """Only a missing cwd becomes a synthetic result, not a missing tool."""
+        with pytest.raises(FileNotFoundError):
+            process_mod.run(["definitely-not-an-installed-executable"], tmp_path)
+
+    def test_a_filename_less_file_not_found_matches_the_dot_cwd(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A missing filename names the cwd ``.`` rather than a phantom path."""
+        monkeypatch.chdir(tmp_path)
+        missing = FileNotFoundError(2, "No such file or directory")
+
+        with mock.patch.object(process_mod.subprocess, "run", side_effect=missing):
+            result = process_mod.run(["tool"], Path())
+
+        assert result.returncode == 1, (
+            f"a filename-less cwd failure must be synthetic, got {result!r}"
+        )
+        assert isinstance(result, process_mod.LaunchedProcess)
+        assert result.launched is False
 
     def test_run_stop_checks_nonexistent_cwd(
         self, capsys: pytest.CaptureFixture[str]
@@ -154,7 +228,7 @@ class TestIsExecutableAvailable:
         tool_dir = live_home / ".local" / "bin"
         tool_dir.mkdir(parents=True)
         monkeypatch.setattr(process_mod, "_live_home", lambda: live_home)
-        monkeypatch.setattr(process_mod.os, "environ", {"PATH": "/usr/bin"})
+        _replace_process_environment(monkeypatch, {"PATH": "/usr/bin"})
 
         recorded: dict[str, str | None] = {}
 
@@ -276,6 +350,83 @@ class TestSubprocessEnv:
             f"expected only the tool dir and the empty tail but got {entries!r}"
         )
 
+    def test_a_file_named_like_a_tool_dir_is_not_added(self, tmp_path: Path) -> None:
+        """Only directories are prepended; a file of the same name is ignored."""
+        local_bin = tmp_path / ".local" / "bin"
+        local_bin.parent.mkdir(parents=True)
+        local_bin.write_text("not a directory", encoding="utf-8")
+
+        entries = process_mod._subprocess_env(
+            environ={"HOME": str(tmp_path), "PATH": "/usr/bin"}
+        )["PATH"].split(os.pathsep)
+
+        assert entries == ["/usr/bin"], (
+            f"a file must not be treated as a tool directory, got {entries!r}"
+        )
+
+    def test_an_empty_path_keeps_its_empty_entry(self, tmp_path: Path) -> None:
+        """An explicitly empty PATH still yields its empty entry after the tools."""
+        local_bin = tmp_path / ".local" / "bin"
+        local_bin.mkdir(parents=True)
+
+        entries = process_mod._subprocess_env(
+            environ={"HOME": str(tmp_path), "PATH": ""}
+        )["PATH"].split(os.pathsep)
+
+        assert entries == [str(local_bin), ""], (
+            f"expected the tool dir before the empty entry but got {entries!r}"
+        )
+
+    def test_existing_entries_keep_their_order_and_repeats(
+        self, tmp_path: Path
+    ) -> None:
+        """The existing PATH is preserved; only missing tool dirs are added."""
+        local_bin = tmp_path / ".local" / "bin"
+        local_bin.mkdir(parents=True)
+        existing = [str(local_bin), "/usr/bin", "/usr/bin", "/bin"]
+
+        entries = process_mod._subprocess_env(
+            environ={"HOME": str(tmp_path), "PATH": os.pathsep.join(existing)}
+        )["PATH"].split(os.pathsep)
+
+        assert entries == existing, (
+            f"existing entries must keep their order and repeats, got {entries!r}"
+        )
+
+    def test_the_supplied_mapping_is_copied_not_mutated(self, tmp_path: Path) -> None:
+        """The caller's mapping is unchanged and stays a separate object."""
+        local_bin = tmp_path / ".local" / "bin"
+        local_bin.mkdir(parents=True)
+        snapshot = {"HOME": str(tmp_path), "PATH": "/usr/bin", "KEEP": "yes"}
+
+        env = process_mod._subprocess_env(environ=snapshot)
+
+        assert env is not snapshot, "the builder must return its own mapping"
+        assert env["KEEP"] == "yes", "unrelated variables must survive the copy"
+        assert snapshot == {
+            "HOME": str(tmp_path),
+            "PATH": "/usr/bin",
+            "KEEP": "yes",
+        }, f"the supplied mapping must not be mutated, got {snapshot!r}"
+
+    def test_an_explicit_home_supplies_the_tool_directories(
+        self, tmp_path: Path
+    ) -> None:
+        """The ``home`` argument wins over the snapshot's own HOME."""
+        snapshot_home = tmp_path / "snapshot"
+        explicit_home = tmp_path / "explicit"
+        (snapshot_home / ".local" / "bin").mkdir(parents=True)
+        (explicit_home / ".local" / "bin").mkdir(parents=True)
+
+        entries = process_mod._subprocess_env(
+            environ={"HOME": str(snapshot_home), "PATH": "/usr/bin"},
+            home=explicit_home,
+        )["PATH"].split(os.pathsep)
+
+        assert entries == [str(explicit_home / ".local" / "bin"), "/usr/bin"], (
+            f"the explicit home must decide the tool dirs, got {entries!r}"
+        )
+
     def test_removes_colour_forcing_variables(self) -> None:
         """Captured child output must not inherit colour-forcing settings."""
         env = process_mod._subprocess_env(
@@ -374,7 +525,7 @@ class TestSubprocessEnv:
         # Pin the environment this test controls in two places: the process
         # environment ``run`` falls back to when no snapshot is supplied, and
         # ``HOME``, whose absence is what lets the live home answer.
-        monkeypatch.setattr(process_mod.os, "environ", {"PATH": "/usr/bin"})
+        _replace_process_environment(monkeypatch, {"PATH": "/usr/bin"})
 
         result = process_mod.run(
             [sys.executable, "-c", "import os; print(os.environ['PATH'])"], tmp_path
@@ -542,3 +693,184 @@ class TestEnrichedPathCache:
             f"one caller's addition must not reach another, got {second!r}"
         )
         assert "EXTRA" not in environ, "the source mapping must stay untouched"
+
+
+# ---------------------------------------------------------------------------
+# run()
+# ---------------------------------------------------------------------------
+
+
+class TestRunConstruction:
+    """Tests for the subprocess call ``run`` constructs."""
+
+    def test_subprocess_run_receives_the_full_argument_set(
+        self, tmp_path: Path
+    ) -> None:
+        """The child starts in text mode with the enriched environment."""
+        environ = {"PATH": "/snapshot/bin", "HOME": str(tmp_path), "KEEP": "1"}
+        completed = subprocess.CompletedProcess(
+            args=["tool", "--flag"], returncode=3, stdout="out", stderr="err"
+        )
+        expected_env = process_mod._subprocess_env(environ=environ)
+
+        with mock.patch.object(
+            process_mod.subprocess, "run", return_value=completed
+        ) as subprocess_run:
+            result = process_mod.run(["tool", "--flag"], tmp_path, environ=environ)
+
+        subprocess_run.assert_called_once_with(
+            ["tool", "--flag"],
+            cwd=str(tmp_path),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            check=False,
+            env=expected_env,
+        )
+        assert isinstance(result, process_mod.LaunchedProcess), (
+            f"expected a LaunchedProcess but got {type(result)!r}"
+        )
+        assert result.launched is True, "a completed command must report as launched"
+        assert (
+            result.args,
+            result.returncode,
+            result.stdout,
+            result.stderr,
+        ) == (["tool", "--flag"], 3, "out", "err"), (
+            "the completed process must be returned unchanged"
+        )
+
+    def test_the_environment_builder_receives_the_resolved_inputs(
+        self, tmp_path: Path
+    ) -> None:
+        """``run`` passes its unset, environ and home through to the builder."""
+        sentinel_env = {"PATH": "/sentinel"}
+        completed = subprocess.CompletedProcess(
+            args=["tool"], returncode=0, stdout="", stderr=""
+        )
+        environ = {"PATH": "/snapshot/bin", "HOME": str(tmp_path)}
+
+        with (
+            mock.patch.object(
+                process_mod, "_subprocess_env", return_value=sentinel_env
+            ) as build_env,
+            mock.patch.object(
+                process_mod.subprocess, "run", return_value=completed
+            ) as subprocess_run,
+        ):
+            process_mod.run(["tool"], tmp_path, unset=("DROP",), environ=environ)
+
+        build_env.assert_called_once_with(("DROP",), environ=environ, home=None)
+        assert subprocess_run.call_args.kwargs["env"] is sentinel_env, (
+            "the environment built for this launch must be the one supplied"
+        )
+
+    def test_a_started_command_returns_text_and_does_not_raise_on_failure(
+        self, tmp_path: Path
+    ) -> None:
+        """A non-zero exit is data, and captured output is decoded text."""
+        script = f"import sys; print('hello'); sys.exit({_CHILD_EXIT_STATUS})"
+        result = process_mod.run([sys.executable, "-c", script], tmp_path)
+
+        assert result.returncode == _CHILD_EXIT_STATUS, (
+            f"expected the child's status {_CHILD_EXIT_STATUS} but got"
+            f" {result.returncode!r}"
+        )
+        assert isinstance(result.stdout, str), (
+            f"text mode must decode stdout, got {type(result.stdout)!r}"
+        )
+        assert result.stdout == "hello\n", (
+            f"expected the child's output but got {result.stdout!r}"
+        )
+        assert isinstance(result, process_mod.LaunchedProcess)
+        assert result.launched is True, "a child that ran must report as launched"
+
+    def test_invalid_utf8_output_is_replaced_not_raised(self, tmp_path: Path) -> None:
+        """Undecodable output keeps a diagnostic instead of aborting the hook."""
+        result = process_mod.run(
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'ok\\xff')"],
+            tmp_path,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == "ok\ufffd", (
+            f"expected replacement decoding but got {result.stdout!r}"
+        )
+
+    def test_an_explicit_home_supplies_the_child_path(self, tmp_path: Path) -> None:
+        """``run(home=...)`` adds that home's tool directories, not another's."""
+        explicit_home = tmp_path / "explicit"
+        (explicit_home / ".local" / "bin").mkdir(parents=True)
+        script = "import os; print(os.environ['PATH'])"
+
+        result = process_mod.run(
+            [sys.executable, "-c", script],
+            tmp_path,
+            environ={"PATH": "/usr/bin"},
+            home=explicit_home,
+        )
+
+        assert result.returncode == 0, result.stderr
+        entries = result.stdout.strip().split(os.pathsep)
+        assert str(explicit_home / ".local" / "bin") in entries, (
+            f"the explicit home's tool dir must reach the child, got {entries!r}"
+        )
+        assert "/usr/bin" in entries, "the snapshot's PATH must survive"
+
+    def test_a_direct_caller_with_a_home_does_not_add_the_live_home(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A named HOME means there is no need to fall back to the live home."""
+        snapshot_home = tmp_path / "snapshot"
+        live_home = tmp_path / "live"
+        (snapshot_home / ".local" / "bin").mkdir(parents=True)
+        (live_home / ".local" / "bin").mkdir(parents=True)
+        monkeypatch.setattr(process_mod, "_live_home", lambda: live_home)
+        _replace_process_environment(
+            monkeypatch, {"PATH": "/usr/bin", "HOME": str(snapshot_home)}
+        )
+        script = "import os; print(os.environ['PATH'])"
+
+        result = process_mod.run([sys.executable, "-c", script], tmp_path)
+
+        assert result.returncode == 0, result.stderr
+        entries = result.stdout.strip().split(os.pathsep)
+        assert str(snapshot_home / ".local" / "bin") in entries, (
+            f"the snapshot's home must decide the tool dirs, got {entries!r}"
+        )
+        assert str(live_home / ".local" / "bin") not in entries, (
+            f"the live home must not be consulted when HOME is named, got {entries!r}"
+        )
+
+    def test_a_timed_command_receives_the_explicit_home(self, tmp_path: Path) -> None:
+        """The timeout path passes the same home as an untimed launch."""
+        explicit_home = tmp_path / "explicit"
+        (explicit_home / ".local" / "bin").mkdir(parents=True)
+        script = "import os; print(os.environ['PATH'])"
+
+        result = process_mod.run(
+            [sys.executable, "-c", script],
+            tmp_path,
+            timeout=10.0,
+            environ={"PATH": "/usr/bin"},
+            home=explicit_home,
+        )
+
+        assert result.returncode == 0, result.stderr
+        entries = result.stdout.strip().split(os.pathsep)
+        assert str(explicit_home / ".local" / "bin") in entries, (
+            f"the timed path must pass the explicit home, got {entries!r}"
+        )
+
+
+class TestLaunchedProcessDefaults:
+    """The synthetic result's defaults are the values callers compare."""
+
+    def test_default_streams_are_empty_and_the_command_is_launched(self) -> None:
+        """A directly built result defaults to empty streams and launched."""
+        result = process_mod.LaunchedProcess(args=["tool"], returncode=0)
+
+        assert result.stdout == "", f"expected empty stdout but got {result.stdout!r}"
+        assert result.stderr == "", f"expected empty stderr but got {result.stderr!r}"
+        assert result.launched is True, "a directly built result ran"
