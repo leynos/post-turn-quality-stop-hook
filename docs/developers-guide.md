@@ -705,7 +705,9 @@ value the process changes mid-run cannot split one invocation's settings. The
 composition edge resolves the payload-free fallback directory from that same
 snapshot, and `resolve_start_cwd(hook_input, fallback)` reads no process
 global: the payload's `cwd` and `project_dir` win, and the supplied fallback is
-used only when both are absent.
+used only when both are absent. `parse_env` itself never reads `os.environ`; a
+direct caller that supplies no snapshot gets a live reading at `process.run`'s
+boundary.
 
 Subprocesses run by the hook receive a sanitized environment: `_subprocess_env`
 in `post_turn_quality_stop_hook/process.py` enriches `PATH`, removes
@@ -880,14 +882,20 @@ Its edge cases are explicit:
 
 - An empty `targets` list returns `cmd=""`, `exit_code=0`, empty streams, and
   `launched=False`; no executable starts.
-- An executable that does not resolve, or a launch that raises `OSError`,
-  returns `exit_code=127`, `launched=False`, and an explanatory `stderr` that
-  is not truncated. The synthetic status is never reported as a child status.
+- An executable that does not resolve, or a launch error that
+  `run_build_targets` catches itself, returns `exit_code=127`,
+  `launched=False`, and an explanatory `stderr` that is not truncated. A launch
+  failure `process.run` reports as its own synthetic result — for example a
+  missing or non-directory working directory — keeps that result's status `1`,
+  and its `stderr` is truncated like any other captured stream.
+  `launched=False` keeps either path distinct from a child that started and
+  exited with the same number.
 - A child that starts returns its own `exit_code`, its captured streams, and
   `targets=tuple(request.targets)`.
-- `stdout` and `stderr` are truncated to `max_out` independently and from the
-  middle, after ANSI stripping. `disk_exhausted` is classified from the
-  untruncated streams and only for a non-zero exit.
+- `stdout` and `stderr` are truncated to `max_out` independently, after ANSI
+  stripping. Truncation is normally from the middle, but a limit no larger than
+  the truncation marker keeps a prefix instead. `disk_exhausted` is classified
+  from the untruncated streams and only for a non-zero exit.
 
 Both groups run to completion before the evaluation is judged.
 `execute_quality_targets` runs every selected target even after an earlier
@@ -940,13 +948,15 @@ even though it remains in `targets_run`.
 
 Status behaviour follows the snapshot's purpose. `ok` starts true. A
 preparation block, a driver-selection failure, or a blocking evaluation sets it
-false. A failed build command sets `ok` false but leaves `error` unset; `error`
-is reserved for a preparation failure, a driver-selection failure, or a
-target-enumeration failure. Branch-state gates do not change `HookState`: they
-return gate decisions, and `run_branch_state_gates` emits any blocking payload.
-The orchestrator `run_stop_checks` returns an integer exit code, and every
-block path prints the JSON decision and returns `0`; see
-[hook contract](#hook-contract).
+false. A failed build command that makes the evaluation block sets `ok` false
+but leaves `error` unset; `error` is reserved for a preparation failure, a
+driver-selection failure, or a target-enumeration failure. If every failure
+reports disk exhaustion, `run_quality_checks_if_needed` returns `QualityStop`
+instead of building a blocking snapshot, so `HookState.ok` is not changed.
+Branch-state gates do not change `HookState`: they return gate decisions, and
+`run_branch_state_gates` emits any blocking payload. The orchestrator
+`run_stop_checks` returns an integer exit code, and every block path prints the
+JSON decision and returns `0`; see [hook contract](#hook-contract).
 
 Defaults matter on the early paths. `prepare_run_stop_checks` constructs
 `HookState(base_ref=base_ref)` before any query. A `PreparationStop` carries
@@ -981,8 +991,11 @@ branch's facts with another branch's state.
 
 The dataclass performs no validation: there is no `__post_init__`, and an
 explicit caller can supply any string, path, or mapping. `hook.parse_env` is
-the normal producer. It parses leniently: an unparsable or negative integer
-falls back to the default, `POST_TURN_BUILD_DRIVER` is validated later by
+the normal producer and requires the caller's environment mapping; it never
+reads `os.environ` itself. It parses leniently: an unparsable or negative
+integer falls back to the default, `always_fetch` defaults to false, `max_out`
+defaults to `12000` (so an unparsable or negative `POST_TURN_MAX_OUTPUT_CHARS`
+uses `12000`), `POST_TURN_BUILD_DRIVER` is validated later by
 `select_build_driver` after stripping and case-folding, and
 `POST_TURN_ALWAYS_FETCH` and `POST_TURN_MAX_OUTPUT_CHARS` are read only by
 `parse_env`, never by the dataclass. In particular, for
@@ -1011,20 +1024,20 @@ log's start record. The
 variables with their defaults; Table 3 maps each field to its environment
 source and to the Users' Guide section that explains it.
 
-| Field              | Environment source             | Users' Guide detail                                             |
-| ------------------ | ------------------------------ | --------------------------------------------------------------- |
-| `always_fetch`     | `POST_TURN_ALWAYS_FETCH`       | [Repository comparison](users-guide.md#repository-comparison)   |
-| `max_out`          | `POST_TURN_MAX_OUTPUT_CHARS`   | [Blocking output](users-guide.md#blocking-output)               |
-| `config`           | TOML files only                | [Configuration files](users-guide.md#configuration-files)       |
-| `compush`          | `POST_TURN_COMPUSH`, ignored   | [Environment variables](users-guide.md#environment-variables)   |
-| `build_driver`     | `POST_TURN_BUILD_DRIVER`       | [Build-driver selection](users-guide.md#build-driver-selection) |
-| `netsuke_bin`      | `POST_TURN_NETSUKE_BIN`        | [Tool environment](users-guide.md#tool-environment)             |
-| `make_bin`         | `POST_TURN_MAKE_BIN`           | [Tool environment](users-guide.md#tool-environment)             |
-| `min_free_mb`      | `POST_TURN_MIN_FREE_MB`        | [Disk-space guard](users-guide.md#disk-space-guard)             |
-| `temp_dirs`        | `CLAUDE_CODE_TMPDIR`, `TMPDIR` | [Disk-space guard](users-guide.md#disk-space-guard)             |
-| `build_temp_dir`   | `TMPDIR`                       | [Disk-space guard](users-guide.md#disk-space-guard)             |
-| `environ`          | process environment snapshot   | [Tool environment](users-guide.md#tool-environment)             |
-| `environment_home` | process home snapshot          | [Tool environment](users-guide.md#tool-environment)             |
+| Field              | Environment source                                                                                             | Users' Guide detail                                             |
+| ------------------ | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `always_fetch`     | [`POST_TURN_ALWAYS_FETCH`](users-guide.md#environment-variables)                                               | [Repository comparison](users-guide.md#repository-comparison)   |
+| `max_out`          | [`POST_TURN_MAX_OUTPUT_CHARS`](users-guide.md#environment-variables)                                           | [Blocking output](users-guide.md#blocking-output)               |
+| `config`           | TOML files only                                                                                                | [Configuration files](users-guide.md#configuration-files)       |
+| `compush`          | [`POST_TURN_COMPUSH`](users-guide.md#environment-variables), ignored                                           | [Environment variables](users-guide.md#environment-variables)   |
+| `build_driver`     | [`POST_TURN_BUILD_DRIVER`](users-guide.md#environment-variables)                                               | [Build-driver selection](users-guide.md#build-driver-selection) |
+| `netsuke_bin`      | [`POST_TURN_NETSUKE_BIN`](users-guide.md#environment-variables)                                                | [Tool environment](users-guide.md#tool-environment)             |
+| `make_bin`         | [`POST_TURN_MAKE_BIN`](users-guide.md#environment-variables)                                                   | [Tool environment](users-guide.md#tool-environment)             |
+| `min_free_mb`      | [`POST_TURN_MIN_FREE_MB`](users-guide.md#environment-variables)                                                | [Disk-space guard](users-guide.md#disk-space-guard)             |
+| `temp_dirs`        | [`CLAUDE_CODE_TMPDIR`](users-guide.md#environment-variables), [`TMPDIR`](users-guide.md#environment-variables) | [Disk-space guard](users-guide.md#disk-space-guard)             |
+| `build_temp_dir`   | [`TMPDIR`](users-guide.md#environment-variables)                                                               | [Disk-space guard](users-guide.md#disk-space-guard)             |
+| `environ`          | process environment snapshot                                                                                   | [Tool environment](users-guide.md#tool-environment)             |
+| `environment_home` | process home snapshot                                                                                          | [Tool environment](users-guide.md#tool-environment)             |
 
 *Table 3: StopCheckOptions fields and the environment they come from.*
 
@@ -1087,10 +1100,12 @@ The implementation records three divergences from the plan's sketch:
   cannot be attributed to another target's failure; the rationale is under
   [disk-space guard](#disk-space-guard).
 
-Automatic mode's no-manifest case is deliberate. Selection returns `None`,
+Automatic mode's no-manifest case is a deliberate divergence from the plan,
+which proposed blocking when no supported driver was available and checks were
+required. When neither manifest exists, selection returns `None`;
 `run_quality_checks_if_needed` records a skip decision with the reason
 `no supported build driver available` and the `quality_gate_skip` telemetry
-event, standard output stays silent, and the run continues to the branch-state
+event; standard output stays silent; and the run continues to the branch-state
 gates. The same decision is recorded in
 [the enforce-rebase ExecPlan](execplans/enforce-rebase.md). When no usable
 driver remains, a present manifest is an error. `Netsukefile` without `netsuke`
