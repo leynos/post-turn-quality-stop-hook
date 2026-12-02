@@ -185,20 +185,31 @@ class TestRunConstruction:
         )
 
     def test_a_direct_caller_leaves_the_process_path_unchanged(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Building the child environment does not mutate the live PATH."""
-        before = dict(os.environ)
-
-        result = process_mod.run(
-            [sys.executable, "-c", "pass"],
-            tmp_path,
+        """A direct child gains the tool dir without mutating the live PATH."""
+        live_home = tmp_path / "live"
+        tool_dir = live_home / ".local" / "bin"
+        tool_dir.mkdir(parents=True)
+        replace_process_environment(
+            monkeypatch, {"PATH": "/usr/bin", "HOME": str(live_home)}
         )
+        before = dict(process_mod.os.environ)
+        script = "import os; print(os.environ['PATH'], end='')"
+
+        result = process_mod.run([sys.executable, "-c", script], tmp_path)
 
         assert result.returncode == 0, result.stderr
-        assert os.environ["PATH"] == before["PATH"], (
+        entries = result.stdout.split(os.pathsep)
+        assert str(tool_dir) in entries, (
+            f"the child must receive the tool dir, got {entries!r}"
+        )
+        assert process_mod.os.environ["PATH"] == before["PATH"], (
             "the live process PATH must be unchanged, got"
-            f" {os.environ['PATH']!r} instead of {before['PATH']!r}"
+            f" {process_mod.os.environ['PATH']!r} instead of {before['PATH']!r}"
+        )
+        assert dict(process_mod.os.environ) == before, (
+            "building the child environment must not mutate the live environment"
         )
 
     def test_a_real_child_reports_stderr_cwd_and_the_complete_path(
