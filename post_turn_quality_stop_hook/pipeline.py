@@ -32,7 +32,6 @@ from __future__ import annotations
 import dataclasses
 import functools
 import logging
-import sys
 import typing as typ
 
 from post_turn_quality_stop_hook import formatting, observation, output
@@ -70,7 +69,7 @@ from post_turn_quality_stop_hook.observer import observer_for
 from post_turn_quality_stop_hook.quality import (
     QualityStage,
     evaluate_changes,
-    quality_decision,
+    quality_report,
     select_categories,
 )
 from post_turn_quality_stop_hook.recording import InvocationLog
@@ -596,7 +595,8 @@ def run_quality_checks_if_needed(
                     notice=disk_exhaustion_notice(repo, _failed_groups(evaluation))
                 )
             _record_quality_outcome(observer, evaluation)
-            return quality_decision(state, report, evaluation)
+            blocked = quality_report(report, evaluation)
+            return None if blocked is None else quality_failure_decision(state, blocked)
 
 
 def _publish_requested_targets(
@@ -768,7 +768,7 @@ def _allow_stop(
         # on.
         observation.record_quality_decision(observer, "quality_checks", "skip", reason)
     if notice is not None:
-        print(notice, file=sys.stderr)
+        output.emit_operator_notice(notice)
     return 0
 
 

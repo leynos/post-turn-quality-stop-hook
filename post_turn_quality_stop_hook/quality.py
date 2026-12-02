@@ -2,7 +2,7 @@
 
 Detects change categories, resolves them to declared build targets, runs the
 resulting target groups, and returns immutable stage results. The pipeline
-orchestrator owns stdout emission and blocking decisions.
+orchestrator owns reason rendering, blocking decisions and stdout emission.
 
 The work is split by responsibility: :mod:`post_turn_quality_stop_hook.\
 quality_targets` answers what could run, :mod:`post_turn_quality_stop_hook.\
@@ -23,7 +23,6 @@ import typing as typ
 
 from post_turn_quality_stop_hook import observation
 from post_turn_quality_stop_hook.errors import HookError
-from post_turn_quality_stop_hook.formatting import quality_failure_decision
 from post_turn_quality_stop_hook.quality_execution import execute_quality_targets
 from post_turn_quality_stop_hook.quality_stage import QualityStage
 from post_turn_quality_stop_hook.quality_targets import (
@@ -31,9 +30,7 @@ from post_turn_quality_stop_hook.quality_targets import (
     select_categories,
 )
 from post_turn_quality_stop_hook.state import (
-    BlockingDecision,
     CategorySelection,
-    HookState,
     QualityEvaluation,
     QualityReport,
     TargetSelection,
@@ -47,7 +44,7 @@ __all__ = [
     "enumerate_quality_targets",
     "evaluate_changes",
     "execute_quality_targets",
-    "quality_decision",
+    "quality_report",
     "select_categories",
 ]
 
@@ -141,19 +138,17 @@ def _observe_quality(
     )
 
 
-def quality_decision(
-    state: HookState, report: QualityReport, evaluation: QualityEvaluation
-) -> BlockingDecision | None:
-    """Populate the report and return a decision when the evaluation blocks.
+def quality_report(
+    report: QualityReport, evaluation: QualityEvaluation
+) -> QualityReport | None:
+    """Populate the report and return it when the evaluation blocks.
 
     The caller owns the accumulator so it can keep the reporting fields that
-    earlier decisions produced. ``targets_run`` mirrors ``targets_present``
-    because every present target is executed.
+    earlier decisions produced. Rendering the reason belongs to the boundary,
+    so this unit imports no formatter or template engine.
 
     Parameters
     ----------
-    state
-        Domain facts describing the repository state.
     report
         Report to populate from the evaluation.
     evaluation
@@ -161,9 +156,9 @@ def quality_decision(
 
     Returns
     -------
-    BlockingDecision | None
-        Decision rendered from the populated report when the evaluation
-        blocks, or ``None`` when every target passed.
+    QualityReport | None
+        The populated report when the evaluation blocks, or ``None`` when
+        every target passed.
 
     """
     report.categories = evaluation.categories
@@ -174,6 +169,4 @@ def quality_decision(
     report.targets_skipped = evaluation.targets_skipped
     report.commands = evaluation.commands
     report.error = None if evaluation.error is None else str(evaluation.error)
-    if not evaluation.blocked:
-        return None
-    return quality_failure_decision(state, report)
+    return report if evaluation.blocked else None

@@ -12,9 +12,9 @@ from __future__ import annotations
 import contextlib
 import io
 import json
-import sys
 import typing as typ
 
+from post_turn_quality_stop_hook import output
 from post_turn_quality_stop_hook.failure_breaker import CheckOutcome, CheckResult
 
 if typ.TYPE_CHECKING:
@@ -44,7 +44,7 @@ def capture_check_result(run: cabc.Callable[[], int]) -> CheckResult:
         with contextlib.redirect_stdout(buffer):
             exit_code = run()
     finally:
-        sys.stdout.write(buffer.getvalue())
+        output.forward_stdout(buffer.getvalue())
     outcome = (
         CheckOutcome.BLOCKED
         if is_block_output(buffer.getvalue())
@@ -54,10 +54,12 @@ def capture_check_result(run: cabc.Callable[[], int]) -> CheckResult:
 
 
 def short_circuit_message(previous: int) -> str:
-    """Return the hook JSON that allows the stop and explains why."""
-    message = (
+    """Return the text that allows the stop and explains why.
+
+    ``output.emit_system_message`` owns the ``systemMessage`` wire shape.
+    """
+    return (
         f"post-turn-quality-stop-hook blocked {previous} consecutive times in "
         "this directory, so this stop was allowed without running the checks. "
         "Checks resume on the next stop."
     )
-    return json.dumps({"systemMessage": message})

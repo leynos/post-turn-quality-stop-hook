@@ -60,7 +60,10 @@ from post_turn_quality_stop_hook.hook_composition import (
     ProcessSnapshot,
     decision_log_run,
 )
-from post_turn_quality_stop_hook.output import emit_blocking_decision
+from post_turn_quality_stop_hook.output import (
+    emit_blocking_decision,
+    emit_system_message,
+)
 from post_turn_quality_stop_hook.pipeline import run_stop_checks
 from post_turn_quality_stop_hook.preparation_git import GitRepositoryPreparation
 from post_turn_quality_stop_hook.recording import InvocationLog
@@ -529,7 +532,7 @@ def _limited_exit_code(
         store,
     )
     if isinstance(result, ShortCircuit):
-        print(short_circuit_message(result.previous))
+        emit_system_message(short_circuit_message(result.previous))
         return 0
     return result.exit_code
 
@@ -656,7 +659,7 @@ def _early_cli_block(  # ruff:ignore[too-many-arguments]  # the error, the clock
     )
     short_circuited = isinstance(result, ShortCircuit)
     if short_circuited:
-        print(short_circuit_message(result.previous))
+        emit_system_message(short_circuit_message(result.previous))
     else:
         # Printing before the log run opens keeps the response from waiting on
         # the log's Git queries.

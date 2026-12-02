@@ -598,9 +598,10 @@ The state model separates repository facts from quality reporting:
   value and the rendered reason, with no JSON shape or stream.
 
 `post_turn_quality_stop_hook/output.py` is the only module that serializes a
-`BlockingDecision` and writes standard output. `run_stop_checks` selects the
-first decision in preparation, quality, then branch order and emits it exactly
-once; no stage prints on its own.
+`BlockingDecision` or a non-blocking `systemMessage` and writes standard
+output, and the only module that writes an operator notice to standard error.
+`run_stop_checks` selects the first decision in preparation, quality, then
+branch order and emits it exactly once; no stage prints on its own.
 
 `formatting.format_reason(state, report)` is pure: it reads the facts and the
 report and returns text. Immutability holds where it matters: `HookState`
@@ -640,15 +641,17 @@ targets against the selected driver, both in `quality_targets.py`;
 `quality_execution.py`; and `evaluate_changes` composes enumeration and
 execution from a caller-supplied `CategorySelection` in `quality.py`. The ports
 and limits those units share live in `quality_stage.py`, and the pipeline
-imports `select_categories`, `evaluate_changes`, and `quality_decision` for
+imports `select_categories`, `evaluate_changes`, and `quality_report` for
 orchestration. Stage records keep category sets as `frozenset` so callers
 cannot mutate a returned evaluation. `run_quality_checks_if_needed` creates a
-`QualityReport`, lets `quality_decision` populate it from the evaluation, and
+`QualityReport`, lets `quality_report` populate it from the evaluation, and
 returns either a `BlockingDecision`, a `QualityStop` when every failure is disk
-exhaustion, or `None`. `run_stop_checks` emits the decision through the output
-adapter and the stop notice through standard error. The quality stage therefore
-decides *whether* to block without writing to stdout; the orchestrator remains
-the only emitter for quality failures.
+exhaustion, or `None`. The pipeline calls `formatting.quality_failure_decision`
+at that boundary, so `quality.py` imports no formatter and the decision unit
+has no template-engine dependency. `run_stop_checks` emits the decision through
+the output adapter and the stop notice through standard error. The quality
+stage therefore decides *whether* to block without writing to stdout; the
+orchestrator remains the only emitter for quality failures.
 
 The pure category and target rules live in `quality_policy.py`, which imports
 no process module. `quality.py` reaches build tools only through the ports on
@@ -856,8 +859,8 @@ Preserve these rules:
 - keep non-repository invocations quiet.
 
 The one deliberate exception to "print only the blocking payload" is the
-consecutive-failure breaker, which prints a non-blocking `systemMessage` when
-it short-circuits.
+consecutive-failure breaker, which emits a non-blocking `systemMessage` through
+`output.py` when it short-circuits.
 
 ### Consecutive-failure breaker
 
@@ -890,7 +893,8 @@ composes.
   translates any JSON object line whose `decision` is `block` into
   `CheckOutcome.BLOCKED`. This keeps the gates unaware of the breaker; a future
   emission site that uses the adapter is counted with no further change.
-  `short_circuit_message` renders the non-blocking `systemMessage`.
+  `short_circuit_message` returns the message text;
+  `output.emit_system_message` owns the `systemMessage` wire shape.
 - `hook.main` is the composition root. It derives the `StreakId` from the
   start directory and builds the `FileStreakStore` from `os.environ`, passing
   `Path.home` as a resolver that `state_root` calls only when `XDG_STATE_HOME`

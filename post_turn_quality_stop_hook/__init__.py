@@ -64,8 +64,8 @@ entry point (argument parsing, main). Implementation is split across:
   from injected ports and without rendering.
 - ``formatting.py`` — pure blocking-reason rendering for quality and gate
   payloads.
-- ``output.py`` — the only JSON serializer and stdout writer for a blocking
-  decision.
+- ``output.py`` — the only serializer and writer for the hook's stdout
+  payloads and its operator notices on stderr.
 - ``fetch_observation.py`` — the fetch-observer adapter for one real fetch.
 - ``decision_log/`` — the durable per-invocation decision log.
 - ``state.py`` — blocking decisions, repository facts, quality reporting,
