@@ -7,13 +7,14 @@ lives in `quality_policy`.
 
 from __future__ import annotations
 
-import json
 import typing as typ
 
+from post_turn_quality_stop_hook import output
 from post_turn_quality_stop_hook.quality_policy import (
     MAX_CHANGED_FILES_IN_REASON,
     CommandResult,
 )
+from post_turn_quality_stop_hook.state import BlockingDecision
 from post_turn_quality_stop_hook.templates import render
 from post_turn_quality_stop_hook.upstream_label import upstream_label
 
@@ -126,14 +127,12 @@ def format_reason(state: HookState) -> str:
     return "\n".join(lines)
 
 
-def _emit(payload: dict[str, str], *, flush: bool = False) -> None:
-    """Write one hook-contract payload to standard output.
-
-    Every block the hook prints goes through this one emitter, so the JSON
-    shape is declared in one place and an orchestration unit never assembles
-    a payload itself.
-    """
-    print(json.dumps(payload), flush=flush)
+def _emit_blocking_reason(reason: str, *, flush: bool = False) -> None:
+    """Emit one blocking reason through the output adapter."""
+    output.emit_blocking_decision(
+        BlockingDecision(reason=reason),
+        flush=flush,
+    )
 
 
 def _single_line(text: str) -> str:
@@ -154,7 +153,7 @@ def emit_block_payload(reason: str, *, flush: bool = False) -> None:
         whose Git queries must not delay the payload.
 
     """
-    _emit({"decision": "block", "reason": reason}, flush=flush)
+    _emit_blocking_reason(reason, flush=flush)
 
 
 def low_space_notice(low: cabc.Iterable[LowSpace]) -> str:

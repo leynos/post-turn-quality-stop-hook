@@ -54,6 +54,27 @@ MARKDOWN_EXTS = frozenset({".md", ".mdx", ".markdown"})
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
+class BlockingDecision:
+    """A decision to block the stop, carrying only the human-readable reason.
+
+    The value type is deliberately free of any transport shape: it does not
+    know about JSON keys, streams, or exit codes. ``output.emit_blocking_decision``
+    is the only place that turns a decision into the hook payload.
+
+    Attributes
+    ----------
+    reason
+        Message shown to the agent when the stop is blocked.
+    decision
+        Protocol value the Claude Code hook contract expects for a block.
+
+    """
+
+    reason: str
+    decision: typ.Literal["block"] = "block"
+
+
+@dataclasses.dataclass(slots=True, frozen=True)
 class GitFacts:
     """Read-only facts about the repository and branch state.
 
