@@ -23,6 +23,7 @@ if typ.TYPE_CHECKING:
     from pathlib import Path
 
     from post_turn_quality_stop_hook.disk_space import LowSpace
+    from post_turn_quality_stop_hook.errors import HookError
     from post_turn_quality_stop_hook.state import BranchStateGateDecision, HookState
     from post_turn_quality_stop_hook.upstream_port import UpstreamComparison
 
@@ -147,6 +148,30 @@ def quality_failure_decision(
 
     """
     return BlockingDecision(reason=format_reason(state, report))
+
+
+def preparation_failure_decision(
+    state: HookState, error: HookError
+) -> BlockingDecision:
+    """Build the blocking decision for a failed preparation step.
+
+    Preparation has its own decision builder so the pipeline does not reach
+    into the quality-stage path to render a preparation failure.
+
+    Parameters
+    ----------
+    state
+        Domain facts assembled before the failure.
+    error
+        Failure that blocked preparation.
+
+    Returns
+    -------
+    BlockingDecision
+        Decision naming the failure, with no quality fields.
+
+    """
+    return quality_failure_decision(state, QualityReport(error=str(error)))
 
 
 def decision_blocking(

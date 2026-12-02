@@ -138,35 +138,34 @@ def _observe_quality(
     )
 
 
-def quality_report(
-    report: QualityReport, evaluation: QualityEvaluation
-) -> QualityReport | None:
-    """Populate the report and return it when the evaluation blocks.
+def quality_report(evaluation: QualityEvaluation) -> QualityReport | None:
+    """Build a reporting value, returning it only when the evaluation blocks.
 
-    The caller owns the accumulator so it can keep the reporting fields that
-    earlier decisions produced. Rendering the reason belongs to the boundary,
-    so this unit imports no formatter or template engine.
+    The result is a new frozen value; the evaluation is not mutated. Rendering
+    the reason belongs to the boundary, so this unit imports no formatter or
+    template engine.
 
     Parameters
     ----------
-    report
-        Report to populate from the evaluation.
     evaluation
         Quality-stage result to inspect.
 
     Returns
     -------
     QualityReport | None
-        The populated report when the evaluation blocks, or ``None`` when
-        every target passed.
+        A new report when the evaluation blocks, or ``None`` when every
+        target passed.
 
     """
-    report.categories = evaluation.categories
-    report.build_driver = evaluation.build_driver
-    report.targets_requested = evaluation.targets_requested
-    report.targets_present = evaluation.targets_present
-    report.targets_run = evaluation.targets_present
-    report.targets_skipped = evaluation.targets_skipped
-    report.commands = evaluation.commands
-    report.error = None if evaluation.error is None else str(evaluation.error)
-    return report if evaluation.blocked else None
+    if not evaluation.blocked:
+        return None
+    return QualityReport(
+        categories=evaluation.categories,
+        build_driver=evaluation.build_driver,
+        targets_requested=evaluation.targets_requested,
+        targets_present=evaluation.targets_present,
+        targets_run=evaluation.targets_present,
+        targets_skipped=evaluation.targets_skipped,
+        commands=evaluation.commands,
+        error=None if evaluation.error is None else str(evaluation.error),
+    )

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from post_turn_quality_stop_hook import formatting as formatting_mod
 from post_turn_quality_stop_hook.disk_space import LowSpace
+from post_turn_quality_stop_hook.errors import HookError
 from post_turn_quality_stop_hook.execution import CommandResult
 from post_turn_quality_stop_hook.state import HookState, QualityReport
 
@@ -212,3 +213,19 @@ class TestDiskExhaustionNotice:
             f"expected the operator instruction but got {notice!r}"
         )
         assert "\n" not in notice, f"expected one line but got {notice!r}"
+
+
+class TestPreparationFailureDecision:
+    """The preparation stage has its own decision builder."""
+
+    def test_the_decision_names_the_preparation_error(self) -> None:
+        """A preparation failure renders its error without quality fields."""
+        state = HookState(base_ref="origin/main", base_commit="abc1234")
+        error = HookError("prepare_run_stop_checks", "git not found on PATH")
+
+        decision = formatting_mod.preparation_failure_decision(state, error)
+
+        assert decision.decision == "block"
+        assert "Error: git not found on PATH" in decision.reason, (
+            f"expected the preparation error but got {decision.reason!r}"
+        )

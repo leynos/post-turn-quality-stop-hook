@@ -2503,6 +2503,21 @@ class TestHookStateImmutability:
         with pytest.raises(dataclasses.FrozenInstanceError):
             setattr(state, field_name, (*state.changed_files, "src/b.py"))
 
+    def test_quality_report_is_a_new_frozen_value(self) -> None:
+        """A blocked evaluation yields a new frozen report; a pass yields None."""
+        blocked = state_mod.QualityEvaluation(
+            categories=frozenset({"code"}),
+            commands=(_command(exit_code=1),),
+        )
+
+        report = quality_mod.quality_report(blocked)
+
+        assert report is not None, "a blocked evaluation must produce a report"
+        field_name = "error"
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(report, field_name, "changed")
+        assert quality_mod.quality_report(state_mod.QualityEvaluation()) is None
+
     def test_recorded_commands_remain_frozen(self) -> None:
         """A recorded command cannot change the snapshot's blocked result."""
         evaluation = state_mod.QualityEvaluation(

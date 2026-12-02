@@ -157,12 +157,12 @@ class HookState:
     fetched: bool = False
 
 
-@dataclasses.dataclass(slots=True)
+@dataclasses.dataclass(slots=True, frozen=True)
 class QualityReport:
-    """Mutable accumulator of what the quality stage observed and ran.
+    """Reporting snapshot of what the quality stage observed and ran.
 
-    The quality stage fills this record as it resolves categories, selects a
-    driver, and runs target groups. ``formatting.format_reason`` reads the
+    The quality stage builds a new value from its evaluation rather than
+    mutating a caller's object. ``formatting.format_reason`` reads the
     repository facts from :class:`HookState` and the reporting fields from
     here, so the rendered reason stays byte-identical to the previous
     single-snapshot implementation.

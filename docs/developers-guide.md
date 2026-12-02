@@ -591,9 +591,9 @@ The state model separates repository facts from quality reporting:
 - `HookState` is the frozen domain snapshot: the diff base, merge-base commit,
   changed files, Git facts, and whether a fetch ran. Branch gates read only
   this type.
-- `QualityReport` is a mutable accumulator for what the quality stage observed:
-  categories, driver, target decisions, command results, and any preparation
-  error. The quality stage fills it as it works.
+- `QualityReport` is a frozen reporting snapshot of what the quality stage
+  observed: categories, driver, target decisions, command results, and any
+  preparation error. The stage builds a new value from its evaluation.
 - `BlockingDecision` is the frozen value a blocking stage returns: the protocol
   value and the rendered reason, with no JSON shape or stream.
 
@@ -609,7 +609,8 @@ stores changed files as a tuple, `QualityEvaluation` and `CommandResult` are
 frozen, and `QualityEvaluation.blocked` is derived from recorded exit codes and
 the adapter's disk-exhaustion classifications; a test that mutates a command's
 `exit_code` fails rather than silently changing the result. `QualityReport` is
-mutable by design because the stage fills it in, but rendering never changes it.
+frozen too; the stage returns a new value instead of mutating a caller's
+object, and rendering never changes it.
 
 Each pipeline stage returns an immutable result rather than mutating shared
 state:
@@ -643,15 +644,18 @@ execution from a caller-supplied `CategorySelection` in `quality.py`. The ports
 and limits those units share live in `quality_stage.py`, and the pipeline
 imports `select_categories`, `evaluate_changes`, and `quality_report` for
 orchestration. Stage records keep category sets as `frozenset` so callers
-cannot mutate a returned evaluation. `run_quality_checks_if_needed` creates a
-`QualityReport`, lets `quality_report` populate it from the evaluation, and
-returns either a `BlockingDecision`, a `QualityStop` when every failure is disk
-exhaustion, or `None`. The pipeline calls `formatting.quality_failure_decision`
-at that boundary, so `quality.py` imports no formatter and the decision unit
-has no template-engine dependency. `run_stop_checks` emits the decision through
-the output adapter and the stop notice through standard error. The quality
-stage therefore decides *whether* to block without writing to stdout; the
-orchestrator remains the only emitter for quality failures.
+cannot mutate a returned evaluation. `run_quality_checks_if_needed` calls
+`quality_report(evaluation)`, which builds a new frozen report when the
+evaluation blocks, and returns either a `BlockingDecision`, a `QualityStop`
+when every failure is disk exhaustion, or `None`. The pipeline calls
+`formatting.quality_failure_decision` at that boundary, so `quality.py` imports
+no formatter and the decision unit has no template-engine dependency.
+Preparation failures use their own `formatting.preparation_failure_decision`,
+so the preparation stage does not share the quality-stage builder.
+`run_stop_checks` emits the decision through the output adapter and the stop
+notice through standard error. The quality stage therefore decides *whether* to
+block without writing to stdout; the orchestrator remains the only emitter for
+quality failures.
 
 The pure category and target rules live in `quality_policy.py`, which imports
 no process module. `quality.py` reaches build tools only through the ports on

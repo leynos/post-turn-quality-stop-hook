@@ -63,6 +63,7 @@ from post_turn_quality_stop_hook.fetch_observation import ObserverFetchObserver
 from post_turn_quality_stop_hook.formatting import (
     disk_exhaustion_notice,
     low_space_notice,
+    preparation_failure_decision,
     quality_failure_decision,
 )
 from post_turn_quality_stop_hook.observer import observer_for
@@ -177,7 +178,7 @@ def _blocked_preparation(
     return PreparationBlock(
         state=state,
         error=error,
-        blocking=quality_failure_decision(state, QualityReport(error=str(error))),
+        blocking=preparation_failure_decision(state, error),
         repo=repo,
         reason=reason,
     )
@@ -546,7 +547,6 @@ def run_quality_checks_if_needed(
         )
         return None
 
-    report = QualityReport()
     match select_build_driver(repo, options):
         case HookError() as error:
             _publish_requested_targets(observer, selection)
@@ -556,10 +556,14 @@ def run_quality_checks_if_needed(
             # The error names the requested driver, which comes from the
             # environment, so the response keeps the detail while the record
             # keeps the fixed reason above.
-            report.categories = selection.categories
-            report.targets_requested = selection.targets_requested
-            report.error = str(error)
-            return quality_failure_decision(state, report)
+            return quality_failure_decision(
+                state,
+                QualityReport(
+                    categories=selection.categories,
+                    targets_requested=selection.targets_requested,
+                    error=str(error),
+                ),
+            )
         case None:
             _publish_requested_targets(observer, selection)
             observation.record_quality_decision(
@@ -595,7 +599,7 @@ def run_quality_checks_if_needed(
                     notice=disk_exhaustion_notice(repo, _failed_groups(evaluation))
                 )
             _record_quality_outcome(observer, evaluation)
-            blocked = quality_report(report, evaluation)
+            blocked = quality_report(evaluation)
             return None if blocked is None else quality_failure_decision(state, blocked)
 
 
