@@ -83,10 +83,10 @@ class TestQualityRecording:
                 state, REPO, options, observer=observer
             )
 
-        assert isinstance(result, state_mod.HookState), (
-            f"expected a blocking report but got {result!r}"
+        assert isinstance(result, state_mod.BlockingDecision), (
+            f"expected a blocking decision but got {result!r}"
         )
-        assert result.ok is False
+        assert result.decision == "block"
         events = telemetry_events(observer)
         assert events == ["quality_gate_block"], (
             f"expected the quality block event but got {events!r}"
@@ -201,7 +201,7 @@ class TestQualityRecording:
         *,
         select_driver: object,
         targets: set[str] | HookError | None = None,
-    ) -> state_mod.HookState | state_mod.QualityStop | None:
+    ) -> state_mod.BlockingDecision | state_mod.QualityStop | None:
         """Run the quality gate with prepared driver and target answers."""
         state = state_mod.HookState(changed_files=("src/app.py",))
         options = state_mod.StopCheckOptions(always_fetch=False, max_out=12000)

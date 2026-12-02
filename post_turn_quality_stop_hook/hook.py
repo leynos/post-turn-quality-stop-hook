@@ -53,7 +53,6 @@ from post_turn_quality_stop_hook.diagnostics import warn
 from post_turn_quality_stop_hook.disk_probe import resolve_temp_dirs
 from post_turn_quality_stop_hook.driver import BuildDriver, get_build_targets
 from post_turn_quality_stop_hook.fetch_observation import ObserverFetchObserver
-from post_turn_quality_stop_hook.formatting import emit_block_payload
 from post_turn_quality_stop_hook.git import repo_root
 from post_turn_quality_stop_hook.github import lookup_pr
 from post_turn_quality_stop_hook.hook_composition import (
@@ -61,12 +60,16 @@ from post_turn_quality_stop_hook.hook_composition import (
     ProcessSnapshot,
     decision_log_run,
 )
+from post_turn_quality_stop_hook.output import (
+    emit_blocking_decision,
+    emit_system_message,
+)
 from post_turn_quality_stop_hook.pipeline import run_stop_checks
 from post_turn_quality_stop_hook.preparation_git import GitRepositoryPreparation
 from post_turn_quality_stop_hook.recording import InvocationLog
 from post_turn_quality_stop_hook.repository_facts_git import GitRepositoryFactsSource
 from post_turn_quality_stop_hook.repository_git import GitRepositoryOperations
-from post_turn_quality_stop_hook.state import StopCheckOptions
+from post_turn_quality_stop_hook.state import BlockingDecision, StopCheckOptions
 from post_turn_quality_stop_hook.upstream import GitUpstreamHeadSource
 
 if typ.TYPE_CHECKING:
@@ -529,7 +532,7 @@ def _limited_exit_code(
         store,
     )
     if isinstance(result, ShortCircuit):
-        print(short_circuit_message(result.previous))
+        emit_system_message(short_circuit_message(result.previous))
         return 0
     return result.exit_code
 
@@ -548,7 +551,7 @@ def _run_checks(
     """
     if isinstance(config, ConfigError):
         run.mark_block("invalid command line or configuration")
-        emit_block_payload(str(config))
+        emit_blocking_decision(BlockingDecision(reason=str(config)))
         return 0
     # A non-repository run carries the not-loaded marker rather than a Config;
     # the pipeline uses the documented defaults in that case.
@@ -656,11 +659,14 @@ def _early_cli_block(  # ruff:ignore[too-many-arguments]  # the error, the clock
     )
     short_circuited = isinstance(result, ShortCircuit)
     if short_circuited:
-        print(short_circuit_message(result.previous))
+        emit_system_message(short_circuit_message(result.previous))
     else:
         # Printing before the log run opens keeps the response from waiting on
         # the log's Git queries.
-        emit_block_payload(str(error), flush=True)
+        emit_blocking_decision(
+            BlockingDecision(reason=str(error)),
+            flush=True,
+        )
     with decision_log_run(
         start_dir=start_cwd,
         base_ref=_base_ref_from_env(process.environ),

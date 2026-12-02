@@ -54,6 +54,27 @@ MARKDOWN_EXTS = frozenset({".md", ".mdx", ".markdown"})
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
+class BlockingDecision:
+    """A decision to block the stop, carrying only the human-readable reason.
+
+    The value type is deliberately free of any transport shape: it does not
+    know about JSON keys, streams, or exit codes. ``output.emit_blocking_decision``
+    is the only place that turns a decision into the hook payload.
+
+    Attributes
+    ----------
+    reason
+        Message shown to the agent when the stop is blocked.
+    decision
+        Protocol value the Claude Code hook contract expects for a block.
+
+    """
+
+    reason: str
+    decision: typ.Literal["block"] = "block"
+
+
+@dataclasses.dataclass(slots=True, frozen=True)
 class GitFacts:
     """Read-only facts about the repository and branch state.
 
@@ -104,17 +125,18 @@ class GitFacts:
 
 @dataclasses.dataclass(slots=True, frozen=True)
 class HookState:
-    """Reporting snapshot assembled by the stop hook.
+    """Domain facts about the repository state a gate decides from.
 
     The pipeline builds a new snapshot from immutable stage results rather
-    than mutating a shared state object. Collection fields are tuples or
-    frozensets, so neither the snapshot nor its recorded results can be
-    changed after assembly.
+    than mutating a shared state object. Collection fields are tuples, so
+    neither the snapshot nor its recorded facts can change after assembly.
+
+    This type describes the repository only. What the hook reports about a
+    quality run belongs in :class:`QualityReport`, so branch gates never
+    carry reporting fields they do not read.
 
     Attributes
     ----------
-    ok
-        Whether the hook checks succeeded.
     base_ref
         Base ref used for comparison.
     base_commit
@@ -125,30 +147,53 @@ class HookState:
         Non-ignored untracked files observed with ``changed_files``, or
         ``None`` when the snapshot is unavailable. The uncommitted gate may
         reuse it while no build recipe has run.
+    git_facts
+        Best-effort Git facts, or ``None`` when collection is unavailable.
+    fetched
+        Whether a fetch was performed.
+
+    """
+
+    base_ref: str = "origin/main"
+    base_commit: str | None = None
+    changed_files: tuple[str, ...] = ()
+    git_facts: GitFacts | None = None
+    untracked_files: tuple[str, ...] | None = None
+    fetched: bool = False
+
+
+@dataclasses.dataclass(slots=True, frozen=True)
+class QualityReport:
+    """Reporting snapshot of what the quality stage observed and ran.
+
+    The quality stage builds a new value from its evaluation rather than
+    mutating a caller's object. ``formatting.format_reason`` reads the
+    repository facts from :class:`HookState` and the reporting fields from
+    here, so the rendered reason stays byte-identical to the previous
+    single-snapshot implementation.
+
+    Attributes
+    ----------
+    error
+        Failure message to report when the stage could not run its targets.
     categories
         Detected change categories.
     build_driver
         Build driver selected to run quality targets.
     targets_requested
         Build targets requested based on change categories.
+    targets_present
+        Requested targets declared by the selected driver.
     targets_run
         Build targets executed.
     targets_skipped
         Requested targets that were not present for the selected driver.
     commands
         Executed commands and their outputs.
-    fetched
-        Whether a fetch was performed.
-    error
-        Error message when blocking.
 
     """
 
-    ok: bool = True
-    base_ref: str = "origin/main"
-    base_commit: str | None = None
-    changed_files: tuple[str, ...] = ()
-    untracked_files: tuple[str, ...] | None = None
+    error: str | None = None
     categories: frozenset[str] = frozenset()
     build_driver: str | None = None
     targets_requested: tuple[str, ...] = ()
@@ -156,9 +201,6 @@ class HookState:
     targets_run: tuple[str, ...] = ()
     targets_skipped: tuple[str, ...] = ()
     commands: tuple[CommandResult, ...] = ()
-    fetched: bool = False
-    error: str | None = None
-    git_facts: GitFacts | None = None
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -166,9 +208,9 @@ class BlockPayload:
     """A block's template and the facts it renders from.
 
     A gate decides which payload applies and which domain facts it names, but
-    does not render it. :func:`post_turn_quality_stop_hook.formatting.emit`
-    turns this value into the hook's JSON, so no decision unit imports a
-    template engine.
+    does not render it. ``formatting.decision_blocking`` renders this value into
+    a :class:`BlockingDecision`, which ``output.emit_blocking_decision``
+    serializes, so no decision unit imports a template engine.
 
     Attributes
     ----------
@@ -299,9 +341,11 @@ class PreparationBlock:
     Attributes
     ----------
     state
-        Reporting snapshot carrying the failure.
+        Domain facts assembled before the failure.
     error
         Failure that blocked preparation.
+    blocking
+        Decision rendered for the failure, ready for the output adapter.
     repo
         Repository root discovered before the failure, when available.
     reason
@@ -313,6 +357,7 @@ class PreparationBlock:
 
     state: HookState
     error: HookError
+    blocking: BlockingDecision
     repo: Path | None = None
     reason: str | None = None
 

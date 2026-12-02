@@ -25,48 +25,6 @@
   
   '''
 # ---
-# name: TestBuildFailureOutput.test_block_and_print_emits_one_block_payload[reason]
-  '''
-  Post-turn checks failed.
-  
-  Diff base: origin/main (abc1234)
-  
-  Changed files vs origin/main: 3
-  - docs/users-guide.md
-  - post_turn_quality_stop_hook/formatting.py
-  - tests/test_formatting.py
-  
-  Detected change types: Code, Markdown
-  
-  Build driver: make
-  
-  Requested build targets: check-fmt lint typecheck
-  Targets present: check-fmt lint typecheck
-  Targets run: check-fmt lint typecheck
-  Targets skipped (missing): spelling
-  
-  Command failed (exit 2): make --no-print-directory check-fmt lint typecheck
-  ```
-  ruff format --check
-  1 file would be reformatted
-  
-  make: *** [Makefile:111: check-fmt] Error 1
-  ```
-  
-  Command failed (exit 1): make --no-print-directory markdownlint
-  ```
-  (no output captured)
-  ```
-  
-  Fix the failures above. The checks will re-run at the end of the next turn.
-  '''
-# ---
-# name: TestBuildFailureOutput.test_block_and_print_emits_one_block_payload[stdout]
-  '''
-  {"decision": "block", "reason": "Post-turn checks failed.\n\nDiff base: origin/main (abc1234)\n\nChanged files vs origin/main: 3\n- docs/users-guide.md\n- post_turn_quality_stop_hook/formatting.py\n- tests/test_formatting.py\n\nDetected change types: Code, Markdown\n\nBuild driver: make\n\nRequested build targets: check-fmt lint typecheck\nTargets present: check-fmt lint typecheck\nTargets run: check-fmt lint typecheck\nTargets skipped (missing): spelling\n\nCommand failed (exit 2): make --no-print-directory check-fmt lint typecheck\n```\nruff format --check\n1 file would be reformatted\n\nmake: *** [Makefile:111: check-fmt] Error 1\n```\n\nCommand failed (exit 1): make --no-print-directory markdownlint\n```\n(no output captured)\n```\n\nFix the failures above. The checks will re-run at the end of the next turn."}
-  
-  '''
-# ---
 # name: TestBuildFailureOutput.test_reason_renders_every_section[reason]
   '''
   Post-turn checks failed.
@@ -101,6 +59,48 @@
   ```
   
   Fix the failures above. The checks will re-run at the end of the next turn.
+  '''
+# ---
+# name: TestBuildFailureOutput.test_the_adapter_emits_one_block_payload[reason]
+  '''
+  Post-turn checks failed.
+  
+  Diff base: origin/main (abc1234)
+  
+  Changed files vs origin/main: 3
+  - docs/users-guide.md
+  - post_turn_quality_stop_hook/formatting.py
+  - tests/test_formatting.py
+  
+  Detected change types: Code, Markdown
+  
+  Build driver: make
+  
+  Requested build targets: check-fmt lint typecheck
+  Targets present: check-fmt lint typecheck
+  Targets run: check-fmt lint typecheck
+  Targets skipped (missing): spelling
+  
+  Command failed (exit 2): make --no-print-directory check-fmt lint typecheck
+  ```
+  ruff format --check
+  1 file would be reformatted
+  
+  make: *** [Makefile:111: check-fmt] Error 1
+  ```
+  
+  Command failed (exit 1): make --no-print-directory markdownlint
+  ```
+  (no output captured)
+  ```
+  
+  Fix the failures above. The checks will re-run at the end of the next turn.
+  '''
+# ---
+# name: TestBuildFailureOutput.test_the_adapter_emits_one_block_payload[stdout]
+  '''
+  {"decision": "block", "reason": "Post-turn checks failed.\n\nDiff base: origin/main (abc1234)\n\nChanged files vs origin/main: 3\n- docs/users-guide.md\n- post_turn_quality_stop_hook/formatting.py\n- tests/test_formatting.py\n\nDetected change types: Code, Markdown\n\nBuild driver: make\n\nRequested build targets: check-fmt lint typecheck\nTargets present: check-fmt lint typecheck\nTargets run: check-fmt lint typecheck\nTargets skipped (missing): spelling\n\nCommand failed (exit 2): make --no-print-directory check-fmt lint typecheck\n```\nruff format --check\n1 file would be reformatted\n\nmake: *** [Makefile:111: check-fmt] Error 1\n```\n\nCommand failed (exit 1): make --no-print-directory markdownlint\n```\n(no output captured)\n```\n\nFix the failures above. The checks will re-run at the end of the next turn."}
+  
   '''
 # ---
 # name: TestEnumerationErrorOutput.test_unreadable_makefile_blocks_without_running_targets[reason]

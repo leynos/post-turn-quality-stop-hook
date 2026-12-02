@@ -57,7 +57,7 @@ class TestClassifierThroughPipeline:
             mock.patch.object(
                 pipeline_mod, "unpushed_commits_gate", return_value=passing
             ),
-            mock.patch.object(pipeline_mod, "pr_rebase_check", return_value=0),
+            mock.patch.object(pipeline_mod, "pr_rebase_gate", return_value=None),
         ):
             return pipeline_mod.run_stop_checks(
                 REPO,

@@ -1336,33 +1336,37 @@ class TestMain:
         )
 
 
-class TestBlockPayloadEmission:
+class TestOutputAdapterEmission:
     """Both orchestration-level blocks go through the shared emitter.
 
-    The payload shape is declared once in ``formatting``. These tests patch
-    that emitter and prove the config-error and early CLI paths reach it
-    rather than assembling JSON in ``hook``.
+    The payload shape is declared once in ``output``. These tests patch the
+    adapter and prove the config-error and early CLI paths reach it rather
+    than assembling JSON in ``hook``.
     """
 
     def test_the_config_error_uses_the_shared_emitter(self, tmp_path: Path) -> None:
-        """A configuration failure is emitted through ``formatting``."""
+        """A configuration failure is emitted through the output adapter."""
         error = hook.ConfigError("could not read the configuration")
         with (
             mock.patch.object(hook, "parse_cli_args", return_value=hook.CliOptions()),
             mock.patch.object(hook, "parse_hook_input", return_value=hook.HookInput()),
             mock.patch.object(hook, "resolve_start_cwd", return_value=tmp_path),
             mock.patch.object(hook, "load_runtime_config", return_value=error),
-            mock.patch.object(hook, "emit_block_payload") as emit,
+            mock.patch.object(hook, "emit_blocking_decision") as emit,
             mock.patch.object(hook, "run_stop_checks") as run_stop_checks,
         ):
             rc = hook.main()
 
         assert rc == 0, f"expected exit 0 but got {rc!r}"
-        emit.assert_called_once_with(str(error))
+        emit.assert_called_once()
+        decision = emit.call_args.args[0]
+        assert decision.reason == str(error), (
+            f"expected the configuration error but got {decision.reason!r}"
+        )
         run_stop_checks.assert_not_called()
 
     def test_the_early_cli_block_uses_the_shared_emitter(self) -> None:
-        """An invalid command line is emitted through ``formatting``."""
+        """An invalid command line is emitted through the output adapter."""
         error = hook.ConfigError("Invalid command line: --unknown")
 
         class _NullRun:
@@ -1379,7 +1383,7 @@ class TestBlockPayloadEmission:
 
         with (
             mock.patch.object(hook, "parse_cli_args", return_value=error),
-            mock.patch.object(hook, "emit_block_payload") as emit,
+            mock.patch.object(hook, "emit_blocking_decision") as emit,
             mock.patch.object(
                 hook,
                 "decision_log_run",
@@ -1389,4 +1393,9 @@ class TestBlockPayloadEmission:
             rc = hook.main()
 
         assert rc == 0, f"expected exit 0 but got {rc!r}"
-        emit.assert_called_once_with(str(error), flush=True)
+        emit.assert_called_once()
+        decision = emit.call_args.args[0]
+        assert decision.reason == str(error), (
+            f"expected the command-line error but got {decision.reason!r}"
+        )
+        assert emit.call_args.kwargs["flush"] is True

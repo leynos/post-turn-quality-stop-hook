@@ -93,11 +93,11 @@ or writes standard output on its own:
   `PipelineObserver` is the pipeline's only telemetry channel. The pipeline
   itself makes no direct observer call, so adding, removing, or reordering a
   gate cannot change how an event is recorded.
-- `formatting.py` renders every blocking payload, including the rebase and
-  uncommitted blocks a gate names by template, and the unpushed block with the
-  upstream label its message names. `emit_block_payload` is the one emitter of
-  the hook's JSON, so the config-error and early-CLI blocks do not assemble a
-  payload in `hook.py`.
+- `formatting.py` renders blocking reasons without writing a stream, including
+  the rebase and uncommitted blocks a gate names by template and the unpushed
+  block with the upstream label its message names. `output.py` owns the JSON
+  shape: `emit_blocking_decision` is the one serializer and writer, so the
+  config-error and early-CLI blocks do not assemble a payload in `hook.py`.
 - `repository_facts.py` observes the best-effort repository facts the durable
   record keeps, and withholds the unpushed count unless the checkout still
   names the branch and commit the record reports. Every query through the
@@ -195,9 +195,10 @@ or writes standard output on its own:
   answer the write policy refuses. The reported worktree path loses only Git's
   terminating newline, so a checkout whose name ends in a space keeps the
   identity Git reported.
-- `state.py` carries the frozen reporting snapshot and the immutable stage
-  results; `PreparationBlock.reason` is the fixed, output-free explanation its
-  block records, which keeps a failure's message out of the durable log.
+- `state.py` carries the blocking decision, the domain facts a gate reads, the
+  mutable quality reporting accumulator and the immutable stage results;
+  `PreparationBlock.reason` is the fixed, output-free explanation its block
+  records, which keeps a failure's message out of the durable log.
 - `decision_log/composition.py` is the one named place that binds the real Git
   location queries to the decision-log adapters, so no constructor holds a
   silent Git default. `location_queries` builds the adapter from an explicit
@@ -266,10 +267,11 @@ splits that work into a command step and a pure decision function:
 - `unpushed_commits_gate` decides only from the collected `UpstreamComparison`
   or terminal decision. It performs no network access, writes no refs, renders
   nothing, and logs nothing, so a prepared comparison can exercise the block
-  and fail-open paths directly. `formatting.emit_unpushed_block` renders and
-  emits the payload after the gate has decided to block;
-  `formatting.upstream_label` is the presentation rule that turns the
-  comparison's fields into the displayed target.
+  and fail-open paths directly. `formatting.unpushed_blocking_decision` renders
+  the decision after the gate has decided to block, and `run_stop_checks` emits
+  it through the output adapter; `formatting.upstream_label` is the
+  presentation rule that turns the comparison's fields into the displayed
+  target.
 - `resolve_upstream` in `git.py` reads `branch.<name>.remote` and the first
   `branch.<name>.merge` value. `@{u}` cannot represent a URL-valued remote, and
   Git's `--get` returns the last merge value while `@{u}` uses the first.
@@ -369,7 +371,7 @@ adapters, all bound once at the composition edge:
   `PullRequestSummary` value; `github.py` implements the lookup and re-exports
   the value for its own callers.
 - The build-target reader arrives as a `BuildTargetEnumerator` callable that
-  returns the declared targets or the failure. `pipeline.pr_rebase_check` binds
+  returns the declared targets or the failure. `pipeline.pr_rebase_gate` binds
   the repository and Make driver before calling the gate, so `branch_gates.py`
   imports neither `driver.py` nor a target enumeration, and the typecheck hint
   and its warning stay derived from one read.
@@ -377,7 +379,8 @@ adapters, all bound once at the composition edge:
 `upstream_label.py` holds the display rule the unpushed warning and payload
 share, so the gate does not import `formatting.py`. A block carries a
 `BlockPayload` of template name and domain facts;
-`formatting.emit_decision_payload` renders it through the one payload emitter.
+`formatting.decision_blocking` renders it into a `BlockingDecision`, and
+`run_stop_checks` emits that decision through `output.emit_blocking_decision`.
 `tests/test_branch_gate_boundaries.py` proves in a fresh interpreter that
 importing the gate module loads no Git, GitHub, driver, formatting, template or
 subprocess module.
@@ -639,28 +642,39 @@ credential removal; `git.py` keeps the Git queries and configuration reads;
 temporary-directory probe and volume measurement; `exhaustion.py` owns the
 disk-exhaustion classifier. Keep transport work out of gate decision functions.
 
-The main state carrier is `HookState`, a frozen reporting snapshot that keeps
-user-facing failure output consistent by collecting the diff base, changed
-files, categories, selected driver, target decisions, command results, and any
-preparation error in one place. The orchestrator in `run_stop_checks` owns
-stdout emission and assembles the final snapshot with `dataclasses.replace`;
-stage helpers never mutate an existing snapshot.
+The state model separates repository facts from quality reporting:
 
-Immutability is deep, not just frozen attributes. `HookState` stores changed
-files, targets, and commands as tuples and categories as a `frozenset`, and
-`CommandResult` is a frozen dataclass, so neither a snapshot nor a recorded
-command can change after assembly. `QualityEvaluation.blocked` is derived from
-those recorded exit codes and the adapter's disk-exhaustion classifications; a
-test that mutates a command's `exit_code` fails rather than silently changing
-the result.
+- `HookState` is the frozen domain snapshot: the diff base, merge-base commit,
+  changed files, Git facts, and whether a fetch ran. Branch gates read only
+  this type.
+- `QualityReport` is a frozen reporting snapshot of what the quality stage
+  observed: categories, driver, target decisions, command results, and any
+  preparation error. The stage builds a new value from its evaluation.
+- `BlockingDecision` is the frozen value a blocking stage returns: the protocol
+  value and the rendered reason, with no JSON shape or stream.
+
+`post_turn_quality_stop_hook/output.py` is the only module that serializes a
+`BlockingDecision` or a non-blocking `systemMessage` and writes standard
+output, and the only module that writes an operator notice to standard error.
+`run_stop_checks` selects the first decision in preparation, quality, then
+branch order and emits it exactly once; no stage prints on its own.
+
+`formatting.format_reason(state, report)` is pure: it reads the facts and the
+report and returns text. Immutability holds where it matters: `HookState`
+stores changed files as a tuple, `QualityEvaluation` and `CommandResult` are
+frozen, and `QualityEvaluation.blocked` is derived from recorded exit codes and
+the adapter's disk-exhaustion classifications; a test that mutates a command's
+`exit_code` fails rather than silently changing the result. `QualityReport` is
+frozen too; the stage returns a new value instead of mutating a caller's
+object, and rendering never changes it.
 
 Each pipeline stage returns an immutable result rather than mutating shared
 state:
 
-- `PreparationReady` reports a resolved repository root and the snapshot that
+- `PreparationReady` reports a resolved repository root and the domain facts
   quality checks should continue from, `PreparationStop` reports a quiet
   non-repository exit, and `PreparationBlock` reports the failure together with
-  the partial snapshot,
+  the decision it will emit,
 - `CategorySelection` reports detected categories and requested targets,
 - `TargetSelection` reports present, skipped, and grouped quality targets,
 - `QualityEvaluation` reports detected categories, driver, target decisions,
@@ -684,12 +698,17 @@ targets against the selected driver, both in `quality_targets.py`;
 `quality_execution.py`; and `evaluate_changes` composes enumeration and
 execution from a caller-supplied `CategorySelection` in `quality.py`. The ports
 and limits those units share live in `quality_stage.py`, and the pipeline
-imports `select_categories`, `evaluate_changes`, and `evaluation_report` for
+imports `select_categories`, `evaluate_changes`, and `quality_report` for
 orchestration. Stage records keep category sets as `frozenset` so callers
-cannot mutate a returned evaluation. `run_quality_checks_if_needed` returns
-either a snapshot carrying the failure, a `QualityStop` when every failure is
-disk exhaustion, or the report built by `evaluation_report`, and
-`run_stop_checks` emits them: the block through `block_and_print` and the stop
+cannot mutate a returned evaluation. `run_quality_checks_if_needed` calls
+`quality_report(evaluation)`, which builds a new frozen report when the
+evaluation blocks, and returns either a `BlockingDecision`, a `QualityStop`
+when every failure is disk exhaustion, or `None`. The pipeline calls
+`formatting.quality_failure_decision` at that boundary, so `quality.py` imports
+no formatter and the decision unit has no template-engine dependency.
+Preparation failures use their own `formatting.preparation_failure_decision`,
+so the preparation stage does not share the quality-stage builder.
+`run_stop_checks` emits the decision through the output adapter and the stop
 notice through standard error. The quality stage therefore decides *whether* to
 block without writing to stdout; the orchestrator remains the only emitter for
 quality failures.
@@ -731,22 +750,23 @@ truncated once to the stated enumeration budget with the usual marker. Because
 that command can create worktree files, a launched enumeration marks the
 evaluation as possibly having changed the worktree, just as a build recipe does.
 `evaluate_changes` reports one warning for a quality-gate failure through the
-run's `PipelineObserver`, and `pr_rebase_check` reports its optional rebase
-hint the same way: neither unit writes the standard-library logger. Quality
-execution also emits the existing structured block reason. If enumeration fails
-while preparing that rebase hint, the hook keeps the rebase response and omits
-the unverified typecheck hint.
+run's `PipelineObserver`, and `pr_rebase_gate` reports its optional rebase hint
+the same way: neither unit writes the standard-library logger. Quality
+execution returns the existing structured reason inside a `BlockingDecision`.
+If enumeration fails while preparing that rebase hint, the hook keeps the
+rebase decision and omits the unverified typecheck hint.
 
 Keep new driver support inside that boundary. Avoid spreading driver-specific
 conditionals across the stop-check pipeline.
 
-`parse_env` accepts an optional `environ` mapping so tests can supply an
-isolated environment. Omitting it, or passing `None`, reads `os.environ`, which
-keeps a direct caller working without a composition step. `main` does not rely
-on that default: it passes the per-invocation `process.environ` snapshot
-explicitly, so the base ref and the runtime options both come from the same
-reading of the environment and a value the process changes mid-run cannot split
-one invocation's settings.
+`parse_env` requires the `environ` mapping; `main` passes the per-invocation
+`process.environ` snapshot explicitly, so the base ref, the free-space floor,
+and the runtime options all come from the same reading of the environment and a
+value the process changes mid-run cannot split one invocation's settings. The
+composition edge resolves the payload-free fallback directory from that same
+snapshot, and `resolve_start_cwd(hook_input, fallback)` reads no process
+global: the payload's `cwd` and `project_dir` win, and the supplied fallback is
+used only when both are absent.
 
 Subprocesses run by the hook receive a sanitized environment: `_subprocess_env`
 in `post_turn_quality_stop_hook/process.py` enriches `PATH`, removes
@@ -813,11 +833,12 @@ User-facing branch-state messages are rendered from Jinja templates under
 byte-for-byte aligned with `docs/templates/rebase_required.j2`.
 
 Branch-state gates return structured gate decisions. The gate functions decide
-whether they pass, skip, or block; `run_branch_state_gates` owns emitting any
-blocking JSON payload. Protected-branch skips must keep stdout silent, but
-should report bounded structured context through `PipelineObserver`, such as
-the gate, outcome, matched branch, and whether the match was local or upstream.
-The quality gate reports its own outcomes under `quality_gate_skip` and
+whether they pass, skip, or block; `run_branch_state_gates` returns the first
+blocking decision and `run_stop_checks` emits it once through the output
+adapter. Protected-branch skips must keep stdout silent, but should report
+bounded structured context through `PipelineObserver`, such as the gate,
+outcome, matched branch, and whether the match was local or upstream. The
+quality gate reports its own outcomes under `quality_gate_skip` and
 `quality_gate_block`, never as a branch-state gate.
 
 ### Decision log
@@ -918,8 +939,8 @@ Preserve these rules:
 - keep non-repository invocations quiet.
 
 The one deliberate exception to "print only the blocking payload" is the
-consecutive-failure breaker, which prints a non-blocking `systemMessage` when
-it short-circuits.
+consecutive-failure breaker, which emits a non-blocking `systemMessage` through
+`output.py` when it short-circuits.
 
 ### Consecutive-failure breaker
 
@@ -945,13 +966,15 @@ composes.
   derives the identity from a directory and `state_root` resolves the XDG
   location from an environment mapping and a home directory that the caller
   passes in. The adapter reports failures; it does not decide what they mean.
-- `hook_output.py` adapts the hook's wire format. Gates emit their decisions by
-  printing JSON at several sites in `pipeline.py`, so `capture_check_result`
+- `hook_output.py` adapts the hook's wire format. `run_stop_checks` emits at
+  most one blocking decision through `output.py`, and the early-CLI and legacy
+  `compush_check` paths use the same adapter, so `capture_check_result`
   captures standard output around the run, forwards it unchanged, and
   translates any JSON object line whose `decision` is `block` into
-  `CheckOutcome.BLOCKED`. This keeps the gates unaware of the breaker; a gate
-  that adds a new emission site is counted with no further change.
-  `short_circuit_message` renders the non-blocking `systemMessage`.
+  `CheckOutcome.BLOCKED`. This keeps the gates unaware of the breaker; a future
+  emission site that uses the adapter is counted with no further change.
+  `short_circuit_message` returns the message text;
+  `output.emit_system_message` owns the `systemMessage` wire shape.
 - `hook.main` is the composition root. It derives the `StreakId` from the
   start directory and builds the `FileStreakStore` from `os.environ`, passing
   `Path.home` as a resolver that `state_root` calls only when `XDG_STATE_HOME`

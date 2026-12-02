@@ -170,14 +170,11 @@ class TestRunStopChecksQualityIntegration:
                 observer=NullObserver(warn=no_warnings),
             )
 
-        assert isinstance(report, state_mod.HookState), (
-            f"expected a blocking report but got {report!r}"
+        assert isinstance(report, state_mod.BlockingDecision), (
+            f"expected a blocking decision but got {report!r}"
         )
-        assert report.ok is False, (
-            f"expected an unsuccessful report but got {report.ok!r}"
-        )
-        assert report.error == "netsuke not found", (
-            f"expected the selection failure but got {report.error!r}"
+        assert "Error: netsuke not found" in report.reason, (
+            f"expected the selection failure in the decision but got {report.reason!r}"
         )
         evaluate.assert_not_called()
 
@@ -197,7 +194,7 @@ class TestRunStopChecksQualityIntegration:
             mock.patch.object(
                 pipeline_mod, "unpushed_commits_gate", return_value=passing
             ) as unpushed,
-            mock.patch.object(pipeline_mod, "pr_rebase_check") as rebase,
+            mock.patch.object(pipeline_mod, "pr_rebase_gate") as rebase,
         ):
             rc = pipeline_mod.run_stop_checks(
                 REPO,

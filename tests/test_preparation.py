@@ -62,8 +62,8 @@ class TestPreparationOutcomes:
                 pass
             case _:
                 pytest.fail(f"expected a quiet stop but got {preparation!r}")
-        assert preparation.state.error is None, (
-            f"expected no reported error but got {preparation.state.error!r}"
+        assert preparation.notice is None, (
+            f"expected a quiet stop but got {preparation.notice!r}"
         )
 
     def test_non_repository_directory_returns_stop(self, tmp_path: Path) -> None:
@@ -85,8 +85,8 @@ class TestPreparationOutcomes:
                 pass
             case _:
                 pytest.fail(f"expected a quiet stop but got {preparation!r}")
-        assert preparation.state.error is None, (
-            f"expected no reported error but got {preparation.state.error!r}"
+        assert preparation.notice is None, (
+            f"expected a quiet stop but got {preparation.notice!r}"
         )
 
     def test_missing_git_blocks_with_a_hook_error(self) -> None:
@@ -111,12 +111,12 @@ class TestPreparationOutcomes:
         assert str(preparation.error) == "git not found on PATH", (
             f"expected the missing-git message but got {str(preparation.error)!r}"
         )
-        assert preparation.state.ok is False, (
-            f"expected an unsuccessful snapshot but got {preparation.state.ok!r}"
+        assert preparation.blocking.decision == "block", (
+            f"expected a blocking decision but got {preparation.blocking!r}"
         )
-        assert preparation.state.error == "git not found on PATH", (
-            f"expected the missing-git message in the snapshot but got "
-            f"{preparation.state.error!r}"
+        assert "Error: git not found on PATH" in preparation.blocking.reason, (
+            f"expected the missing-git message in the decision but got "
+            f"{preparation.blocking.reason!r}"
         )
 
     def test_changed_files_failure_keeps_merge_base_reporting(
@@ -160,8 +160,9 @@ class TestPreparationOutcomes:
             f"expected the fetch fact to be retained but got "
             f"{preparation.state.fetched!r}"
         )
-        assert preparation.state.ok is False, (
-            f"expected an unsuccessful snapshot but got {preparation.state.ok!r}"
+        assert "Error: git diff failed" in preparation.blocking.reason, (
+            f"expected the diff failure in the decision but got "
+            f"{preparation.blocking.reason!r}"
         )
 
         rc = pipeline_mod.run_stop_checks(
@@ -216,8 +217,9 @@ class TestPreparationOutcomes:
         assert str(preparation.error) == "fetch failed", (
             f"expected the fetch failure but got {str(preparation.error)!r}"
         )
-        assert preparation.state.ok is False, (
-            f"expected an unsuccessful snapshot but got {preparation.state.ok!r}"
+        assert "Error: fetch failed" in preparation.blocking.reason, (
+            f"expected the fetch failure in the decision but got "
+            f"{preparation.blocking.reason!r}"
         )
         assert preparation.state.fetched is False, (
             f"expected no completed fetch but got {preparation.state.fetched!r}"

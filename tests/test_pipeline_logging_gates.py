@@ -58,11 +58,11 @@ class TestGateRecording:
             ),
             mock.patch.object(
                 pipeline_mod,
-                "pr_rebase_check",
-                return_value=0,
+                "pr_rebase_gate",
+                return_value=None,
             ),
         ):
-            rc = pipeline_mod.run_branch_state_gates(
+            blocking = pipeline_mod.run_branch_state_gates(
                 REPO,
                 state,
                 options,
@@ -73,7 +73,7 @@ class TestGateRecording:
             )
         log.finish()
 
-        assert rc == 0
+        assert blocking is None, f"expected no block but got {blocking!r}"
         finish = finish_record(tmp_path / "state")
         outcomes = gate_outcomes(finish)
         assert outcomes["uncommitted_changes"] == "pass"
@@ -96,7 +96,7 @@ class TestGateRecording:
                     gate="uncommitted_changes", outcome="pass", reason="clean"
                 ),
             ),
-            mock.patch.object(pipeline_mod, "pr_rebase_check", return_value=0),
+            mock.patch.object(pipeline_mod, "pr_rebase_gate", return_value=None),
         ):
             pipeline_mod.run_branch_state_gates(
                 REPO,
@@ -193,8 +193,8 @@ class TestGateRecording:
             config=Config(gate_unpushed_commits=False, gate_pr_rebase=False),
         )
         repository = FakeRepositoryOperations(branch="feature", dirty=True)
-        with mock.patch.object(pipeline_mod, "pr_rebase_check", return_value=0):
-            rc = pipeline_mod.run_branch_state_gates(
+        with mock.patch.object(pipeline_mod, "pr_rebase_gate", return_value=None):
+            blocking = pipeline_mod.run_branch_state_gates(
                 REPO,
                 state,
                 options,
@@ -206,7 +206,10 @@ class TestGateRecording:
         log.finish()
 
         finish = finish_record(tmp_path / "state")
-        assert rc == 0
+        assert blocking is not None, "a dirty port answer must return a decision"
+        assert "Please commit outstanding changes" in blocking.reason, (
+            f"expected the gate template in {blocking.reason!r}"
+        )
         assert finish["decision"] == "block"
         assert finish["block_reason"] == "uncommitted changes present"
         assert gate_outcomes(finish)["uncommitted_changes"] == "block"
@@ -228,7 +231,7 @@ class TestGateRecording:
         )
         error = HookError("has_uncommitted_work", "git status failed")
         repository = FakeRepositoryOperations(dirty=None, dirty_error=error)
-        with mock.patch.object(pipeline_mod, "pr_rebase_check", return_value=0):
+        with mock.patch.object(pipeline_mod, "pr_rebase_gate", return_value=None):
             pipeline_mod.run_branch_state_gates(
                 REPO,
                 state,

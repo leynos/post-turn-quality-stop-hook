@@ -17,6 +17,8 @@ import typing as typ
 
 import pytest
 
+from post_turn_quality_stop_hook.templates import render
+
 if typ.TYPE_CHECKING:
     from pathlib import Path
 
@@ -102,6 +104,22 @@ def _run_hook(repo: Path, **env_overrides: str) -> subprocess.CompletedProcess[s
     )
 
 
+def _run_hook_raw(
+    repo: Path, **env_overrides: str
+) -> subprocess.CompletedProcess[bytes]:
+    """Run the hook CLI without text decoding, for byte-for-byte assertions."""
+    env = os.environ.copy()
+    env.update(env_overrides)
+    return subprocess.run(
+        [sys.executable, "-m", "post_turn_quality_stop_hook.hook"],
+        input=json.dumps({"cwd": str(repo)}).encode(),
+        cwd=repo,
+        capture_output=True,
+        check=False,
+        env=env,
+    )
+
+
 def _write_makefile(repo: Path, *, fails: bool) -> None:
     """Declare one lint target that leaves a relative sentinel when it runs."""
     recipe = "@touch lint-ran; exit 1" if fails else "@touch lint-ran"
@@ -144,6 +162,65 @@ def test_disabled_quality_gate_skips_build_targets(tmp_path: Path) -> None:
         f"expected no output with the quality gate disabled, got {result.stdout!r}"
     )
     assert not _sentinel(repo).exists(), "the disabled gate must not run build targets"
+
+
+@pytest.mark.usefixtures("git_env")
+def test_quality_block_precedes_the_uncommitted_gate(tmp_path: Path) -> None:
+    """A failing quality target wins over a dirty working tree.
+
+    The repository has both a failing declared target and an uncommitted code
+    change, so the enabled uncommitted gate would also block. The full hook
+    must emit exactly the quality decision.
+    """
+    repo = _init_repo(tmp_path)
+    _git(repo, "checkout", "-b", "feature")
+    _write_makefile(repo, fails=True)
+
+    result = _run_hook(repo)
+
+    assert result.returncode == 0, (
+        f"expected exit 0 but got {result.returncode}: {result.stderr!r}"
+    )
+    assert result.stdout.endswith("\n"), (
+        f"the payload must end with a newline: {result.stdout!r}"
+    )
+    assert len(result.stdout.splitlines()) == 1, (
+        f"expected one payload line but got {result.stdout!r}"
+    )
+    payload = json.loads(result.stdout)
+    assert list(payload) == ["decision", "reason"], (
+        f"expected exactly the decision and reason keys but got {list(payload)!r}"
+    )
+    assert payload["decision"] == "block", (
+        f"expected a blocking decision but got {payload['decision']!r}"
+    )
+    assert "Command failed" in payload["reason"], (
+        f"expected the quality failure in the reason but got {payload['reason']!r}"
+    )
+    assert render("uncommitted_required.j2") not in payload["reason"], (
+        f"expected the quality block to win but got {payload['reason']!r}"
+    )
+
+
+@pytest.mark.usefixtures("git_env")
+def test_uncommitted_only_block_uses_the_exact_template(tmp_path: Path) -> None:
+    """A dirty tree with passing targets emits the rendered commit reminder."""
+    repo = _init_repo(tmp_path)
+    _git(repo, "checkout", "-b", "feature")
+    _write_makefile(repo, fails=False)
+
+    result = _run_hook_raw(repo)
+
+    expected_reason = render("uncommitted_required.j2")
+    expected_stdout = (
+        json.dumps({"decision": "block", "reason": expected_reason}) + "\n"
+    ).encode()
+    assert result.returncode == 0, (
+        f"expected exit 0 but got {result.returncode}: {result.stderr!r}"
+    )
+    assert result.stdout == expected_stdout, (
+        f"expected the complete payload bytes but got {result.stdout!r}"
+    )
 
 
 @pytest.mark.usefixtures("git_env")
