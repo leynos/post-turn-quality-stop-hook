@@ -137,10 +137,10 @@ class TestStreamingProperties:
         assert actual == expected
 
     @given(
-        text=st.text(alphabet="abc ", min_size=33, max_size=200).map(
-            lambda value: "No space left on device " + value
+        text=st.integers(min_value=2, max_value=8).map(
+            lambda blocks: "a" * (24 * blocks) + "No space left on device"
         ),
-        cuts=st.lists(st.integers(min_value=0, max_value=200), max_size=10),
+        cuts=st.lists(st.integers(min_value=0, max_value=300), max_size=10),
     )
     def test_segments_keep_the_prefix_and_the_budget(
         self, text: str, cuts: list[int]
@@ -160,10 +160,9 @@ class TestStreamingProperties:
                 splitter.feed(chunk)
             splitter.finish()
 
-        assert segments, "a line over the budget must produce segments"
+        assert segments, "a later diagnostic must retain a continuation"
         for segment in segments:
             assert len(segment) <= limit + context
-        for segment in segments[1:]:
             assert segment.startswith(text[:context]), (
                 f"continuation lost the prefix: {segment!r}"
             )
@@ -189,6 +188,22 @@ class TestAnsiStripper:
 
         assert stripper.feed("text\x1b[0m") == "text"
         assert stripper.finish() == ""
+
+    def test_an_oversized_osc_is_discarded_until_its_bel(self) -> None:
+        """An OSC payload over the budget suppresses content, not the stream."""
+        stripper = capture_mod._AnsiStripper()
+
+        assert stripper.feed("\x1b]0;title" + "a" * 5000) == ""
+        assert stripper.feed("hidden") == ""
+        assert stripper.feed("\x07visible") == "visible"
+
+    def test_an_oversized_osc_discards_through_a_split_st(self) -> None:
+        """A terminator split across reads still ends the discarded payload."""
+        stripper = capture_mod._AnsiStripper()
+
+        assert stripper.feed("\x1b]0;title" + "a" * 5000) == ""
+        assert stripper.feed("hidden\x1b") == ""
+        assert stripper.feed("\\visible") == "visible"
 
     def test_plain_text_after_a_complete_escape_is_released(self) -> None:
         """Only an incomplete sequence is held, not the text that follows it.
@@ -719,6 +734,8 @@ from post_turn_quality_stop_hook import capture
 child = {child_code!r}
 tracemalloc.start()
 result = capture.run([sys.executable, "-c", child], {str(tmp_path)!r}, 100)
+if result.returncode != 0 or "No space left on device" not in result.stdout:
+    raise SystemExit("strong-evidence flood did not complete")
 _current, peak = tracemalloc.get_traced_memory()
 print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
 """
@@ -1051,6 +1068,15 @@ class TestEvidenceCandidate:
     def test_diagnostic_lines_are_candidates(self, line: str) -> None:
         """Each exhaustion and watch-limit shape survives the filter."""
         assert capture_mod.is_exhaustion_candidate(line) is True
+
+    def test_punctuation_separated_enospc_is_a_candidate(self) -> None:
+        """The final classifier decides; the filter keeps every ENOSPC line."""
+        assert (
+            capture_mod.is_exhaustion_candidate(
+                "write failed; the reported error was ENOSPC."
+            )
+            is True
+        )
 
     def test_unrelated_output_is_not_a_candidate(self) -> None:
         """An ordinary line costs one cheap substring scan, not a regex pass."""

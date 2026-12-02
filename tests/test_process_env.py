@@ -470,25 +470,51 @@ class TestEnrichedPathCache:
         Every subprocess the hook starts asks for this answer, so repeating the
         filesystem probes is the regression this cache exists to remove.
         """
-        process_mod._enriched_path.cache_clear()
+        process_mod._cached_enriched_path.cache_clear()
 
         first = process_mod._enriched_path("/usr/bin", str(tmp_path))
         second = process_mod._enriched_path("/usr/bin", str(tmp_path))
 
         assert first == second
-        info = process_mod._enriched_path.cache_info()
+        info = process_mod._cached_enriched_path.cache_info()
         assert info.misses == 1, f"expected one computation, got {info!r}"
         assert info.hits == 1, f"expected the second call to hit, got {info!r}"
 
+    def test_a_relative_home_is_probed_in_each_working_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A relative home names different directories under different cwds."""
+        first = tmp_path / "first"
+        second = tmp_path / "second"
+        first.mkdir()
+        (second / "home" / ".local" / "bin").mkdir(parents=True)
+
+        monkeypatch.chdir(first)
+        without_tool = process_mod._subprocess_env(
+            environ={"HOME": "home", "PATH": "/usr/bin"}
+        )
+        monkeypatch.chdir(second)
+        with_tool = process_mod._subprocess_env(
+            environ={"HOME": "home", "PATH": "/usr/bin"}
+        )
+
+        tool = "home" + os.sep + ".local" + os.sep + "bin"
+        assert tool not in without_tool["PATH"].split(os.pathsep), (
+            "the first working directory has no tool directory"
+        )
+        assert tool in with_tool["PATH"].split(os.pathsep), (
+            "a relative home must be probed in the new working directory"
+        )
+
     def test_a_changed_input_is_computed_again(self, tmp_path: Path) -> None:
         """A different PATH or home must not reuse another environment's answer."""
-        process_mod._enriched_path.cache_clear()
+        process_mod._cached_enriched_path.cache_clear()
 
         process_mod._enriched_path("/usr/bin", str(tmp_path))
         process_mod._enriched_path("/opt/bin", str(tmp_path))
         process_mod._enriched_path("/usr/bin", str(tmp_path / "other"))
 
-        info = process_mod._enriched_path.cache_info()
+        info = process_mod._cached_enriched_path.cache_info()
         expected_misses = 3
         assert info.misses == expected_misses, (
             f"each distinct input must compute once, got {info!r}"

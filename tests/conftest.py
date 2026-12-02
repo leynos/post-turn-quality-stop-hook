@@ -78,9 +78,9 @@ def _fresh_enriched_path_cache() -> typ.Iterator[None]:
     earlier test, or monkeypatches the filesystem, must not observe a value
     computed from that earlier state.
     """
-    process_mod._enriched_path.cache_clear()
+    process_mod._cached_enriched_path.cache_clear()
     yield
-    process_mod._enriched_path.cache_clear()
+    process_mod._cached_enriched_path.cache_clear()
 
 
 @pytest.fixture(autouse=True)

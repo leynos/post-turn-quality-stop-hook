@@ -99,16 +99,31 @@ _TOOL_DIR_PARTS = (
 
 
 @functools.cache
+def _cached_enriched_path(original: str, home: str) -> str:
+    """Return the memoized answer for one absolute home."""
+    return _compute_enriched_path(original, Path(home))
+
+
+def _compute_enriched_path(original: str, home_path: Path) -> str:
+    """Return ``original`` with the home's existing tool directories prepended."""
+    entries = original.split(os.pathsep)
+    for parts in _TOOL_DIR_PARTS:
+        candidate = home_path.joinpath(*parts)
+        text = str(candidate)
+        if candidate.is_dir() and text not in entries:
+            entries.insert(0, text)
+    return os.pathsep.join(entries)
+
+
 def _enriched_path(original: str, home: str) -> str:
     """Return ``original`` with the home's existing tool directories prepended.
 
     Enrichment makes several filesystem probes for every subprocess the hook
     starts, and those directories do not change while one invocation runs.
-    The result is therefore cached on the exact inputs it depends on: the raw
-    ``PATH`` and the home the child's environment names. A caller with a
-    different snapshot, or a different ``PATH``, computes its own answer, so a
-    cached value can never leak another environment's directories into a
-    child.
+    An absolute home is therefore cached on the exact inputs it depends on:
+    the raw ``PATH`` and the home the child's environment names. A relative
+    home is resolved against the working directory, so it is probed afresh
+    rather than sharing an answer with a different directory.
 
     Parameters
     ----------
@@ -125,13 +140,9 @@ def _enriched_path(original: str, home: str) -> str:
 
     """
     home_path = Path(home)
-    entries = original.split(os.pathsep)
-    for parts in _TOOL_DIR_PARTS:
-        candidate = home_path.joinpath(*parts)
-        text = str(candidate)
-        if candidate.is_dir() and text not in entries:
-            entries.insert(0, text)
-    return os.pathsep.join(entries)
+    if home_path.is_absolute():
+        return _cached_enriched_path(original, home)
+    return _compute_enriched_path(original, home_path)
 
 
 def _subprocess_env(

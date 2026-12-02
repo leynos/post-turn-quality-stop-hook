@@ -173,20 +173,16 @@ def is_exhaustion_candidate(line: str) -> bool:
 def _is_candidate_text(text: str) -> bool:
     """Return whether one text view carries a token the classifier can read."""
     folded = text.casefold()
-    if not any(
-        token in folded for token in ("enospc", "no space left", "os error 28", "watch")
-    ):
-        # The common case: avoid six regular-expression searches per line.
+    if "enospc" in folded:
+        # Keep every ENOSPC mention for the final classifier, which applies
+        # the identifier, expectation, recovery and watch-limit rules. A
+        # punctuation-separated report must not be dropped by this filter.
+        return True
+    if not any(token in folded for token in ("no space left", "os error 28", "watch")):
+        # The common case: avoid the remaining regular-expression searches.
         return False
     return any(
-        pattern.search(text) is not None
-        for pattern in (
-            _DISK_EXHAUSTION,
-            _ENOSPC_REPORT,
-            _ENOSPC_CODE,
-            _STANDALONE_ENOSPC,
-            _WATCH_LIMIT,
-        )
+        pattern.search(text) is not None for pattern in (_DISK_EXHAUSTION, _WATCH_LIMIT)
     )
 
 

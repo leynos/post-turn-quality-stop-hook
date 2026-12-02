@@ -385,6 +385,7 @@ full_name = [
   "post_turn_quality_stop_hook.capture._LineWindow.has_lines",
   "post_turn_quality_stop_hook.capture._LineWindow.lines",
   "post_turn_quality_stop_hook.capture._AnsiStripper.feed",
+  "post_turn_quality_stop_hook.capture._AnsiStripper._discard_osc",
   "post_turn_quality_stop_hook.capture._AnsiStripper.finish",
 ]
 path = "post_turn_quality_stop_hook/capture.py"

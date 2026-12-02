@@ -530,6 +530,34 @@ class TestLargeRepositoryHook:
             f"the gate must reuse the preparation snapshot, got {queries!r}"
         )
 
+    def test_a_clean_checkout_reuses_the_discovery_snapshot(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A clean tracked tree reaches the untracked question and reuses it.
+
+        The large fixture has staged changes, so its committed diff is dirty
+        before the untracked query runs. This checkout is clean apart from one
+        untracked file, so one query proves the gate consulted the snapshot.
+        """
+        repo = _build_repository(tmp_path / "snapshot", large=False)
+        (repo / "notes.txt").write_text("draft\n", encoding="utf-8")
+        environment = RunEnvironment(
+            tmp_path / "snapshot-env", repo, config_text=CONFIG_QUALITY_OFF
+        )
+        environment.clear_logs()
+
+        rc = environment.run_hook()
+
+        payload = json.loads(capsys.readouterr().out)
+        assert rc == 0, f"a block exits zero, got {rc!r}"
+        assert payload["decision"] == "block", payload
+        queries = _untracked_queries(environment)
+        assert len(queries) == 1, (
+            f"the gate must answer from the preparation snapshot, got {queries!r}"
+        )
+
     def test_a_build_created_file_invalidates_the_discovery_snapshot(
         self,
         tmp_path: Path,

@@ -288,13 +288,16 @@ class _LineSplitter:
 
     def feed(self, text: str) -> None:
         """Split one normalized chunk and publish each complete line."""
-        while text:
-            newline = text.find("\n")
+        start = 0
+        length = len(text)
+        while start < length:
+            newline = text.find("\n", start)
             if newline < 0:
-                self._scan(text)
-                self._append_partial(text)
+                fragment = text[start:]
+                self._scan(fragment)
+                self._append_partial(fragment)
                 return
-            fragment = text[:newline]
+            fragment = text[start:newline]
             self._scan(fragment)
             self._finalize_exclusion()
             line = "".join([*self._partial, fragment])
@@ -308,7 +311,7 @@ class _LineSplitter:
             )
             self._publish_line()
             self._reset_line_state()
-            text = text[newline + 1 :]
+            start = newline + 1
 
     def _consume_pending_expectation(self, text: str) -> bool:
         """Resolve an expectation word awaiting whitespace and a colon.
@@ -623,14 +626,20 @@ class _AnsiStripper:
     strip-then-truncate order produced, rather than to escape bytes.
     """
 
-    __slots__ = ("_pending",)
+    __slots__ = ("_discarding_osc", "_pending")
 
     def __init__(self) -> None:
-        """Start with no deferred escape sequence."""
+        """Start with no deferred escape sequence or discarded OSC."""
         self._pending = ""
+        self._discarding_osc = False
 
     def feed(self, text: str) -> str:
         """Return the sanitized prefix and hold only an incomplete suffix."""
+        if self._discarding_osc:
+            visible = self._discard_osc(text)
+            if visible is None:
+                return ""
+            text = visible
         if not text:
             return ""
         buffered = self._pending + text
@@ -643,18 +652,47 @@ class _AnsiStripper:
             return prefix + self._release_or_hold(buffered[last_end:])
         return self._release_or_hold(buffered)
 
+    def _discard_osc(self, text: str) -> str | None:
+        """Discard an oversized OSC payload through its terminator."""
+        buffered = self._pending + text
+        bel = buffered.find("\x07")
+        st = buffered.find("\x1b\\")
+        endings = [(index, 1) for index in (bel,) if index >= 0]
+        endings.extend((index, 2) for index in (st,) if index >= 0)
+        if not endings:
+            # Hold a trailing ESC in case the ST terminator spans the next
+            # read; every other byte belongs to the discarded payload.
+            self._pending = "\x1b" if buffered.endswith("\x1b") else ""
+            return None
+        index, width = min(endings)
+        self._discarding_osc = False
+        self._pending = ""
+        return buffered[index + width :]
+
     def _release_or_hold(self, text: str) -> str:
         """Release plain text and hold a bounded incomplete escape suffix."""
         last_escape = text.rfind("\x1b")
-        if last_escape >= 0 and len(text) - last_escape <= _ANSI_PENDING_LIMIT:
-            self._pending = text[last_escape:]
-            return strip_ansi(text[:last_escape])
+        if last_escape >= 0:
+            suffix = text[last_escape:]
+            if len(suffix) <= _ANSI_PENDING_LIMIT:
+                self._pending = suffix
+                return strip_ansi(text[:last_escape])
+            if suffix.startswith("\x1b]"):
+                # An unterminated OSC has outgrown the pending budget. Stop
+                # emitting the payload but keep discarding until its
+                # terminator so later content is not treated as visible.
+                self._discarding_osc = True
+                self._pending = ""
+                return strip_ansi(text[:last_escape])
         self._pending = ""
         return strip_ansi(text)
 
     def finish(self) -> str:
         """Return the sanitized held suffix."""
         pending, self._pending = self._pending, ""
+        if self._discarding_osc:
+            self._discarding_osc = False
+            return ""
         return strip_ansi(pending)
 
 
@@ -788,30 +826,61 @@ def _start_readers(  # ruff:ignore[too-many-arguments]  # two pipes, two sinks, 
     *,
     errors: str,
     failures: list[BaseException],
-) -> list[threading.Thread]:
-    """Start one reader thread per pipe and return the threads."""
-    readers = [
-        threading.Thread(
+    readers: list[threading.Thread],
+) -> None:
+    """Start one reader thread per pipe, recording each started reader."""
+    for stream, sink, name in (
+        (stdout, stdout_sink, "capture-stdout"),
+        (stderr, stderr_sink, "capture-stderr"),
+    ):
+        reader = threading.Thread(
             target=_read_stream,
-            args=(stdout, stdout_sink),
+            args=(stream, sink),
             kwargs={"errors": errors, "failures": failures},
-            name="capture-stdout",
+            name=name,
             daemon=True,
-        ),
-        threading.Thread(
-            target=_read_stream,
-            args=(stderr, stderr_sink),
-            kwargs={"errors": errors, "failures": failures},
-            name="capture-stderr",
-            daemon=True,
-        ),
-    ]
-    for reader in readers:
+        )
         reader.start()
-    return readers
+        readers.append(reader)
 
 
-def run(  # ruff:ignore[too-many-arguments,too-many-locals]  # command, directory, limit, environment and decode policy are distinct inputs; the capture state is local to one run.
+def _drain_with_readers(  # ruff:ignore[too-many-arguments]  # the child, two sinks, the decode policy and the failure list are distinct inputs.
+    proc: subprocess.Popen[bytes],
+    stdout_sink: _StreamSink,
+    stderr_sink: _StreamSink,
+    *,
+    errors: str,
+    failures: list[BaseException],
+) -> None:
+    """Start a reader per pipe and join both, cleaning up a partial start."""
+    readers: list[threading.Thread] = []
+    try:
+        _start_readers(
+            typ.cast("typ.BinaryIO", proc.stdout),
+            typ.cast("typ.BinaryIO", proc.stderr),
+            stdout_sink,
+            stderr_sink,
+            errors=errors,
+            failures=failures,
+            readers=readers,
+        )
+    except Exception:
+        # A reader that did start must be joined after the child is reaped,
+        # and a pipe with no reader must be closed so it cannot keep the
+        # child alive.
+        proc.kill()
+        proc.wait()
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
+        for reader in readers:
+            reader.join()
+        raise
+    for reader in readers:
+        reader.join()
+
+
+def run(  # ruff:ignore[too-many-arguments]  # command, directory, limit, environment and decode policy are distinct inputs.
     cmd: list[str],
     cwd: Path,
     max_chars: int,
@@ -893,16 +962,9 @@ def run(  # ruff:ignore[too-many-arguments,too-many-locals]  # command, director
     stdout_sink = _StreamSink(max_chars, on_stdout_chunk)
     stderr_sink = _StreamSink(max_chars)
     failures: list[BaseException] = []
-    readers = _start_readers(
-        typ.cast("typ.BinaryIO", proc.stdout),
-        typ.cast("typ.BinaryIO", proc.stderr),
-        stdout_sink,
-        stderr_sink,
-        errors=errors,
-        failures=failures,
+    _drain_with_readers(
+        proc, stdout_sink, stderr_sink, errors=errors, failures=failures
     )
-    for reader in readers:
-        reader.join()
     returncode = proc.wait()
     if failures:
         # The readers drained and the child was reaped first, so a decode

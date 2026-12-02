@@ -527,48 +527,50 @@ always passes a `FreeSpacePolicy` built from the options. A zero threshold
 disables the probe. `StopCheckOptions.temp_dirs` carries the directories
 `parse_env` resolved from the injected environment mapping.
 
-`capture.run` classifies a non-zero exit while it drains the command, matching
-both the raw and ANSI-stripped evidence, so neither the streaming window nor
-ANSI stripping can hide the evidence. It retains each candidate line with its
-surrounding context in a bounded buffer, and lines the classifier accepts on
-their own enter a separate first-and-last window. A report in the dropped
-middle of a large stream, or an early report followed by a long candidate
-flood, therefore still classifies. Traceback source lines are skipped as they
-stream rather than through a fixed lookback. The result travels to
-`execution.run_build_targets` through `CapturedProcess.disk_exhausted` and is
-recorded in `CommandResult.disk_exhausted`. A zero exit, the empty-target
-sentinel, and a missing executable are never marked. The pattern is applied to
-the untruncated evidence lines, line by line. `No space left on device` and
-`os error 28` match on any line. `ENOSPC` must be the reported error value — a
-whole line, after a colon, equals sign, `errno`, or opening bracket, wrapped or
-followed by a colon, after a write/failure verb, after `error`/`errno`, or in
-the npm form `npm ERR! code ENOSPC` — with an error, write, or disk word on the
-same line, and without an identifier-mention phrase. A bare `code ENOSPC` is
-not enough. Expectation lines (`assert`, `assertion failed`, `Expected:`,
-spaced comparisons) are rejected first. Watch-limit evidence is gathered across
-both command streams and both the raw and ANSI-stripped forms before
-classification, so an errno-only line is attributed to a watch limit split
-across streams or coloured inside its reason. A phrase clause naming a write or
-create operation still counts, as does an explicit `ENOSPC` write report
-outside the watch clause when its own or immediately preceding clause reports
-the write, so a recovered watch warning does not hide a genuine write failure;
-a write verb in an unrelated clause or in the watch clause itself does not
-count, and a bare `OSError: [Errno 28] ...` line does not. `max_user_watches`
-counts only with `reached`/`exceeded` context. Watch-limit evidence is
-collected from lines that survive the source and expectation exclusions, so a
-quoted phrase cannot suppress a disk report on another stream. Each clause of a
-recovery line is scanned with the recovered condition itself excluded, so a
-watch failure before or after that condition is still seen. A clause stating
-that the process recovered from or after the phrase is handled evidence for
-that condition only; the rest of the line is still judged. A write failure
-before or after the recovery counts, and a phrase inside the recovered
-condition does not. The remaining clauses are joined before judging, so a write
-error and its reported code stay connected across a clause break; identifier
-mentions remain excluded. Source excerpts are skipped: indented lines inside a
-Python traceback and pytest's source context, including the unmarked lines
-before a `>` marker; the unindented exception line is still judged. These rules
-keep a quoted phrase, a lint message naming the identifier, a source excerpt,
-and a watch limit from suppressing a real failure.
+`capture.run` drains the command and returns the retained windows together with
+the full-stream evidence. `execution.run_build_targets` and
+`driver.get_netsuke_targets` apply `streams_report_exhaustion` to that evidence
+and gate the result on a non-zero exit, so a successful child can carry
+evidence without blocking. Both the raw and ANSI-stripped evidence are matched;
+ANSI stripping happens before the output budget, so escape sequences cannot
+consume it. Evidence is bounded: strong reports and their context are kept in
+first-and-last windows and the per-line segment budget, so a report outside
+those windows can be lost. Within that bound, a report in the dropped middle or
+an early report followed by a long candidate flood still classifies. Traceback
+and pytest source lines are resolved as they stream rather than through a fixed
+lookback. The classification is recorded in `CommandResult.disk_exhausted`. A
+zero exit, the empty-target sentinel, and a missing executable are never
+marked. The pattern is applied to the retained evidence lines, line by line.
+`No space left on device` and `os error 28` match on any line. `ENOSPC` must be
+the reported error value — a whole line, after a colon, equals sign, `errno`,
+or opening bracket, wrapped or followed by a colon, after a write/failure verb,
+after `error`/`errno`, or in the npm form `npm ERR! code ENOSPC` — with an
+error, write, or disk word on the same line, and without an identifier-mention
+phrase. A bare `code ENOSPC` is not enough. Expectation lines (`assert`,
+`assertion failed`, `Expected:`, spaced comparisons) are rejected first.
+Watch-limit evidence is gathered across both command streams and both the raw
+and ANSI-stripped forms before classification, so an errno-only line is
+attributed to a watch limit split across streams or coloured inside its reason.
+A phrase clause naming a write or create operation still counts, as does an
+explicit `ENOSPC` write report outside the watch clause when its own or
+immediately preceding clause reports the write, so a recovered watch warning
+does not hide a genuine write failure; a write verb in an unrelated clause or
+in the watch clause itself does not count, and a bare `OSError: [Errno 28] ...`
+line does not. `max_user_watches` counts only with `reached`/`exceeded`
+context. Watch-limit evidence is collected from lines that survive the source
+and expectation exclusions, so a quoted phrase cannot suppress a disk report on
+another stream. Each clause of a recovery line is scanned with the recovered
+condition itself excluded, so a watch failure before or after that condition is
+still seen. A clause stating that the process recovered from or after the
+phrase is handled evidence for that condition only; the rest of the line is
+still judged. A write failure before or after the recovery counts, and a phrase
+inside the recovered condition does not. The remaining clauses are joined
+before judging, so a write error and its reported code stay connected across a
+clause break; identifier mentions remain excluded. Source excerpts are skipped:
+indented lines inside a Python traceback and pytest's source context, including
+the unmarked lines before a `>` marker; the unindented exception line is still
+judged. These rules keep a quoted phrase, a lint message naming the identifier,
+a source excerpt, and a watch limit from suppressing a real failure.
 
 One case is an acknowledged exception to the no-masking rule: a single target
 invocation includes its prerequisites' output, and text cannot prove which line
