@@ -264,13 +264,13 @@ class TestHasUncommittedChanges:
 
     @pytest.mark.parametrize(
         ("stdout", "expected"),
-        [("", False), (" \n", True)],
-        ids=["empty", "space-only-filename"],
+        [("", False), (" \n", False), ("file.py\n", True)],
+        ids=["empty", "whitespace-only", "filename"],
     )
-    def test_untracked_output_is_dirty_only_for_a_record(
+    def test_untracked_output_uses_its_stripped_content(
         self, stdout: str, expected: bool
     ) -> None:
-        """An empty listing is clean, but a single-space filename is dirty."""
+        """A blank listing is clean; a real filename is dirty."""
         with mock.patch.object(git_mod, "run") as mock_run:
             mock_run.side_effect = [
                 _completed(0),

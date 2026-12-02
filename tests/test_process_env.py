@@ -96,6 +96,41 @@ class TestRunOSError:
         with pytest.raises(FileNotFoundError):
             process_mod.run(["definitely-not-an-installed-executable"], tmp_path)
 
+    def test_a_cwd_named_file_not_found_reports_every_field(
+        self, tmp_path: Path
+    ) -> None:
+        """A controlled cwd failure preserves its exception text verbatim."""
+        missing = tmp_path / "missing"
+        expected = FileNotFoundError(2, "No such file or directory", str(missing))
+        with mock.patch.object(process_mod.subprocess, "run", side_effect=expected):
+            result = process_mod.run(["tool", "--flag"], missing)
+
+        assert result.args == ["tool", "--flag"]
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert result.stderr == str(expected), (
+            f"expected the exception text {str(expected)!r} but got {result.stderr!r}"
+        )
+        assert isinstance(result, process_mod.LaunchedProcess)
+        assert result.launched is False
+
+    def test_an_unrelated_not_a_directory_reports_every_field(
+        self, tmp_path: Path
+    ) -> None:
+        """Any NotADirectoryError is converted, whatever path it names."""
+        expected = NotADirectoryError(20, "Not a directory", "/elsewhere")
+        with mock.patch.object(process_mod.subprocess, "run", side_effect=expected):
+            result = process_mod.run(["tool"], tmp_path)
+
+        assert result.args == ["tool"]
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert result.stderr == str(expected), (
+            f"expected the exception text {str(expected)!r} but got {result.stderr!r}"
+        )
+        assert isinstance(result, process_mod.LaunchedProcess)
+        assert result.launched is False
+
     def test_a_filename_less_file_not_found_matches_the_dot_cwd(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -369,6 +404,34 @@ class TestSubprocessEnv:
 
         assert entries == existing, (
             f"existing entries must keep their order and repeats, got {entries!r}"
+        )
+
+    def test_a_mixed_path_keeps_present_candidates_and_orders_the_rest(
+        self, tmp_path: Path
+    ) -> None:
+        """Present candidates stay put; every missing one is prepended in order."""
+        for parts in _EXTRA_DIR_PARTS:
+            tmp_path.joinpath(*parts).mkdir(parents=True)
+        cargo_bin = str(tmp_path / ".cargo" / "bin")
+        local_bin = str(tmp_path / ".local" / "bin")
+        inherited = ["/usr/bin", cargo_bin, "/usr/bin", local_bin, "/bin"]
+
+        entries = process_mod._subprocess_env(
+            environ={"HOME": str(tmp_path), "PATH": os.pathsep.join(inherited)}
+        )["PATH"].split(os.pathsep)
+
+        expected = [
+            str(tmp_path / "go" / "bin"),
+            str(tmp_path / ".lody" / "bin"),
+            str(tmp_path / ".bun" / "bin"),
+            "/usr/bin",
+            cargo_bin,
+            "/usr/bin",
+            local_bin,
+            "/bin",
+        ]
+        assert entries == expected, (
+            f"expected the mixed PATH order {expected!r} but got {entries!r}"
         )
 
     def test_the_supplied_mapping_is_copied_not_mutated(self, tmp_path: Path) -> None:
