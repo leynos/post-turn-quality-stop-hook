@@ -863,6 +863,29 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
             "the whitespace keeps the assertion marker visible"
         )
 
+    def test_a_mixed_case_assertion_word_split_across_chunks(self) -> None:
+        """``Assert`` followed by ``ionError`` is not an expectation."""
+        sink = capture_mod._StreamSink(100)
+
+        sink.feed("write failed: No space left on device Assert")
+        sink.feed("ionError\n")
+        evidence = sink.close()
+
+        assert capture_mod.streams_report_exhaustion(evidence, "") is True, (
+            "the complete line is a disk report, not an expectation"
+        )
+
+    def test_a_complete_mixed_case_assertion_marker_is_excluded(self) -> None:
+        """A mixed-case complete assertion marker still excludes the line."""
+        sink = capture_mod._StreamSink(100)
+
+        sink.feed("write failed: No space left on device Assertion\n")
+        evidence = sink.close()
+
+        assert capture_mod.streams_report_exhaustion(evidence, "") is False, (
+            "the complete assertion marker must still be excluded"
+        )
+
     def test_a_source_marker_split_across_chunks_is_recognized(self) -> None:
         """Leading indentation and ``>`` may arrive in different chunks."""
         sink = capture_mod._StreamSink(100)

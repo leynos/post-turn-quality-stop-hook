@@ -226,7 +226,7 @@ def has_complete_expectation_marker(text: str) -> bool:
     for match in _EXPECTATION.finditer(text):
         if match.end() < len(text):
             return True
-        token = match.group(0).rstrip()
+        token = match.group(0).rstrip().casefold()
         if not token.endswith(("assert", "assertion")):
             return True
     return False
