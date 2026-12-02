@@ -398,23 +398,6 @@ seams are exercised by `tests/test_capture.py::TestBoundedText`,
 `tests/test_capture.py::TestEvidenceCandidate`.
 """
 
-# The strong-evidence predicate is reached only through the private
-# evidence buffer's slotted `feed` method, which the pinned scan does not
-# follow. `tests/test_capture.py` exercises its raw, stripped, and
-# non-evidence branches through the capture runner.
-[[tool.skylos.dead_code.entrypoints]]
-type = "function"
-full_name = ["post_turn_quality_stop_hook.capture._is_strong_evidence"]
-path = "post_turn_quality_stop_hook/capture.py"
-reason = """
-`_EvidenceBuffer.feed` calls `_is_strong_evidence` for each candidate line to
-decide whether the line enters the protected first-and-last evidence window.
-The pinned Skylos scan does not follow method calls through the buffer's
-`__slots__` attributes, so it sees no static caller. The runtime seam is
-exercised by `tests/test_capture.py::TestCapturedRun`, including the ANSI-split
-and middle-of-stream exhaustion cases.
-"""
-
 # ``select_targets`` is the public combined rule retained by the issue's
 # design: enumeration now filters the stored request list so it does not
 # expand the categories again, but direct callers and the policy tests still

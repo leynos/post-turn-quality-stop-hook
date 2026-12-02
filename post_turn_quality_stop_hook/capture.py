@@ -31,9 +31,8 @@ from post_turn_quality_stop_hook.exhaustion import (
     is_exhaustion_candidate,
     is_pytest_separator,
     is_source_excerpt,
+    is_strong_evidence,
     pending_expectation_word,
-    shows_disk_exhaustion,
-    shows_watch_limit,
     streams_report_exhaustion,
     strip_ansi,
 )
@@ -249,22 +248,6 @@ class _LineWindow:
         self._append_count = 0
 
 
-def _is_strong_evidence(line: str) -> bool:
-    """Return whether the classifier accepts this line on its own.
-
-    A line with an escape sequence can split the raw phrase, so the stripped
-    form is asked as well. This decides only whether to give the line a
-    protected first-and-last budget; the final classification still applies
-    every expectation, source, and watch-limit rule.
-    """
-    if shows_disk_exhaustion(line) or shows_watch_limit(line):
-        return True
-    if "\x1b" not in line:
-        return False
-    stripped = strip_ansi(line)
-    return shows_disk_exhaustion(stripped) or shows_watch_limit(stripped)
-
-
 class _LineSplitter:
     """Split streamed text into complete logical lines for evidence.
 
@@ -381,7 +364,7 @@ class _LineSplitter:
         if retain_always:
             self._segments.append(segment)
             return
-        if is_exhaustion_candidate(segment) or _is_strong_evidence(segment):
+        if is_exhaustion_candidate(segment) or is_strong_evidence(segment):
             self._segments.append(segment)
 
     def _append_partial(self, text: str) -> None:
@@ -543,7 +526,7 @@ class _EvidenceBuffer:
                 return
             self._in_traceback = False
         candidate = is_exhaustion_candidate(line)
-        strong = candidate and _is_strong_evidence(line)
+        strong = candidate and is_strong_evidence(line)
         self._record_strong_context(line, strong=strong)
         if strong:
             self._start_strong_group(line)

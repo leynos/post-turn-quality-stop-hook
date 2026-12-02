@@ -246,6 +246,22 @@ def is_pytest_separator(text: str) -> bool:
     return re.fullmatch(r"_{3,}.*_{3,}", text.strip()) is not None
 
 
+def is_strong_evidence(line: str) -> bool:
+    """Return whether the classifier accepts this line on its own.
+
+    A line with an escape sequence can split the raw phrase, so the stripped
+    form is asked as well. This decides only whether to give the line a
+    protected first-and-last budget; the final classification still applies
+    every expectation, source, and watch-limit rule.
+    """
+    if shows_disk_exhaustion(line) or shows_watch_limit(line):
+        return True
+    if "\x1b" not in line:
+        return False
+    stripped = strip_ansi(line)
+    return shows_disk_exhaustion(stripped) or shows_watch_limit(stripped)
+
+
 def shows_watch_limit(*texts: str) -> bool:
     """Return whether any supplied text reports the inotify watch limit.
 
