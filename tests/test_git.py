@@ -6,6 +6,9 @@ import subprocess  # ruff:ignore[suspicious-subprocess-import]
 from pathlib import Path
 from unittest import mock
 
+import pytest
+from git_assertions import assert_mocked_failure
+
 from post_turn_quality_stop_hook import git as git_mod
 from post_turn_quality_stop_hook import process as process_mod
 
@@ -230,46 +233,52 @@ class TestHasUncommittedChanges:
 
     def test_the_diff_failure_message_is_exact(self) -> None:
         """The first failing query is named with its complete message."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = _completed(128, stderr="fatal: bad")
-            dirty, err = git_mod.has_uncommitted_changes(REPO)
-        assert dirty is None
-        assert err is not None
-        assert (err.operation, err.message) == (
+        assert_mocked_failure(
+            lambda: git_mod.has_uncommitted_changes(REPO),
+            _completed(128, stderr="fatal: bad"),
             "has_uncommitted_changes",
             "git diff --quiet failed: fatal: bad",
         )
 
     def test_the_staged_diff_failure_falls_back_to_stdout(self) -> None:
         """Each query names its own argv and falls back to stdout."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.side_effect = [
-                _completed(0),
-                _completed(128, stdout="staged output\n"),
-            ]
-            dirty, err = git_mod.has_uncommitted_changes(REPO)
-        assert dirty is None
-        assert err is not None
-        assert (err.operation, err.message) == (
+        assert_mocked_failure(
+            lambda: git_mod.has_uncommitted_changes(REPO),
+            [_completed(0), _completed(128, stdout="staged output\n")],
             "has_uncommitted_changes",
             "git diff --cached --quiet failed: staged output",
         )
 
     def test_the_ls_files_failure_message_is_exact(self) -> None:
         """The untracked query reports its own hard-coded failure message."""
+        assert_mocked_failure(
+            lambda: git_mod.has_uncommitted_changes(REPO),
+            [
+                _completed(0),
+                _completed(0),
+                _completed(128, stdout="ls output\n"),
+            ],
+            "has_uncommitted_changes",
+            "git ls-files failed: ls output",
+        )
+
+    @pytest.mark.parametrize(
+        ("stdout", "expected"),
+        [("", False), (" \n", True)],
+        ids=["empty", "space-only-filename"],
+    )
+    def test_untracked_output_is_dirty_only_for_a_record(
+        self, stdout: str, expected: bool
+    ) -> None:
+        """An empty listing is clean, but a single-space filename is dirty."""
         with mock.patch.object(git_mod, "run") as mock_run:
             mock_run.side_effect = [
                 _completed(0),
                 _completed(0),
-                _completed(128, stdout="ls output\n"),
+                _completed(0, stdout=stdout),
             ]
             dirty, err = git_mod.has_uncommitted_changes(REPO)
-        assert dirty is None
-        assert err is not None
-        assert (err.operation, err.message) == (
-            "has_uncommitted_changes",
-            "git ls-files failed: ls output",
-        )
+        assert (dirty, err) == (expected, None)
 
     def test_whitespace_only_untracked_output_is_clean(self) -> None:
         """Blank ls-files output is no files, not a dirty worktree."""
@@ -290,11 +299,9 @@ class TestHasUncommittedChanges:
             stderr="cannot enter the repository",
             launched=False,
         )
-        with mock.patch.object(git_mod, "run", return_value=unlaunched):
-            dirty, err = git_mod.has_uncommitted_changes(REPO)
-        assert dirty is None
-        assert err is not None
-        assert (err.operation, err.message) == (
+        assert_mocked_failure(
+            lambda: git_mod.has_uncommitted_changes(REPO),
+            unlaunched,
             "has_uncommitted_changes",
             "git diff --quiet could not be started: cannot enter the repository",
         )
@@ -324,68 +331,47 @@ class TestGetUpstreamRef:
 
     def test_no_upstream(self) -> None:
         """Check a failed rev-parse yields no upstream ref and its message."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = _completed(128, stderr="no upstream")
-            ref, err = git_mod.get_upstream_ref(REPO)
-        assert ref is None, f"expected no upstream ref but got {ref!r}"
-        assert err is not None, "expected an error when no upstream is configured"
-        assert (err.operation, err.message) == ("get_upstream_ref", "no upstream"), (
-            f"expected the exact failure message but got {err!r}"
-        )
-        mock_run.assert_called_once_with(
-            ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
-            REPO,
+        assert_mocked_failure(
+            lambda: git_mod.get_upstream_ref(REPO),
+            _completed(128, stderr="no upstream"),
+            "get_upstream_ref",
+            "no upstream",
         )
 
     def test_stderr_precedes_stdout(self) -> None:
         """Git's diagnostic is preferred over any standard output."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = _completed(
-                128, stderr="fatal: no upstream", stdout="ignored\n"
-            )
-            ref, err = git_mod.get_upstream_ref(REPO)
-        assert ref is None
-        assert err is not None
-        assert err.message == "fatal: no upstream", (
-            f"expected stderr to win but got {err.message!r}"
+        assert_mocked_failure(
+            lambda: git_mod.get_upstream_ref(REPO),
+            _completed(128, stderr="fatal: no upstream", stdout="ignored\n"),
+            "get_upstream_ref",
+            "fatal: no upstream",
         )
 
     def test_stdout_is_the_fallback(self) -> None:
         """A failure with no stderr still reports the captured stdout."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = _completed(128, stdout="output only\n")
-            ref, err = git_mod.get_upstream_ref(REPO)
-        assert ref is None
-        assert err is not None
-        assert err.message == "output only", (
-            f"expected stdout to explain the failure but got {err.message!r}"
+        assert_mocked_failure(
+            lambda: git_mod.get_upstream_ref(REPO),
+            _completed(128, stdout="output only\n"),
+            "get_upstream_ref",
+            "output only",
         )
 
     def test_the_default_message_names_the_missing_upstream(self) -> None:
         """A silent failure still explains that no upstream is configured."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = _completed(128)
-            ref, err = git_mod.get_upstream_ref(REPO)
-        assert ref is None
-        assert err is not None
-        assert err.message == "no upstream configured", (
-            f"expected the default message but got {err.message!r}"
+        assert_mocked_failure(
+            lambda: git_mod.get_upstream_ref(REPO),
+            _completed(128),
+            "get_upstream_ref",
+            "no upstream configured",
         )
 
     def test_empty_stdout(self) -> None:
         """Check empty rev-parse output yields no upstream ref and an error."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = _completed(0, stdout="")
-            ref, err = git_mod.get_upstream_ref(REPO)
-        assert ref is None, f"expected no upstream ref but got {ref!r}"
-        assert err is not None, "expected an error when upstream stdout is empty"
-        assert (err.operation, err.message) == (
+        assert_mocked_failure(
+            lambda: git_mod.get_upstream_ref(REPO),
+            _completed(0, stdout=""),
             "get_upstream_ref",
             "git rev-parse returned empty upstream",
-        ), f"expected the exact empty-output message but got {err!r}"
-        mock_run.assert_called_once_with(
-            ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
-            REPO,
         )
 
     def test_success_output_is_stripped(self) -> None:
@@ -432,13 +418,11 @@ class TestCurrentBranch:
 
     def test_a_silent_failure_falls_back_to_stdout(self) -> None:
         """A failure with no stderr still reports the captured stdout."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = _completed(128, stdout="output only\n")
-            branch, err = git_mod.current_branch(REPO)
-        assert branch is None
-        assert err is not None
-        assert err.message == "git branch --show-current failed: output only", (
-            f"expected the stdout fallback but got {err.message!r}"
+        assert_mocked_failure(
+            lambda: git_mod.current_branch(REPO),
+            _completed(128, stdout="output only\n"),
+            "current_branch",
+            "git branch --show-current failed: output only",
         )
 
 

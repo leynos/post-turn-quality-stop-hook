@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
+import typing as typ
 from pathlib import Path
 from unittest import mock
 
 import pytest
+from git_assertions import assert_mocked_failure
 
 from post_turn_quality_stop_hook import git as git_mod
 
@@ -43,29 +45,6 @@ class TestRepoRoot:
         assert (root, err) == (Path("/repo/root"), None)
         mock_run.assert_called_once_with(["git", "rev-parse", "--show-toplevel"], REPO)
 
-    @pytest.mark.parametrize(
-        ("result", "message"),
-        [
-            (
-                _completed(128, stderr="fatal: not a repo", stdout="ignored"),
-                "fatal: not a repo",
-            ),
-            (_completed(128, stdout="output only\n"), "output only"),
-            (_completed(128), "not a git repository"),
-        ],
-        ids=["stderr-preferred", "stdout-fallback", "default-message"],
-    )
-    def test_a_failure_reports_the_available_output(
-        self, result: subprocess.CompletedProcess[str], message: str
-    ) -> None:
-        """Git's stderr, then stdout, then a default explain the failure."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = result
-            root, err = git_mod.repo_root(REPO)
-        assert root is None
-        assert err is not None
-        assert (err.operation, err.message) == ("repo_root", message)
-
     def test_empty_success_output_is_an_error(self) -> None:
         """A successful command with no path cannot name a root."""
         with mock.patch.object(git_mod, "run") as mock_run:
@@ -95,28 +74,64 @@ class TestRemoteNames:
         assert (names, err) == (["origin", "origin", "upstream"], None)
         mock_run.assert_called_once_with(["git", "remote"], REPO)
 
-    @pytest.mark.parametrize(
-        ("result", "message"),
-        [
-            (
-                _completed(128, stderr="fatal: no remotes", stdout="ignored"),
-                "git remote failed: fatal: no remotes",
-            ),
-            (_completed(128, stdout="output only\n"), "git remote failed: output only"),
-            (_completed(128), "git remote failed: "),
-        ],
-        ids=["stderr-preferred", "stdout-fallback", "no-output"],
-    )
-    def test_a_failure_reports_the_available_output(
-        self, result: subprocess.CompletedProcess[str], message: str
-    ) -> None:
-        """Git's stderr, then stdout, then no detail explain the failure."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = result
-            names, err = git_mod.remote_names(REPO)
-        assert names is None
-        assert err is not None
-        assert (err.operation, err.message) == ("remote_names", message)
+
+@pytest.mark.parametrize(
+    ("call", "operation", "result", "message"),
+    [
+        (
+            lambda: git_mod.repo_root(REPO),
+            "repo_root",
+            _completed(128, stderr="fatal: not a repo", stdout="ignored"),
+            "fatal: not a repo",
+        ),
+        (
+            lambda: git_mod.repo_root(REPO),
+            "repo_root",
+            _completed(128, stdout="output only\n"),
+            "output only",
+        ),
+        (
+            lambda: git_mod.repo_root(REPO),
+            "repo_root",
+            _completed(128),
+            "not a git repository",
+        ),
+        (
+            lambda: git_mod.remote_names(REPO),
+            "remote_names",
+            _completed(128, stderr="fatal: no remotes", stdout="ignored"),
+            "git remote failed: fatal: no remotes",
+        ),
+        (
+            lambda: git_mod.remote_names(REPO),
+            "remote_names",
+            _completed(128, stdout="output only\n"),
+            "git remote failed: output only",
+        ),
+        (
+            lambda: git_mod.remote_names(REPO),
+            "remote_names",
+            _completed(128),
+            "git remote failed: ",
+        ),
+    ],
+    ids=[
+        "repo-root-stderr-preferred",
+        "repo-root-stdout-fallback",
+        "repo-root-default-message",
+        "remote-names-stderr-preferred",
+        "remote-names-stdout-fallback",
+        "remote-names-no-output",
+    ],
+)
+def test_a_command_failure_reports_the_available_output(
+    call: typ.Callable[[], tuple[object, object]],
+    operation: str,
+    result: subprocess.CompletedProcess[str],
+    message: str,
+) -> None:
+    """Git's stderr, then stdout, then a default explain the failure."""
+    assert_mocked_failure(call, result, operation, message)
 
 
 # ---------------------------------------------------------------------------

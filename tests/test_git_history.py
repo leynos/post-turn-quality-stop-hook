@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from git_assertions import assert_mocked_failure
 
 from post_turn_quality_stop_hook import git as git_mod
 from post_turn_quality_stop_hook import process as process_mod
@@ -121,37 +122,27 @@ class TestHasUnpushedCommits:
 
     def test_the_failure_message_is_exact(self) -> None:
         """A failed count names the command and carries Git's stderr."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = _completed(
-                128, stderr="fatal: bad revision", stdout="ignored\n"
-            )
-            ahead, err = git_mod.has_unpushed_commits(REPO, "origin/main")
-        assert ahead is None
-        assert err is not None
-        assert (err.operation, err.message) == (
+        assert_mocked_failure(
+            lambda: git_mod.has_unpushed_commits(REPO, "origin/main"),
+            _completed(128, stderr="fatal: bad revision", stdout="ignored\n"),
             "has_unpushed_commits",
             "git rev-list --count origin/main..HEAD failed: fatal: bad revision",
         )
 
     def test_a_failure_falls_back_to_stdout(self) -> None:
         """A silent failure still reports whatever stdout captured."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = _completed(128, stdout="output only\n")
-            ahead, err = git_mod.has_unpushed_commits(REPO, "origin/main")
-        assert ahead is None
-        assert err is not None
-        assert err.message == (
-            "git rev-list --count origin/main..HEAD failed: output only"
-        ), f"expected the stdout fallback but got {err.message!r}"
+        assert_mocked_failure(
+            lambda: git_mod.has_unpushed_commits(REPO, "origin/main"),
+            _completed(128, stdout="output only\n"),
+            "has_unpushed_commits",
+            "git rev-list --count origin/main..HEAD failed: output only",
+        )
 
     def test_whitespace_only_output_is_an_empty_output_error(self) -> None:
         """A blank count is missing output, not a zero count."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = _completed(0, stdout=" \n\t\n")
-            ahead, err = git_mod.has_unpushed_commits(REPO, "origin/main")
-        assert ahead is None
-        assert err is not None
-        assert (err.operation, err.message) == (
+        assert_mocked_failure(
+            lambda: git_mod.has_unpushed_commits(REPO, "origin/main"),
+            _completed(0, stdout=" \n\t\n"),
             "has_unpushed_commits",
             "git rev-list --count returned empty output",
         )
@@ -253,12 +244,12 @@ class TestChangedFiles:
         self, results: list[subprocess.CompletedProcess[str]], message: str
     ) -> None:
         """Each query reports its own argv, and stderr wins over stdout."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.side_effect = results
-            files, err = git_mod.changed_files(REPO, "abc123")
-        assert files is None
-        assert err is not None
-        assert (err.operation, err.message) == ("changed_files", message)
+        assert_mocked_failure(
+            lambda: git_mod.changed_files(REPO, "abc123"),
+            results,
+            "changed_files",
+            message,
+        )
 
     def test_lines_are_stripped_and_blank_lines_skipped(self) -> None:
         """Whitespace around names is removed and blank lines add nothing."""
@@ -433,38 +424,27 @@ class TestMergeBase:
 
     def test_a_failure_prefers_stderr_and_names_the_command(self) -> None:
         """Git's diagnostic wins over stdout and the command is quoted."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = _completed(
-                1, stderr="fatal: not a thing", stdout="ignored\n"
-            )
-            commit, err = git_mod.merge_base(REPO, "origin/main")
-        assert commit is None
-        assert err is not None
-        assert (err.operation, err.message) == (
+        assert_mocked_failure(
+            lambda: git_mod.merge_base(REPO, "origin/main"),
+            _completed(1, stderr="fatal: not a thing", stdout="ignored\n"),
             "merge_base",
             "git merge-base origin/main HEAD failed: fatal: not a thing",
         )
 
     def test_a_failure_falls_back_to_stdout(self) -> None:
         """A silent failure still reports whatever stdout captured."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = _completed(1, stdout="output only\n")
-            commit, err = git_mod.merge_base(REPO, "origin/main")
-        assert commit is None
-        assert err is not None
-        assert err.message == "git merge-base origin/main HEAD failed: output only", (
-            f"expected the stdout fallback but got {err.message!r}"
+        assert_mocked_failure(
+            lambda: git_mod.merge_base(REPO, "origin/main"),
+            _completed(1, stdout="output only\n"),
+            "merge_base",
+            "git merge-base origin/main HEAD failed: output only",
         )
 
     def test_a_launch_failure_is_reported_exactly(self) -> None:
         """An executable that cannot start is named with its OS reason."""
-        with mock.patch.object(
-            git_mod, "run", side_effect=PermissionError(13, "Permission denied")
-        ):
-            commit, err = git_mod.merge_base(REPO, "origin/main")
-        assert commit is None
-        assert err is not None
-        assert (err.operation, err.message) == (
+        assert_mocked_failure(
+            lambda: git_mod.merge_base(REPO, "origin/main"),
+            PermissionError(13, "Permission denied"),
             "merge_base",
             "git merge-base origin/main HEAD could not be started: Permission denied",
         )
@@ -520,30 +500,21 @@ class TestIsAncestor:
 
     def test_another_status_is_reported_as_the_git_failure(self) -> None:
         """Any other status keeps Git's diagnostic as the failure."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = _completed(
-                128, stderr="fatal: bad revision", stdout="ignored\n"
-            )
-            ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
-        assert ancestor is None
-        assert err is not None, "another status must explain itself"
-        assert (err.operation, err.message) == (
+        assert_mocked_failure(
+            lambda: git_mod.is_ancestor(REPO, "base", "HEAD"),
+            _completed(128, stderr="fatal: bad revision", stdout="ignored\n"),
             "is_ancestor",
             "git merge-base --is-ancestor failed: fatal: bad revision",
-        ), f"expected the exact failure message but got {err!r}"
+        )
 
     def test_a_launch_failure_message_is_exact(self) -> None:
         """An executable that cannot start is named with its OS reason."""
-        with mock.patch.object(
-            git_mod, "run", side_effect=PermissionError(13, "Permission denied")
-        ):
-            ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
-        assert ancestor is None
-        assert err is not None
-        assert (err.operation, err.message) == (
+        assert_mocked_failure(
+            lambda: git_mod.is_ancestor(REPO, "base", "HEAD"),
+            PermissionError(13, "Permission denied"),
             "is_ancestor",
             "git merge-base --is-ancestor could not be started: Permission denied",
-        ), f"expected the exact launch failure but got {err!r}"
+        )
 
 
 # ---------------------------------------------------------------------------
