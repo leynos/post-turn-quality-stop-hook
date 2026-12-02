@@ -134,7 +134,7 @@ class TestAnsiStripper:
         )
 
 
-class TestCapturedRun:
+class TestCapturedRun:  # ruff:ignore[too-many-public-methods]  # one fixture covers the runner's stream, error and classification contracts.
     """Real children exercise the threaded runner and its contracts."""
 
     def test_captures_both_streams_and_the_exit_status(self, tmp_path: Path) -> None:
@@ -562,6 +562,104 @@ class TestCapturedRun:
 
         assert result.disk_exhausted is False, (
             "an assertion line remains an expectation across segments"
+        )
+
+    def test_a_pytest_separator_without_an_error_detail_still_excludes_source(
+        self, tmp_path: Path
+    ) -> None:
+        """A separator within the preceding context identifies the frame.
+
+        The marker line has no ``E `` detail, so the separator is what makes
+        the indented phrase source rather than a report.
+        """
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.write("
+                    "'________________________ test ________________________\\n')\n"
+                    "sys.stdout.write("
+                    "'    message = \"No space left on device\"\\n')\n"
+                    "sys.stdout.write('>       assert message\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                10,
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            "the separator marks the indented phrase as source context"
+        )
+
+    def test_an_expectation_marker_beyond_the_prefix_still_excludes_the_line(
+        self, tmp_path: Path
+    ) -> None:
+        """A marker anywhere on the line excludes its later segments.
+
+        The marker is beyond the copied prefix, so segmentation must carry
+        the line's exclusion state explicitly.
+        """
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.write("
+                    "'x' * 128 + ' assert ' + 'y' * (2 << 20) + "
+                    "'No space left on device\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                100,
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            "a line containing an expectation marker is excluded as a whole"
+        )
+
+    def test_repeated_strong_evidence_stays_bounded(self, tmp_path: Path) -> None:
+        """A flood of strong reports does not grow the protected group.
+
+        The measurement runs in a fresh interpreter, as in the other
+        allocation case, so it cannot disturb a caller's tracing session.
+        """
+        child_code = (
+            "import sys\n"
+            "line = 'No space left on device' + 'x' * 4000 + '\\n'\n"
+            "for _ in range(5000):\n"
+            "    sys.stdout.write(line)\n"
+        )
+        measurement = f"""
+import json
+import sys
+import tracemalloc
+
+from post_turn_quality_stop_hook import capture
+
+child = {child_code!r}
+tracemalloc.start()
+result = capture.run([sys.executable, "-c", child], {str(tmp_path)!r}, 100)
+_current, peak = tracemalloc.get_traced_memory()
+print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
+"""
+        completed = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv, no shell.
+            [sys.executable, "-c", measurement],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=25,
+        )
+
+        assert completed.returncode == 0, completed.stderr
+        observed = typ.cast("dict[str, object]", json.loads(completed.stdout))
+        allocation_ceiling = 14 * 1024 * 1024
+        peak = typ.cast("int", observed["peak"])
+        assert peak < allocation_ceiling, (
+            "a flood of strong evidence must stay bounded, but peak allocation "
+            f"was {peak} bytes"
         )
 
     def test_every_stdout_chunk_reaches_the_streaming_sink(

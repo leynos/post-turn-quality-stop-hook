@@ -26,7 +26,9 @@ import typing as typ
 
 from post_turn_quality_stop_hook.exhaustion import (
     ANSI_ESCAPE_COMPLETE,
+    has_expectation_marker,
     is_exhaustion_candidate,
+    is_source_excerpt,
     shows_disk_exhaustion,
     shows_watch_limit,
     streams_report_exhaustion,
@@ -77,6 +79,11 @@ _ANSI_PENDING_LIMIT = 4096
 #: without the original prefix, a later segment of an ``assert`` line would no
 #: longer be recognised as an expectation.
 _SEGMENT_CONTEXT_CHARS = 64
+
+#: Most characters a protected strong group may accumulate before it is
+#: flushed. A child that repeats a strong report forever must not grow the
+#: pending group without bound; the first-and-last window keeps both ends.
+_STRONG_GROUP_LIMIT_CHARS = 2 * _EVIDENCE_LIMIT_CHARS
 
 
 @dataclasses.dataclass(slots=True)
@@ -180,13 +187,21 @@ class _LineSplitter:
 
     A line longer than the evidence budget is emitted in overlapping segments
     instead of being discarded. The overlap keeps a phrase that straddles a
-    segment boundary whole in the following segment, and each continuation
-    carries the line's original prefix so line-anchored exclusions still
-    apply. A diagnostic late in a very long line is therefore classified while
-    memory stays bounded.
+    segment boundary whole in the following segment. A continuation carries the
+    line's original prefix and, once an expectation or source marker has been
+    seen anywhere on the line, an explicit expectation marker. Line-level
+    exclusions therefore survive segmentation while memory stays bounded.
     """
 
-    __slots__ = ("_partial", "_prefix", "_segmented", "_sink", "_size")
+    __slots__ = (
+        "_excluded",
+        "_expectation_tail",
+        "_partial",
+        "_prefix",
+        "_segmented",
+        "_sink",
+        "_size",
+    )
 
     def __init__(self, sink: cabc.Callable[[str], None]) -> None:
         """Store the line sink and start with no partial line."""
@@ -195,23 +210,39 @@ class _LineSplitter:
         self._size = 0
         self._prefix = ""
         self._segmented = False
+        self._excluded = False
+        self._expectation_tail = ""
 
     def feed(self, text: str) -> None:
         """Split one normalized chunk and emit each complete line."""
         while text:
             newline = text.find("\n")
             if newline < 0:
+                self._scan(text)
                 self._append_partial(text)
                 return
-            line = "".join([*self._partial, text[:newline]])
+            fragment = text[:newline]
+            self._scan(fragment)
+            line = "".join([*self._partial, fragment])
             if self._segmented and self._prefix:
                 line = self._prefix + line
-            self._partial.clear()
-            self._size = 0
-            self._prefix = ""
-            self._segmented = False
+            if self._segmented and self._excluded:
+                line = "assert " + line
             self._sink(line)
+            self._reset_line_state()
             text = text[newline + 1 :]
+
+    def _scan(self, text: str) -> None:
+        """Track line-level exclusion markers as the line streams."""
+        if self._excluded or not text:
+            return
+        if not self._expectation_tail and is_source_excerpt(text):
+            self._excluded = True
+            return
+        combined = self._expectation_tail + text
+        if has_expectation_marker(combined):
+            self._excluded = True
+        self._expectation_tail = combined[-_SEGMENT_CONTEXT_CHARS:]
 
     def _append_partial(self, text: str) -> None:
         """Append to the unfinished line, segmenting it over the budget."""
@@ -223,6 +254,8 @@ class _LineSplitter:
             segment = combined[:_EVIDENCE_LIMIT_CHARS]
             if not first_segment:
                 segment = self._prefix + segment
+                if self._excluded:
+                    segment = "assert " + segment
             self._sink(segment)
             first_segment = False
             self._segmented = True
@@ -237,11 +270,19 @@ class _LineSplitter:
         line = "".join(self._partial)
         if self._segmented and self._prefix:
             line = self._prefix + line
+        if self._segmented and self._excluded:
+            line = "assert " + line
+        self._sink(line)
+        self._reset_line_state()
+
+    def _reset_line_state(self) -> None:
+        """Forget every per-line field after the line is emitted."""
         self._partial.clear()
         self._size = 0
         self._prefix = ""
         self._segmented = False
-        self._sink(line)
+        self._excluded = False
+        self._expectation_tail = ""
 
 
 class _LineWindow:
@@ -311,6 +352,7 @@ class _EvidenceBuffer:
         "_pending",
         "_strong",
         "_strong_group",
+        "_strong_group_size",
         "_strong_remaining",
     )
 
@@ -320,6 +362,7 @@ class _EvidenceBuffer:
         self._context = _LineWindow(limit)
         self._strong = _LineWindow(limit)
         self._strong_group: list[str] = []
+        self._strong_group_size = 0
         self._strong_remaining = 0
         self._keep_next = 0
         self._in_traceback = False
@@ -357,7 +400,15 @@ class _EvidenceBuffer:
             return
         # The anchored strong line keeps its full text; following context
         # only needs enough to identify a pytest marker or watch limit.
-        self._strong_group.append(line if strong else line[:_SEGMENT_CONTEXT_CHARS])
+        text = line if strong else line[:_SEGMENT_CONTEXT_CHARS]
+        if self._strong_group_size + len(text) + 1 > _STRONG_GROUP_LIMIT_CHARS:
+            # A flood of strong lines must not grow the pending group without
+            # bound. Flush what is retained; a strong line then starts a new
+            # group of its own below.
+            self._flush_strong_group()
+            return
+        self._strong_group.append(text)
+        self._strong_group_size += len(text) + 1
         self._strong_remaining -= 1
         if self._strong_remaining == 0:
             self._flush_strong_group()
@@ -369,7 +420,20 @@ class _EvidenceBuffer:
             # the group continue and keep the report's own following context.
             self._strong_remaining = _EVIDENCE_WINDOW_AFTER
             return
-        self._strong_group = [line]
+        # Carry the immediately preceding lines so a pytest separator remains
+        # available when the marker line itself has no ``E `` detail. The
+        # context is truncated; only marker recognition needs it.
+        preceding = [
+            text[:_SEGMENT_CONTEXT_CHARS]
+            for text, _kept in list(self._pending)[-_EVIDENCE_WINDOW_AFTER:]
+        ]
+        group = [*preceding, line]
+        size = sum(len(text) + 1 for text in group)
+        if size > _STRONG_GROUP_LIMIT_CHARS:
+            group = [line]
+            size = len(line) + 1
+        self._strong_group = group
+        self._strong_group_size = size
         self._strong_remaining = _EVIDENCE_WINDOW_AFTER
 
     def _flush_strong_group(self) -> None:
@@ -377,6 +441,7 @@ class _EvidenceBuffer:
         for text in self._strong_group:
             self._strong.append(text)
         self._strong_group.clear()
+        self._strong_group_size = 0
         self._strong_remaining = 0
 
     def _evict_old_pending(self) -> None:

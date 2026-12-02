@@ -190,6 +190,21 @@ def _is_candidate_text(text: str) -> bool:
     )
 
 
+def has_expectation_marker(text: str) -> bool:
+    """Return whether text contains a line-level expectation marker.
+
+    Streaming capture segments an oversized line and must keep the whole
+    line's exclusion state, so it asks this for each fragment plus a small
+    overlap rather than only for the copied prefix.
+    """
+    return _EXPECTATION.search(text) is not None
+
+
+def is_source_excerpt(text: str) -> bool:
+    """Return whether text starts with a pytest source-excerpt marker."""
+    return _SOURCE_EXCERPT.match(text) is not None
+
+
 def shows_watch_limit(*texts: str) -> bool:
     """Return whether any supplied text reports the inotify watch limit.
 
