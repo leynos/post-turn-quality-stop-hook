@@ -18,6 +18,7 @@ from post_turn_quality_stop_hook import upstream as upstream_mod
 from post_turn_quality_stop_hook.driver import TargetEnumeration
 from post_turn_quality_stop_hook.errors import HookError
 from post_turn_quality_stop_hook.git_facts import GitFacts
+from post_turn_quality_stop_hook.repository_port import ChangedPaths
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
@@ -101,6 +102,7 @@ class FakeRepositoryOperations:
         *,
         changed: tuple[str, ...] | None = (),
         changed_error: HookError | None = None,
+        untracked: tuple[str, ...] = (),
         dirty: bool | None = False,
         dirty_error: HookError | None = None,
         branch: str | None = "feature",
@@ -109,24 +111,33 @@ class FakeRepositoryOperations:
         """Store the answers and start the question log empty."""
         self.changed = changed
         self.changed_error = changed_error
+        self.untracked = untracked
         self.dirty = dirty
         self.dirty_error = dirty_error
         self.branch = branch
         self.branch_error = branch_error
         self.calls: list[str] = []
         self.bases: list[str] = []
+        self.untracked_arguments: list[tuple[str, ...] | None] = []
 
     def changed_paths_since(
         self, base_commit: str
-    ) -> tuple[tuple[str, ...] | None, HookError | None]:
+    ) -> tuple[ChangedPaths | None, HookError | None]:
         """Return the prepared paths and record the base commit asked about."""
         self.calls.append("changed_paths_since")
         self.bases.append(base_commit)
-        return self.changed, self.changed_error
+        if self.changed is None:
+            return None, self.changed_error
+        return ChangedPaths(
+            changed=self.changed, untracked=self.untracked
+        ), self.changed_error
 
-    def has_uncommitted_work(self) -> tuple[bool | None, HookError | None]:
-        """Return the prepared dirtiness answer."""
+    def has_uncommitted_work(
+        self, *, untracked: tuple[str, ...] | None = None
+    ) -> tuple[bool | None, HookError | None]:
+        """Return the prepared dirtiness answer and record the reuse argument."""
         self.calls.append("has_uncommitted_work")
+        self.untracked_arguments.append(untracked)
         return self.dirty, self.dirty_error
 
     def current_branch(self) -> tuple[str | None, HookError | None]:
@@ -147,13 +158,16 @@ class UnusedRepositoryOperations:
 
     def changed_paths_since(
         self, base_commit: str
-    ) -> tuple[tuple[str, ...] | None, HookError | None]:
+    ) -> tuple[ChangedPaths | None, HookError | None]:
         """Fail: this path must not ask for changed paths."""
         del base_commit
         raise AssertionError(self._MESSAGE)
 
-    def has_uncommitted_work(self) -> tuple[bool | None, HookError | None]:
+    def has_uncommitted_work(
+        self, *, untracked: tuple[str, ...] | None = None
+    ) -> tuple[bool | None, HookError | None]:
         """Fail: this path must not ask about uncommitted work."""
+        del untracked
         raise AssertionError(self._MESSAGE)
 
     def current_branch(self) -> tuple[str | None, HookError | None]:

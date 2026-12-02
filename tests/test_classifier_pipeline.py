@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess  # ruff:ignore[suspicious-subprocess-import]
 import typing as typ
 from unittest import mock
 
@@ -23,7 +22,9 @@ from quality_support import (
 from post_turn_quality_stop_hook import driver as driver_mod
 from post_turn_quality_stop_hook import execution as exec_mod
 from post_turn_quality_stop_hook import pipeline as pipeline_mod
+from post_turn_quality_stop_hook import process as process_mod
 from post_turn_quality_stop_hook import state as state_mod
+from post_turn_quality_stop_hook.exhaustion import streams_report_exhaustion
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -38,11 +39,15 @@ class TestClassifierThroughPipeline:
         passing = pipeline_mod.BranchStateGateDecision(gate="test", outcome="pass")
 
         def fake_run(
-            cmd: list[str], _repo: Path, **_kwargs: object
-        ) -> subprocess.CompletedProcess[str]:
+            cmd: list[str], _repo: Path, _max_chars: int, **_kwargs: object
+        ) -> process_mod.LaunchedProcess:
             """Return the supplied output with a failed exit status."""
-            return subprocess.CompletedProcess(
-                args=cmd, returncode=1, stdout=stdout, stderr=stderr
+            return process_mod.LaunchedProcess(
+                args=cmd,
+                returncode=1,
+                stdout=stdout,
+                stderr=stderr,
+                disk_exhausted=streams_report_exhaustion(stdout, stderr),
             )
 
         with (
@@ -50,7 +55,7 @@ class TestClassifierThroughPipeline:
             mock.patch.object(
                 pipeline_mod, "get_build_targets", return_value=enumerated({"lint"})
             ),
-            mock.patch.object(exec_mod, "run", fake_run),
+            mock.patch.object(exec_mod, "run_bounded", fake_run),
             mock.patch.object(
                 pipeline_mod, "uncommitted_changes_gate", return_value=passing
             ),

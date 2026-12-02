@@ -143,6 +143,14 @@ class HookState:
         Resolved merge-base commit.
     changed_files
         Files changed relative to the base commit.
+    untracked_files
+        Non-ignored untracked files observed with ``changed_files``, or
+        ``None`` when the snapshot is unavailable. The uncommitted gate may
+        reuse it while no command that could change the worktree has run.
+    worktree_may_have_changed
+        Whether quality evaluation launched a build recipe or a Netsuke
+        ``generate`` enumeration. A true value makes the preparation
+        untracked snapshot stale for the uncommitted gate.
     git_facts
         Best-effort Git facts, or ``None`` when collection is unavailable.
     fetched
@@ -154,6 +162,8 @@ class HookState:
     base_commit: str | None = None
     changed_files: tuple[str, ...] = ()
     git_facts: GitFacts | None = None
+    untracked_files: tuple[str, ...] | None = None
+    worktree_may_have_changed: bool = False
     fetched: bool = False
 
 
@@ -366,12 +376,23 @@ class CategorySelection:
     categories
         Category names detected in the changed-file list.
     targets_requested
-        Build targets requested by those categories.
+        Every build target requested by those categories, deduplicated in
+        code-then-Markdown order.
+    code_targets
+        Targets the code category requests, expanded once when the selection
+        was built. Empty when the caller constructed the selection directly
+        without them, in which case the consumer expands the count from
+        ``categories``.
+    markdown_targets
+        Targets the Markdown category requests, expanded once when the
+        selection was built.
 
     """
 
     categories: frozenset[str] = frozenset()
     targets_requested: tuple[str, ...] = ()
+    code_targets: tuple[str, ...] = ()
+    markdown_targets: tuple[str, ...] = ()
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -397,6 +418,11 @@ class TargetSelection:
         ``targets_present`` would report selected availability instead. The
         field is kept apart from ``targets_present``, which stays the list the
         run selects from and executes.
+    enumeration_launched
+        Whether reading the driver's targets started a command. Netsuke runs
+        ``netsuke generate``, which can create worktree files, so a launched
+        enumeration invalidates a preparation-time untracked snapshot just as
+        a build recipe does.
 
     """
 
@@ -406,6 +432,7 @@ class TargetSelection:
     code_targets: tuple[str, ...] = ()
     markdown_targets: tuple[str, ...] = ()
     targets_available: tuple[str, ...] = ()
+    enumeration_launched: bool = False
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -428,6 +455,11 @@ class QualityEvaluation:
         Command results captured while running the target groups.
     error
         Failure encountered before or during execution.
+    worktree_may_have_changed
+        Whether any command that started during evaluation could have created
+        or removed a worktree file. This covers build recipes and a Netsuke
+        ``generate`` enumeration. When false, a preparation-time untracked
+        snapshot is still usable.
 
     """
 
@@ -438,6 +470,7 @@ class QualityEvaluation:
     targets_skipped: tuple[str, ...] = ()
     commands: tuple[CommandResult, ...] = ()
     error: HookError | None = None
+    worktree_may_have_changed: bool = False
 
     @property
     def failures(self) -> tuple[CommandResult | HookError, ...]:

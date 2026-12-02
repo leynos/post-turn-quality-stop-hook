@@ -23,6 +23,7 @@ from hypothesis import HealthCheck, settings
 from workflow_support import Documents, fresh_documents
 
 from post_turn_quality_stop_hook import disk_probe as disk_probe_mod
+from post_turn_quality_stop_hook import process as process_mod
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -66,6 +67,20 @@ def _ample_free_space(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
     monkeypatch.setattr(disk_probe_mod.shutil, "disk_usage", ample)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_enriched_path_cache() -> typ.Iterator[None]:
+    """Clear the memoized PATH enrichment before and after every test.
+
+    The production cache keys on the raw ``PATH`` and home, which are stable
+    for one hook invocation. A test that creates tool directories after an
+    earlier test, or monkeypatches the filesystem, must not observe a value
+    computed from that earlier state.
+    """
+    process_mod._cached_enriched_path.cache_clear()
+    yield
+    process_mod._cached_enriched_path.cache_clear()
 
 
 @pytest.fixture(autouse=True)

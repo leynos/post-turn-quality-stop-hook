@@ -26,6 +26,21 @@ ANSI_ESCAPE = re.compile(
     r")"
 )
 
+#: The same sequences, but only when fully terminated. Streaming sanitisation
+#: uses this to decide whether the text after an escape can be released or
+#: must wait for the next chunk. It deliberately has no ``\Z`` alternatives.
+ANSI_ESCAPE_COMPLETE = re.compile(
+    r"\x1B(?:"
+    r"\[[0-?]*[ -/]*[@-~]"  # CSI
+    r"|\][^\x07\x1B]*(?:\x07|\x1B\\)"  # OSC
+    r"|[PX^_][^\x1B]*(?:\x1B\\)"  # DCS, SOS, PM, APC
+    # A short ESC sequence. The lookahead keeps an incomplete CSI/OSC/DCS
+    # introducer from matching here, which would release its parameters as
+    # visible text instead of holding the sequence for the next chunk.
+    r"|(?![\[\]PX^_])[ -/]*[0-~]"
+    r")"
+)
+
 
 #: Unambiguous failure text, matched line by line.
 _DISK_EXHAUSTION = re.compile(
@@ -120,6 +135,145 @@ _WATCH_LIMIT = re.compile(
     r"|\bmax_user_watches\b[^\n]{0,20}?\b(?:reached|exceeded)\b",
     re.IGNORECASE,
 )
+
+
+def is_exhaustion_candidate(line: str) -> bool:
+    """Return whether a line may contribute to exhaustion classification.
+
+    Streaming capture discards most output to bound memory, but the
+    classification needs every line that could report a full disk or a watch
+    limit. This predicate is deliberately wider than the classifier: it keeps
+    a candidate for the final pass, which then applies the exact rules
+    including the expectation, source-excerpt, recovery, and watch-limit
+    exclusions. A line carrying an escape sequence is checked in both its raw
+    and ANSI-stripped forms, because an escape inside the phrase splits the
+    raw text and the classifier would otherwise never see the stripped one.
+
+    Parameters
+    ----------
+    line
+        One complete output line, without its newline.
+
+    Returns
+    -------
+    bool
+        ``True`` when the line carries a token the classifier can read.
+
+    """
+    if _is_candidate_text(line):
+        return True
+    if "\x1b" in line:
+        # The full classifier matches both the raw and the stripped stream.
+        # An escape inside the phrase splits the raw match, so retention has
+        # to ask the same second question or the line is never classified.
+        return _is_candidate_text(strip_ansi(line))
+    return False
+
+
+def _is_candidate_text(text: str) -> bool:
+    """Return whether one text view carries a token the classifier can read."""
+    folded = text.casefold()
+    if "enospc" in folded:
+        # Keep every ENOSPC mention for the final classifier, which applies
+        # the identifier, expectation, recovery and watch-limit rules. A
+        # punctuation-separated report must not be dropped by this filter.
+        return True
+    if not any(token in folded for token in ("no space left", "os error 28", "watch")):
+        # The common case: avoid the remaining regular-expression searches.
+        return False
+    return any(
+        pattern.search(text) is not None for pattern in (_DISK_EXHAUSTION, _WATCH_LIMIT)
+    )
+
+
+def has_expectation_marker(text: str) -> bool:
+    """Return whether text contains a line-level expectation marker.
+
+    Streaming capture segments an oversized line and must keep the whole
+    line's exclusion state, so it asks this for each fragment plus a small
+    overlap rather than only for the copied prefix.
+    """
+    return _EXPECTATION.search(text) is not None
+
+
+#: An expectation word that may still be followed by whitespace and a colon.
+_PENDING_EXPECTATION = re.compile(r"\b(?:expected|actual)\s*$", re.IGNORECASE)
+
+
+def pending_expectation_word(text: str) -> bool:
+    """Return whether text ends with an expectation word awaiting its colon.
+
+    The classifier allows any amount of whitespace between ``expected`` or
+    ``actual`` and ``:``. A streaming scanner can see the word at one chunk
+    boundary and the colon many chunks later, so it must remember the word
+    instead of losing it with the bounded lookback.
+    """
+    return _PENDING_EXPECTATION.search(text) is not None
+
+
+def has_complete_expectation_marker(text: str) -> bool:
+    """Return whether text holds an expectation marker safe to accept now.
+
+    A match that touches the end of the chunk is accepted unless it is the
+    bare ``assert`` or ``assertion`` word, which the next chunk could extend
+    into a longer identifier. The ``expected``/``actual`` colon form and the
+    ``==``/``!=`` forms are complete even at the boundary.
+    """
+    for match in _EXPECTATION.finditer(text):
+        if match.end() < len(text):
+            return True
+        token = match.group(0).rstrip().casefold()
+        if not token.endswith(("assert", "assertion")):
+            return True
+    return False
+
+
+def is_source_excerpt(text: str) -> bool:
+    """Return whether text starts with a pytest source-excerpt marker."""
+    return _SOURCE_EXCERPT.match(text) is not None
+
+
+def is_pytest_separator(text: str) -> bool:
+    """Return whether text is a pytest frame separator line.
+
+    The separator brackets arbitrary test names between runs of underscores,
+    so a retained copy must keep both ends rather than a fixed prefix.
+    """
+    return re.fullmatch(r"_{3,}.*_{3,}", text.strip()) is not None
+
+
+def is_strong_evidence(line: str) -> bool:
+    """Return whether the classifier accepts this line on its own.
+
+    A line with an escape sequence can split the raw phrase, so the stripped
+    form is asked as well. This decides only whether to give the line a
+    protected first-and-last budget; the final classification still applies
+    every expectation, source, and watch-limit rule.
+    """
+    if shows_disk_exhaustion(line) or shows_watch_limit(line):
+        return True
+    if "\x1b" not in line:
+        return False
+    stripped = strip_ansi(line)
+    return shows_disk_exhaustion(stripped) or shows_watch_limit(stripped)
+
+
+def is_watch_limit_evidence(line: str) -> bool:
+    """Return whether the line reports a watch limit in raw or stripped form."""
+    if shows_watch_limit(line):
+        return True
+    if "\x1b" in line:
+        return shows_watch_limit(strip_ansi(line))
+    return False
+
+
+def is_write_evidence(line: str) -> bool:
+    """Return whether the line reports disk exhaustion in raw or stripped form."""
+    if shows_disk_exhaustion(line):
+        return True
+    if "\x1b" in line:
+        return shows_disk_exhaustion(strip_ansi(line))
+    return False
 
 
 def shows_watch_limit(*texts: str) -> bool:

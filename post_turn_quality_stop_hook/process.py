@@ -8,6 +8,7 @@ owns that supervision, keeping the signalling side effects in one place.
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import shutil
 import signal
@@ -34,6 +35,39 @@ def _live_home() -> Path | None:
         return None
 
 
+def resolve_environment(
+    environ: cabc.Mapping[str, str] | None, home: Path | None
+) -> tuple[cabc.Mapping[str, str], Path | None]:
+    """Resolve the environment and home one launch should use.
+
+    A direct caller supplies no snapshot, so there is no child environment to
+    disagree with: keeping the live home preserves the tool directories that
+    caller relied on before composition existed. A supplied snapshot is
+    different, and :func:`_home_for` deliberately names no home for it rather
+    than offering directories beneath a home its ``HOME`` does not name.
+
+    Parameters
+    ----------
+    environ
+        The caller's environment snapshot, or ``None`` for the live process.
+    home
+        A home the caller resolved explicitly, if any.
+
+    Returns
+    -------
+    tuple[cabc.Mapping[str, str], Path | None]
+        The environment the child receives and the home its tool directories
+        are resolved under.
+
+    """
+    resolved_environ = os.environ if environ is None else environ
+    resolved_home = home
+    is_direct_call = environ is None and not resolved_environ.get("HOME")
+    if resolved_home is None and is_direct_call:
+        resolved_home = _live_home()
+    return resolved_environ, resolved_home
+
+
 def _home_for(environ: cabc.Mapping[str, str], home: Path | None) -> Path | None:
     """Return the home directory the child's environment describes, or ``None``.
 
@@ -51,6 +85,66 @@ def _home_for(environ: cabc.Mapping[str, str], home: Path | None) -> Path | None
     return Path(configured) if configured else None
 
 
+#: User-scoped tool directories, relative to the child's home, that the hook
+#: adds to ``PATH``. They are listed in the order the stable ``PATH`` should
+#: carry them; the builder below inserts each at the front, so the last entry
+#: here ends up first. That preserves the historical ordering.
+_TOOL_DIR_PARTS = (
+    (".local", "bin"),
+    (".bun", "bin"),
+    (".cargo", "bin"),
+    (".lody", "bin"),
+    ("go", "bin"),
+)
+
+
+@functools.cache
+def _cached_enriched_path(original: str, home: str) -> str:
+    """Return the memoized answer for one absolute home."""
+    return _compute_enriched_path(original, Path(home))
+
+
+def _compute_enriched_path(original: str, home_path: Path) -> str:
+    """Return ``original`` with the home's existing tool directories prepended."""
+    entries = original.split(os.pathsep)
+    for parts in _TOOL_DIR_PARTS:
+        candidate = home_path.joinpath(*parts)
+        text = str(candidate)
+        if candidate.is_dir() and text not in entries:
+            entries.insert(0, text)
+    return os.pathsep.join(entries)
+
+
+def _enriched_path(original: str, home: str) -> str:
+    """Return ``original`` with the home's existing tool directories prepended.
+
+    Enrichment makes several filesystem probes for every subprocess the hook
+    starts, and those directories do not change while one invocation runs.
+    An absolute home is therefore cached on the exact inputs it depends on:
+    the raw ``PATH`` and the home the child's environment names. A relative
+    home is resolved against the working directory, so it is probed afresh
+    rather than sharing an answer with a different directory.
+
+    Parameters
+    ----------
+    original
+        The child's ``PATH`` as supplied. An unset ``PATH`` arrives as the
+        empty string, preserving the historical trailing empty entry.
+    home
+        Home directory to resolve the tool directories under.
+
+    Returns
+    -------
+    str
+        The enriched ``PATH``.
+
+    """
+    home_path = Path(home)
+    if home_path.is_absolute():
+        return _cached_enriched_path(original, home)
+    return _compute_enriched_path(original, home_path)
+
+
 def _subprocess_env(
     unset: typ.Iterable[str] = (),
     *,
@@ -66,6 +160,9 @@ def _subprocess_env(
     resolved under the home the child's own environment names, so a snapshot
     and the ``PATH`` it produces describe the same home. A snapshot that names
     no home adds none: this function never reads the live process environment.
+    The enrichment itself is cached on the raw ``PATH`` and home, because the
+    probe runs for every subprocess and those directories cannot change during
+    one invocation.
 
     Remove ``FORCE_COLOR`` and ``CLICOLOR_FORCE`` and set ``NO_COLOR`` to
     ``"1"`` to request plain output; a tool may ignore the request, so
@@ -100,26 +197,45 @@ def _subprocess_env(
         env.pop(name, None)
     resolved_home = _home_for(environ, home)
     if resolved_home is not None:
-        extra_dirs = [
-            resolved_home / ".local" / "bin",
-            resolved_home / ".bun" / "bin",
-            resolved_home / ".cargo" / "bin",
-            resolved_home / ".lody" / "bin",
-            resolved_home / "go" / "bin",
-        ]
-        existing_path = env.get("PATH", "")
-        entries = existing_path.split(os.pathsep)
-        for d in extra_dirs:
-            d_str = str(d)
-            if d.is_dir() and d_str not in entries:
-                entries.insert(0, d_str)
-        env["PATH"] = os.pathsep.join(entries)
+        env["PATH"] = _enriched_path(env.get("PATH", ""), str(resolved_home))
     # Colour codes corrupt captured output, and tools that print paths can
     # turn a coloured path into part of a filesystem path.
     env.pop("FORCE_COLOR", None)
     env.pop("CLICOLOR_FORCE", None)
     env["NO_COLOR"] = "1"
     return env
+
+
+def subprocess_env(
+    unset: typ.Iterable[str] = (),
+    *,
+    environ: cabc.Mapping[str, str],
+    home: Path | None = None,
+) -> dict[str, str]:
+    """Return the sanitized environment a child command receives.
+
+    This is the public boundary for adapters outside this module, such as the
+    bounded capture runner. It delegates to the private builder so the memoized
+    PATH helper remains an implementation detail and an adapter cannot depend
+    on its cache.
+
+    Parameters
+    ----------
+    unset
+        Names to remove from the supplied environment.
+    environ
+        Environment to start from.
+    home
+        Home directory to add tool directories beneath. ``None`` uses the
+        ``HOME`` the supplied environment names.
+
+    Returns
+    -------
+    dict[str, str]
+        A fresh environment mapping for one child.
+
+    """
+    return _subprocess_env(unset, environ=environ, home=home)
 
 
 def command_launched(result: subprocess.CompletedProcess[str]) -> bool:
@@ -249,15 +365,11 @@ def resolve_executable(
     environment the child receives, gives both the one absolute path. A name
     that already contains a directory is returned unchanged.
     """
-    resolved = os.environ if environ is None else environ
-    available_home = home
-    is_direct_call = environ is None and not resolved.get("HOME")
-    if available_home is None and is_direct_call:
-        # Match what :func:`run` will do for the same caller. The probe must
-        # not reject an executable the launch that follows it can start, or a
-        # direct selection would skip the quality checks that command would
-        # have run.
-        available_home = _live_home()
+    # Match what :func:`run` will do for the same caller, including the live
+    # home a direct caller keeps. The probe must not reject an executable the
+    # launch that follows it can start, or a direct selection would skip the
+    # quality checks that command would have run.
+    resolved, available_home = resolve_environment(environ, home)
     path = _subprocess_env(environ=resolved, home=available_home).get(
         "PATH", os.defpath
     )
@@ -454,6 +566,10 @@ class LaunchedProcess(subprocess.CompletedProcess[str]):
     #: Whether the command was started. The synthetic results set it ``False``.
     launched: bool
 
+    #: Whether the captured output reported disk exhaustion. A plain result
+    #: from this module has no output classification, so it stays ``False``.
+    disk_exhausted: bool
+
     def __init__(  # ruff:ignore[too-many-arguments]  # mirrors the stdlib result it extends.
         self,
         args: list[str],
@@ -462,10 +578,12 @@ class LaunchedProcess(subprocess.CompletedProcess[str]):
         stderr: str = "",
         *,
         launched: bool = True,
+        disk_exhausted: bool = False,
     ) -> None:
         """Store the process result and whether the command actually started."""
         super().__init__(args, returncode, stdout, stderr)
         self.launched = launched
+        self.disk_exhausted = disk_exhausted
 
 
 def _launch_failure(cmd: list[str], exc: OSError) -> LaunchedProcess:
@@ -473,6 +591,23 @@ def _launch_failure(cmd: list[str], exc: OSError) -> LaunchedProcess:
     return LaunchedProcess(
         args=cmd, returncode=1, stdout="", stderr=str(exc), launched=False
     )
+
+
+def invalid_cwd_result(
+    cmd: list[str], cwd: Path, exc: OSError
+) -> LaunchedProcess | None:
+    """Return the synthetic result when ``exc`` names the working directory.
+
+    A missing working directory and a path component that is not a directory
+    are setup failures the hook reports like any other command that did not
+    start. A missing *executable* also raises ``FileNotFoundError``, but its
+    ``filename`` is the executable rather than ``cwd``; that failure belongs to
+    the caller's error handling, so this helper returns ``None`` and the caller
+    re-raises it.
+    """
+    if isinstance(exc, FileNotFoundError) and Path(exc.filename or "") != cwd:
+        return None
+    return _launch_failure(cmd, exc)
 
 
 def run(  # ruff:ignore[too-many-arguments]  # command, directory, deadline, unset names, environment and home are distinct inputs.
@@ -530,16 +665,7 @@ def run(  # ruff:ignore[too-many-arguments]  # command, directory, deadline, uns
     # Resolve the process environment once, here rather than inside the
     # environment builder, so the home a child receives always comes from the
     # environment that child is given.
-    resolved_environ = os.environ if environ is None else environ
-    # A direct caller supplies no snapshot, so there is no child environment to
-    # disagree with: keeping the live home preserves the tool directories that
-    # caller relied on before composition existed. A supplied snapshot is
-    # different, and ``_home_for`` deliberately names no home for it rather
-    # than offering directories beneath a home its ``HOME`` does not name.
-    resolved_home = home
-    is_direct_call = environ is None and not resolved_environ.get("HOME")
-    if resolved_home is None and is_direct_call:
-        resolved_home = _live_home()
+    resolved_environ, resolved_home = resolve_environment(environ, home)
     try:
         if timeout is not None:
             return _run_with_timeout(
@@ -566,9 +692,8 @@ def run(  # ruff:ignore[too-many-arguments]  # command, directory, deadline, uns
             stdout=completed.stdout,
             stderr=completed.stderr,
         )
-    except FileNotFoundError as exc:
-        if Path(exc.filename or "") != cwd:
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        invalid_cwd = invalid_cwd_result(cmd, cwd, exc)
+        if invalid_cwd is None:
             raise
-        return _launch_failure(cmd, exc)
-    except NotADirectoryError as exc:
-        return _launch_failure(cmd, exc)
+        return invalid_cwd

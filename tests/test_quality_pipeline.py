@@ -290,3 +290,31 @@ class TestRunStopChecksQualityIntegration:
         result.uncommitted.assert_not_called()
         result.unpushed.assert_not_called()
         result.rebase.assert_not_called()
+
+    def test_the_quality_gate_returns_the_mutation_flag_on_a_pass(self) -> None:
+        """A passing gate returns the state with its worktree-change flag.
+
+        The flag is how the caller learns whether a build recipe or Netsuke
+        enumeration may have invalidated the preparation untracked snapshot.
+        """
+        observer = NullObserver(warn=no_warnings)
+        state = state_mod.HookState(changed_files=("src/app.py",))
+        options = state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
+        driver = driver_mod.BuildDriver("make", "make", "Makefile")
+        evaluation = state_mod.QualityEvaluation(
+            commands=(_command(kind="code"),), worktree_may_have_changed=True
+        )
+        with (
+            mock.patch.object(pipeline_mod, "select_build_driver", return_value=driver),
+            mock.patch.object(
+                pipeline_mod, "evaluate_changes", return_value=evaluation
+            ),
+        ):
+            result = pipeline_mod.run_quality_checks_if_needed(
+                state, REPO, options, observer=observer
+            )
+
+        assert isinstance(result, state_mod.HookState), (
+            f"expected the updated state but got {result!r}"
+        )
+        assert result.worktree_may_have_changed is True

@@ -356,6 +356,66 @@ only on Windows, as unused. The runtime seam is exercised by
 `tests/test_hook_cli_integration.py::test_repeated_failures_short_circuit_the_hook`.
 """
 
+# The bounded capture keeps each stream's line splitting and evidence
+# retention in two small private classes. The line splitter receives the
+# evidence buffer's bound ``feed`` method as its sink, and the stream sink
+# calls both classes through ``__slots__`` attributes, so the pinned Skylos
+# scan cannot follow the dispatch. The rule names the methods exactly; it does
+# not exempt future members of either class.
+[[tool.skylos.dead_code.entrypoints]]
+type = "method"
+full_name = [
+  "post_turn_quality_stop_hook.capture._LineSplitter.feed",
+  "post_turn_quality_stop_hook.capture._LineSplitter._append_partial",
+  "post_turn_quality_stop_hook.capture._LineSplitter._retain_segment",
+  "post_turn_quality_stop_hook.capture._LineSplitter._finalize_exclusion",
+  "post_turn_quality_stop_hook.capture._LineSplitter._publish_line",
+  "post_turn_quality_stop_hook.capture._LineSplitter._reset_line_state",
+  "post_turn_quality_stop_hook.capture._LineSplitter.finish",
+  "post_turn_quality_stop_hook.capture._EvidenceBuffer.feed",
+  "post_turn_quality_stop_hook.capture._EvidenceBuffer._evict_old_pending",
+  "post_turn_quality_stop_hook.capture._EvidenceBuffer._record_strong_context",
+  "post_turn_quality_stop_hook.capture._EvidenceBuffer._start_strong_group",
+  "post_turn_quality_stop_hook.capture._EvidenceBuffer._flush_strong_group",
+  "post_turn_quality_stop_hook.capture._EvidenceBuffer._commit_source_block",
+  "post_turn_quality_stop_hook.capture._EvidenceBuffer._resolve_marker",
+  "post_turn_quality_stop_hook.capture._EvidenceBuffer.result",
+  "post_turn_quality_stop_hook.capture._LineWindow.append",
+  "post_turn_quality_stop_hook.capture._LineWindow.clear",
+  "post_turn_quality_stop_hook.capture._LineWindow.has_lines",
+  "post_turn_quality_stop_hook.capture._LineWindow.lines",
+  "post_turn_quality_stop_hook.capture._AnsiStripper.feed",
+  "post_turn_quality_stop_hook.capture._AnsiStripper._discard_osc",
+  "post_turn_quality_stop_hook.capture._AnsiStripper.finish",
+]
+path = "post_turn_quality_stop_hook/capture.py"
+reason = """
+`_StreamSink` constructs `_LineSplitter` with `self._evidence.feed` as its
+callback and calls `feed`, `finish` and `result` through its slot attributes.
+The pinned Skylos scan does not model bound-method callbacks or dispatch
+through `__slots__`, so it sees no static caller for these methods. The runtime
+seams are exercised by `tests/test_capture.py::TestBoundedText`,
+`tests/test_capture.py::TestCapturedRun` and
+`tests/test_capture.py::TestEvidenceCandidate`.
+"""
+
+# ``select_targets`` is the public combined rule retained by the issue's
+# design: enumeration now filters the stored request list so it does not
+# expand the categories again, but direct callers and the policy tests still
+# use this rule.
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
+full_name = ["post_turn_quality_stop_hook.quality_policy.select_targets"]
+path = "post_turn_quality_stop_hook/quality_policy.py"
+reason = """
+`enumerate_quality_targets` filters the selection's stored request list, so
+this public helper no longer has a production caller. It remains the documented
+combined rule for direct callers and is exercised by
+`tests/test_execution.py::TestTargetsForCategories::test_select_targets_filters_missing_targets`.
+Removing it would break that public surface for a dead-code scan result, so the
+rule names it exactly instead.
+"""
+
 [tool.skylos.whitelist]
 names = []
 

@@ -45,35 +45,56 @@ class TestGitRepositoryOperationsDelegation:
     def test_changed_paths_asks_about_the_bound_root(self) -> None:
         """The base commit is the only argument the adapter adds."""
         operations = GitRepositoryOperations(REPO)
+        discovered = git_mod.ChangedFiles(changed=("b.py", "a.py"), untracked=("b.py",))
         with mock.patch.object(
-            git_mod, "changed_files", return_value=(["b.py", "a.py"], None)
-        ) as changed_files:
+            git_mod, "discover_changed_files", return_value=(discovered, None)
+        ) as discover:
             paths, returned = operations.changed_paths_since("abc123")
 
-        changed_files.assert_called_once_with(REPO, "abc123")
-        assert paths == ("b.py", "a.py"), f"expected the helper's order, got {paths!r}"
+        discover.assert_called_once_with(REPO, "abc123")
+        assert paths is not None
+        assert paths.changed == ("b.py", "a.py"), (
+            f"expected the helper's order, got {paths.changed!r}"
+        )
+        assert paths.untracked == ("b.py",), (
+            f"expected the untracked subset, got {paths.untracked!r}"
+        )
         assert returned is None
 
     def test_changed_paths_preserves_a_failure(self) -> None:
         """An unreadable diff returns no paths and the same error object."""
         operations = GitRepositoryOperations(REPO)
         error = HookError("changed_files", "git diff failed")
-        with mock.patch.object(git_mod, "changed_files", return_value=(None, error)):
+        with mock.patch.object(
+            git_mod, "discover_changed_files", return_value=(None, error)
+        ):
             paths, returned = operations.changed_paths_since("abc123")
 
         assert paths is None, f"expected no paths, got {paths!r}"
         assert returned is error, "the helper's error must pass through unchanged"
 
     def test_uncommitted_work_asks_about_the_bound_root(self) -> None:
-        """Dirtiness delegates with the bound root and no other argument."""
+        """Dirtiness delegates with the bound root and no snapshot by default."""
         operations = GitRepositoryOperations(REPO)
         with mock.patch.object(
             git_mod, "has_uncommitted_changes", return_value=(True, None)
         ) as dirty:
             answer, error = operations.has_uncommitted_work()
 
-        dirty.assert_called_once_with(REPO)
+        dirty.assert_called_once_with(REPO, untracked=None)
         assert answer is True
+        assert error is None
+
+    def test_uncommitted_work_forwards_the_untracked_snapshot(self) -> None:
+        """A supplied discovery snapshot reaches the Git helper unchanged."""
+        operations = GitRepositoryOperations(REPO)
+        with mock.patch.object(
+            git_mod, "has_uncommitted_changes", return_value=(False, None)
+        ) as dirty:
+            answer, error = operations.has_uncommitted_work(untracked=("new.py",))
+
+        dirty.assert_called_once_with(REPO, untracked=("new.py",))
+        assert answer is False
         assert error is None
 
     def test_uncommitted_work_keeps_unknown_distinct_from_clean(self) -> None:
@@ -128,7 +149,13 @@ class TestGitRepositoryOperationsAgainstAWorktree:
         branch, branch_error = operations.current_branch()
 
         assert path_error is None
-        assert paths == ("src/foo.py",), f"expected only the commit, got {paths!r}"
+        assert paths is not None
+        assert paths.changed == ("src/foo.py",), (
+            f"expected only the commit, got {paths.changed!r}"
+        )
+        assert paths.untracked == (), (
+            f"expected no untracked work, got {paths.untracked!r}"
+        )
         assert dirty_error is None
         assert dirty is False, "a clean tree must answer False, not None"
         assert branch_error is None
@@ -143,8 +170,12 @@ class TestGitRepositoryOperationsAgainstAWorktree:
         dirty, dirty_error = operations.has_uncommitted_work()
 
         assert path_error is None
-        assert paths == ("notes.txt", "src/foo.py"), (
-            f"expected the untracked file in sorted order, got {paths!r}"
+        assert paths is not None
+        assert paths.changed == ("notes.txt", "src/foo.py"), (
+            f"expected the untracked file in sorted order, got {paths.changed!r}"
+        )
+        assert paths.untracked == ("notes.txt",), (
+            f"expected the untracked subset, got {paths.untracked!r}"
         )
         assert dirty_error is None
         assert dirty is True
@@ -159,8 +190,12 @@ class TestGitRepositoryOperationsAgainstAWorktree:
         dirty, dirty_error = operations.has_uncommitted_work()
 
         assert path_error is None
-        assert paths == ("src/foo.py", "staged.txt"), (
-            f"expected the staged file in sorted order, got {paths!r}"
+        assert paths is not None
+        assert paths.changed == ("src/foo.py", "staged.txt"), (
+            f"expected the staged file in sorted order, got {paths.changed!r}"
+        )
+        assert paths.untracked == (), (
+            f"a staged file is tracked, got {paths.untracked!r}"
         )
         assert dirty_error is None
         assert dirty is True
@@ -174,8 +209,12 @@ class TestGitRepositoryOperationsAgainstAWorktree:
         dirty, dirty_error = operations.has_uncommitted_work()
 
         assert path_error is None
-        assert paths == ("README.md", "src/foo.py"), (
-            f"expected the edited file in sorted order, got {paths!r}"
+        assert paths is not None
+        assert paths.changed == ("README.md", "src/foo.py"), (
+            f"expected the edited file in sorted order, got {paths.changed!r}"
+        )
+        assert paths.untracked == (), (
+            f"an edit is tracked work, got {paths.untracked!r}"
         )
         assert dirty_error is None
         assert dirty is True
@@ -194,8 +233,12 @@ class TestGitRepositoryOperationsAgainstAWorktree:
         dirty, dirty_error = operations.has_uncommitted_work()
 
         assert path_error is None
-        assert paths == (".gitignore", "src/foo.py"), (
-            f"expected the committed ignore rule only, got {paths!r}"
+        assert paths is not None
+        assert paths.changed == (".gitignore", "src/foo.py"), (
+            f"expected the committed ignore rule only, got {paths.changed!r}"
+        )
+        assert paths.untracked == (), (
+            f"an ignored file is not untracked work, got {paths.untracked!r}"
         )
         assert dirty_error is None
         assert dirty is False, "an ignored file must not make the tree dirty"

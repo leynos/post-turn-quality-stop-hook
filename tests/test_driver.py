@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 import shutil
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
+import sys
+import typing as typ
 from pathlib import Path
 from unittest import mock
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from netsuke_install_rules import SEMVER
 from quality_support import enumerated
 
@@ -19,6 +24,10 @@ from post_turn_quality_stop_hook import process as process_mod
 from post_turn_quality_stop_hook import quality as quality_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook.errors import HookError
+from post_turn_quality_stop_hook.exhaustion import streams_report_exhaustion
+
+if typ.TYPE_CHECKING:
+    import collections.abc as cabc
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -27,11 +36,50 @@ from post_turn_quality_stop_hook.errors import HookError
 
 def _completed(
     returncode: int, stdout: str = "", stderr: str = ""
-) -> subprocess.CompletedProcess[str]:
-    """Build a CompletedProcess with the given return code and output."""
-    return subprocess.CompletedProcess(
-        args=["unit-test"], returncode=returncode, stdout=stdout, stderr=stderr
+) -> process_mod.LaunchedProcess:
+    """Build a typed result with the given status and classified output."""
+    return process_mod.LaunchedProcess(
+        args=["unit-test"],
+        returncode=returncode,
+        stdout=stdout,
+        stderr=stderr,
+        disk_exhausted=streams_report_exhaustion(stdout, stderr),
     )
+
+
+def _streamed(
+    returncode: int, stdout: str = "", stderr: str = ""
+) -> cabc.Callable[..., process_mod.LaunchedProcess]:
+    """Return a runner that feeds the streaming callback and a typed result."""
+
+    def runner(
+        _cmd: list[str],
+        _cwd: Path,
+        _max_chars: int,
+        *,
+        on_stdout_chunk: object = None,
+        **_kwargs: object,
+    ) -> process_mod.LaunchedProcess:
+        """Feed the chunk callback, then return the prepared result."""
+        if callable(on_stdout_chunk):
+            on_stdout_chunk(stdout)
+        return _completed(returncode, stdout=stdout, stderr=stderr)
+
+    return runner
+
+
+def _chunks(text: str, cuts: list[int]) -> list[str]:
+    """Split ``text`` at the supplied positions."""
+    positions = sorted({0, len(text), *(min(cut, len(text)) for cut in cuts)})
+    return [text[start:end] for start, end in itertools.pairwise(positions)]
+
+
+def _parse_whole(text: str) -> set[str]:
+    """Parse a manifest delivered in one call."""
+    parser = driver_mod._NetsukeManifestParser()
+    parser.feed(text)
+    parser.finish()
+    return parser.targets
 
 
 REPO = Path("/fake/repo")
@@ -109,7 +157,7 @@ class TestGetMakeTargets:
     ) -> None:
         """Make target enumeration reads Makefile text directly."""
         (tmp_path / "Makefile").write_text("check-fmt:\nlint:\n", encoding="utf-8")
-        with mock.patch.object(driver_mod, "run") as mock_run:
+        with mock.patch.object(driver_mod, "run_bounded") as mock_run:
             enumeration = driver_mod.get_make_targets(tmp_path)
         assert enumeration.available == {"check-fmt", "lint"}, (
             f"expected the declared targets but got {enumeration.available!r}"
@@ -139,7 +187,7 @@ class TestGetMakeTargets:
             encoding="utf-8",
         )
 
-        with mock.patch.object(driver_mod, "run") as mock_run:
+        with mock.patch.object(driver_mod, "run_bounded") as mock_run:
             enumeration = driver_mod.get_make_targets(tmp_path)
 
         targets = enumeration.available
@@ -201,34 +249,252 @@ class TestGetMakeTargets:
 # ---------------------------------------------------------------------------
 
 
+#: Targets a generated manifest in the streaming test declares.
+_MANIFEST_TARGET_COUNT = 20000
+
+#: Output tokens before ``lint`` on one oversized build edge.
+_LONG_EDGE_TOKENS = 150000
+
+#: One output name in a generated manifest. The alphabet excludes the ``$`` and
+#: ``|`` prefixes the parser deliberately skips.
+_BUILD_TARGET_NAME = st.text(
+    alphabet="abcdefghijklmnopqrstuvwxyz0123456789-_.",
+    min_size=1,
+    max_size=12,
+)
+
+
+@st.composite
+def _build_manifests(draw: st.DrawFn) -> tuple[str, set[str], list[int]]:
+    """Draw a manifest of build edges, its targets and boundary cuts."""
+    lines: list[str] = []
+    expected: set[str] = set()
+    for _ in range(draw(st.integers(min_value=1, max_value=8))):
+        outputs = draw(st.lists(_BUILD_TARGET_NAME, min_size=1, max_size=4))
+        rule = draw(_BUILD_TARGET_NAME)
+        lines.append(f"build {' '.join(outputs)}: {rule}")
+        expected.update(outputs)
+        if draw(st.booleans()):
+            lines.append(draw(st.sampled_from(["", "# comment", "phony:"])))
+    text = "\n".join(lines)
+    if draw(st.booleans()):
+        text += "\n"
+
+    cuts = {
+        index
+        for start in range(len(text))
+        if text.startswith("build ", start)
+        for index in range(start, min(start + len("build "), len(text)))
+    }
+    cuts.update(
+        index for index, character in enumerate(text) if character in {":", " "}
+    )
+    cuts.add(len(text))
+    cuts.update(
+        draw(st.lists(st.integers(min_value=0, max_value=len(text)), max_size=12))
+    )
+    return text, expected, sorted(cuts)
+
+
+class TestNetsukeManifestParserProperties:
+    """The manifest parser does not depend on how its input is chunked."""
+
+    @given(
+        text=st.text(max_size=1000),
+        cuts=st.lists(st.integers(min_value=0, max_value=1000), max_size=10),
+    )
+    def test_chunking_does_not_change_targets(self, text: str, cuts: list[int]) -> None:
+        """A chunked parse equals the whole-text parse."""
+        parser = driver_mod._NetsukeManifestParser()
+        for chunk in _chunks(text, cuts):
+            parser.feed(chunk)
+        parser.finish()
+
+        assert parser.targets == _parse_whole(text)
+
+    @given(manifest=_build_manifests())
+    def test_generated_build_edges_survive_arbitrary_chunks(
+        self, manifest: tuple[str, set[str], list[int]]
+    ) -> None:
+        """Every generated build edge is found however the stream is cut."""
+        text, expected, cuts = manifest
+
+        parser = driver_mod._NetsukeManifestParser()
+        for chunk in _chunks(text, cuts):
+            parser.feed(chunk)
+        parser.finish()
+
+        assert parser.targets == expected
+        assert parser.targets == _parse_whole(text)
+
+
 class TestGetNetsukeTargets:
     """Tests for get_netsuke_targets()."""
 
+    def test_a_large_manifest_is_parsed_while_the_window_stays_bounded(
+        self, tmp_path: Path
+    ) -> None:
+        """Streaming discovery sees every line of a manifest over the budget.
+
+        The retained window is far smaller than this manifest. Parsing the
+        window alone would lose targets; the line callback must see them all.
+        """
+        script = tmp_path / "netsuke"
+        script.write_text(
+            f"""\
+#!{sys.executable}
+import sys
+
+for index in range({_MANIFEST_TARGET_COUNT}):
+    sys.stdout.write(f"build target{{index}}: phony\\n")
+""",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+
+        enumeration = driver_mod.get_netsuke_targets(tmp_path, str(script))
+
+        assert isinstance(enumeration.available, frozenset)
+        assert len(enumeration.available) == _MANIFEST_TARGET_COUNT, (
+            f"expected every streamed target, got {len(enumeration.available)}"
+        )
+        assert enumeration.launched is True
+
+    def test_a_target_after_a_megabyte_of_outputs_is_still_found(
+        self, tmp_path: Path
+    ) -> None:
+        """An oversized build edge is parsed incrementally, not by segment.
+
+        The edge puts ``lint`` after more than a megabyte of earlier outputs.
+        Treating each captured segment as a complete line would lose it.
+        """
+        script = tmp_path / "netsuke"
+        script.write_text(
+            f"""\
+#!{sys.executable}
+import sys
+
+outputs = " ".join(f"target{{index}}" for index in range({_LONG_EDGE_TOKENS}))
+sys.stdout.write(f"build {{outputs}} lint: phony\\n")
+""",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+
+        enumeration = driver_mod.get_netsuke_targets(tmp_path, str(script))
+
+        assert isinstance(enumeration.available, frozenset)
+        assert "lint" in enumeration.available, (
+            "a target after the evidence limit must still be discovered"
+        )
+        expected_targets = _LONG_EDGE_TOKENS + 1
+        assert len(enumeration.available) == expected_targets
+
+    def test_a_middle_only_disk_report_classifies_the_enumeration_failure(
+        self, tmp_path: Path
+    ) -> None:
+        """The full-stream classification survives the bounded failure window."""
+        script = tmp_path / "netsuke"
+        script.write_text(
+            f"""\
+#!{sys.executable}
+import sys
+
+sys.stdout.write("x" * 20000 + "\\n")
+sys.stdout.write("No space left on device\\n")
+sys.stdout.write("x" * 20000 + "\\n")
+sys.exit(1)
+""",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+
+        targets = driver_mod.get_netsuke_targets(tmp_path, str(script)).available
+
+        assert isinstance(targets, HookError)
+        assert targets.disk_exhausted is True, (
+            "a report in the dropped middle must classify the failure"
+        )
+
+    def test_a_middle_only_watch_limit_still_suppresses_a_disk_phrase(
+        self, tmp_path: Path
+    ) -> None:
+        """The captured flag applies the watch-limit exclusion globally."""
+        script = tmp_path / "netsuke"
+        script.write_text(
+            f"""\
+#!{sys.executable}
+import sys
+
+sys.stdout.write("No space left on device\\n")
+sys.stdout.write("x" * 20000 + "\\n")
+sys.stdout.write("System limit for number of file watchers reached\\n")
+sys.exit(1)
+""",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+
+        targets = driver_mod.get_netsuke_targets(tmp_path, str(script)).available
+
+        assert isinstance(targets, HookError)
+        assert targets.disk_exhausted is False, (
+            "the watch limit must not be reported as disk exhaustion"
+        )
+
+    def test_the_failure_report_stays_within_the_configured_budget(
+        self, tmp_path: Path
+    ) -> None:
+        """Both retained streams are combined and then truncated once."""
+        script = tmp_path / "netsuke"
+        script.write_text(
+            f"""\
+#!{sys.executable}
+import sys
+
+sys.stdout.write("o" * 20000)
+sys.stderr.write("e" * 20000)
+sys.exit(1)
+""",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+
+        targets = driver_mod.get_netsuke_targets(tmp_path, str(script)).available
+
+        assert isinstance(targets, HookError)
+        message = str(targets)
+        assert len(message) <= driver_mod._NETSUKE_ENUMERATION_OUTPUT_CHARS, (
+            f"expected the report budget, got {len(message)} characters"
+        )
+        assert "... (output truncated) ..." in message, (
+            "the omitted middle must be marked"
+        )
+
     def test_returns_targets(self) -> None:
         """Successful netsuke generate call -> parsed target set."""
-        with mock.patch.object(driver_mod, "run") as mock_run:
-            mock_run.return_value = _completed(
+        enumeration = driver_mod.get_netsuke_targets(
+            REPO,
+            runner=_streamed(
                 0,
                 stdout="\n".join([
                     "ninja_required_version = 1.11",
                     "build check-fmt: phony",
                     "build lint: phony",
                 ]),
-            )
-            enumeration = driver_mod.get_netsuke_targets(REPO)
+            ),
+        )
+
         assert enumeration.available == {"check-fmt", "lint"}, (
             f"expected target set but got {enumeration.available!r}"
         )
         assert enumeration.exit_status == 0, (
             f"expected a successful status but got {enumeration.exit_status!r}"
         )
-        mock_run.assert_called_once_with(
-            ["netsuke", "generate"], REPO, environ=None, home=None
-        )
 
     def test_returns_error_on_failure(self) -> None:
         """Non-zero exit from netsuke -> error message."""
-        with mock.patch.object(driver_mod, "run") as mock_run:
+        with mock.patch.object(driver_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(1, stderr="netsuke: not found")
             enumeration = driver_mod.get_netsuke_targets(REPO)
         targets = enumeration.available
@@ -242,12 +508,17 @@ class TestGetNetsukeTargets:
             "the record must carry the status the child itself returned"
         )
         mock_run.assert_called_once_with(
-            ["netsuke", "generate"], REPO, environ=None, home=None
+            ["netsuke", "generate"],
+            REPO,
+            driver_mod._NETSUKE_ENUMERATION_OUTPUT_CHARS,
+            environ=None,
+            home=None,
+            on_stdout_chunk=mock.ANY,
         )
 
     def test_a_coloured_watch_limit_is_not_disk_exhaustion(self) -> None:
         """An escape inside the watch phrase does not hide the watch limit."""
-        with mock.patch.object(driver_mod, "run") as mock_run:
+        with mock.patch.object(driver_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(
                 1,
                 stderr=(
@@ -265,7 +536,7 @@ class TestGetNetsukeTargets:
 
     def test_a_coloured_disk_phrase_is_disk_exhaustion(self) -> None:
         """An escape inside the disk phrase is stripped before matching."""
-        with mock.patch.object(driver_mod, "run") as mock_run:
+        with mock.patch.object(driver_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(
                 1,
                 stderr=("write failed: No space left on \x1b[31mdevice\x1b[0m"),
@@ -282,7 +553,7 @@ class TestGetNetsukeTargets:
         """FileNotFoundError -> error message, no targets."""
         with mock.patch.object(
             driver_mod,
-            "run",
+            "run_bounded",
             side_effect=FileNotFoundError(2, "No such file or directory", "netsuke"),
         ):
             enumeration = driver_mod.get_netsuke_targets(REPO)
@@ -301,7 +572,7 @@ class TestGetNetsukeTargets:
         """PermissionError -> error message, no targets, launch-failure status."""
         with mock.patch.object(
             driver_mod,
-            "run",
+            "run_bounded",
             side_effect=PermissionError(13, "Permission denied", "netsuke"),
         ):
             enumeration = driver_mod.get_netsuke_targets(REPO)
@@ -328,7 +599,7 @@ class TestGetNetsukeTargets:
         result and the message names the file that failed.
         """
         launch_error = OSError(8, "Exec format error", "netsuke")
-        with mock.patch.object(driver_mod, "run", side_effect=launch_error):
+        with mock.patch.object(driver_mod, "run_bounded", side_effect=launch_error):
             enumeration = driver_mod.get_netsuke_targets(REPO)
 
         targets = enumeration.available
@@ -346,7 +617,7 @@ class TestGetNetsukeTargets:
     def test_a_working_directory_failure_names_the_directory(self) -> None:
         """A refused working directory is named instead of the executable."""
         launch_error = PermissionError(13, "Permission denied", str(REPO))
-        with mock.patch.object(driver_mod, "run", side_effect=launch_error):
+        with mock.patch.object(driver_mod, "run_bounded", side_effect=launch_error):
             enumeration = driver_mod.get_netsuke_targets(REPO)
 
         targets = enumeration.available
@@ -434,7 +705,7 @@ class TestNetsukeCliContract:
         )
 
         assert result.returncode == 0, result.stderr
-        assert driver_mod.parse_netsuke_targets(result.stdout) == {
+        assert _parse_whole(result.stdout) == {
             "check-fmt",
             "markdownlint",
         }
@@ -620,12 +891,17 @@ class TestInvocationEnvironment:
     ) -> None:
         """Enumeration passes the snapshot on, so probe and launch agree."""
         captured = {"PATH": "/captured/bin", "HOME": "/captured/home"}
-        with mock.patch.object(driver_mod, "run") as mock_run:
-            mock_run.return_value = _completed(0, stdout="build lint: phony\n")
+        with mock.patch.object(driver_mod, "run_bounded") as mock_run:
+            mock_run.side_effect = _streamed(0, stdout="build lint: phony\n")
             driver_mod.get_netsuke_targets(REPO, environ=captured)
 
         mock_run.assert_called_once_with(
-            ["netsuke", "generate"], REPO, environ=captured, home=None
+            ["netsuke", "generate"],
+            REPO,
+            driver_mod._NETSUKE_ENUMERATION_OUTPUT_CHARS,
+            environ=captured,
+            home=None,
+            on_stdout_chunk=mock.ANY,
         )
 
 
@@ -634,7 +910,7 @@ class TestNetsukeTargets:
 
     def test_parse_netsuke_targets_from_manifest(self) -> None:
         """Check build targets are parsed from the build lines of a manifest."""
-        targets = driver_mod.parse_netsuke_targets(
+        targets = _parse_whole(
             "\n".join([
                 "ninja_required_version = 1.11",
                 "build check-fmt: phony",

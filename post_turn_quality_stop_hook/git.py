@@ -8,6 +8,7 @@ no supervision or signalling logic.
 
 from __future__ import annotations
 
+import dataclasses
 import typing as typ
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from post_turn_quality_stop_hook.launch_status import LAUNCH_FAILURE_STATUS
 from post_turn_quality_stop_hook.process import command_launched, run
 
 if typ.TYPE_CHECKING:
+    import collections.abc as cabc
     import subprocess
 
     from post_turn_quality_stop_hook.errors import HookError
@@ -600,10 +602,34 @@ def is_three_way_merge_configured(repo: Path) -> bool:
     return config.stdout.strip() in {"zdiff3", "diff3-zealous"}
 
 
-def changed_files(
+@dataclasses.dataclass(slots=True, frozen=True)
+class ChangedFiles:
+    """The changed paths one discovery run observed.
+
+    Attributes
+    ----------
+    changed
+        Sorted, deduplicated union of tracked (staged and unstaged) and
+        non-ignored untracked paths.
+    untracked
+        Sorted, deduplicated non-ignored untracked paths. This is the subset a
+        later dirtiness check may reuse when no build recipe has run.
+
+    """
+
+    changed: tuple[str, ...] = ()
+    untracked: tuple[str, ...] = ()
+
+
+def discover_changed_files(
     repo: Path, base_commit: str
-) -> tuple[list[str] | None, HookError | None]:
-    """List files changed relative to a base commit.
+) -> tuple[ChangedFiles | None, HookError | None]:
+    """Discover changed files and the untracked subset in one pass.
+
+    The untracked list is recorded alongside the union so a later dirtiness
+    check can answer from it instead of spawning ``git ls-files`` again. The
+    caller may reuse it only while no command has run that could have created
+    or removed a worktree file.
 
     Parameters
     ----------
@@ -614,8 +640,9 @@ def changed_files(
 
     Returns
     -------
-    tuple[list[str] | None, HookError | None]
-        Sorted list of changed files and hook error, if any.
+    tuple[ChangedFiles | None, HookError | None]
+        Sorted changed files with their untracked subset, and a hook error if
+        any query failed.
 
     """
     changed: set[str] = set()
@@ -646,21 +673,78 @@ def changed_files(
             "changed_files",
             f"git ls-files failed: {u.stderr.strip() or u.stdout.strip()}",
         )
+    untracked: set[str] = set()
     for line in u.stdout.splitlines():
         line = line.strip()
         if line:
             changed.add(line)
+            untracked.add(line)
 
-    return sorted(changed), None
+    return ChangedFiles(
+        changed=tuple(sorted(changed)), untracked=tuple(sorted(untracked))
+    ), None
 
 
-def has_uncommitted_changes(repo: Path) -> tuple[bool | None, HookError | None]:
+def changed_files(
+    repo: Path, base_commit: str
+) -> tuple[list[str] | None, HookError | None]:
+    """List files changed relative to a base commit.
+
+    This is the compatible wrapper around :func:`discover_changed_files` for
+    callers that want only the union.
+
+    Parameters
+    ----------
+    repo
+        Repository root path.
+    base_commit
+        Base commit hash for diffing.
+
+    Returns
+    -------
+    tuple[list[str] | None, HookError | None]
+        Sorted list of changed files and hook error, if any.
+
+    """
+    discovered, error = discover_changed_files(repo, base_commit)
+    if discovered is None:
+        return None, error
+    return list(discovered.changed), error
+
+
+def _untracked_dirtiness(
+    repo: Path, untracked: cabc.Iterable[str] | None
+) -> tuple[bool | None, HookError | None]:
+    """Answer the untracked part of the dirtiness question.
+
+    A discovery snapshot replaces the query entirely, because the caller only
+    supplies one while no build recipe has run. Without it, ``ls-files``
+    decides and its failure is the unknown answer.
+    """
+    if untracked is not None:
+        return bool(tuple(untracked)), None
+    u = run(["git", "ls-files", "--others", "--exclude-standard"], repo)
+    if u.returncode != 0:
+        return None, hook_error(
+            "has_uncommitted_changes",
+            f"git ls-files failed: {u.stderr.strip() or u.stdout.strip()}",
+        )
+    return bool(u.stdout.strip()), None
+
+
+def has_uncommitted_changes(
+    repo: Path, *, untracked: cabc.Iterable[str] | None = None
+) -> tuple[bool | None, HookError | None]:
     """Check whether the working tree has uncommitted or untracked changes.
 
     Parameters
     ----------
     repo
         Repository root path.
+    untracked
+        Non-ignored untracked paths a previous discovery already observed. A
+        supplied list must be current: the caller passes it only when no build
+        recipe has run since discovery. ``None`` queries Git for the list.
 
     Returns
     -------
@@ -697,16 +781,8 @@ def has_uncommitted_changes(repo: Path) -> tuple[bool | None, HookError | None]:
                 ),
             )
 
-    u = run(["git", "ls-files", "--others", "--exclude-standard"], repo)
-    if u.returncode != 0:
-        return None, hook_error(
-            "has_uncommitted_changes",
-            f"git ls-files failed: {u.stderr.strip() or u.stdout.strip()}",
-        )
-    if u.stdout.strip():
-        return True, None
-
-    return False, None
+    # Both diffs are clean, so the untracked question decides the answer.
+    return _untracked_dirtiness(repo, untracked)
 
 
 def get_upstream_ref(repo: Path) -> tuple[str | None, HookError | None]:

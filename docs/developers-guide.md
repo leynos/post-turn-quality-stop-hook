@@ -58,15 +58,21 @@ or writes standard output on its own:
 
 - `quality_targets.py` detects change categories, reads the driver's declared
   targets through the stage's enumerator, and resolves the requested targets
-  into the present, skipped, and grouped lists. `quality_execution.py` runs
-  those groups through the stage's command runner. `quality_stage.py` holds the
-  ports and limits both units share, and `quality.py` composes them into an
-  evaluation and reports the selection through `PipelineObserver`. The stage
-  selects no driver, builds no gate decision, renders no block, and holds no
-  logger of its own: even the target-enumeration warning goes through
-  `observation.py`. Its build-target runner and target enumerator are
-  keyword-only ports, so a unit test decides the gate from prepared answers
-  without a subprocess.
+  into the present, skipped, and grouped lists. `select_categories` expands the
+  code and Markdown groups once and stores both on the selection; the combined
+  request list is their order-preserving deduplication. Enumeration filters
+  those stored groups rather than expanding the category lists again. A
+  selection a caller constructs directly without the groups keeps the old
+  behaviour: enumeration expands each group once as its fallback. The public
+  `targets_for_categories` and `select_targets` rules are unchanged.
+  `quality_execution.py` runs those groups through the stage's command runner.
+  `quality_stage.py` holds the ports and limits both units share, and
+  `quality.py` composes them into an evaluation and reports the selection
+  through `PipelineObserver`. The stage selects no driver, builds no gate
+  decision, renders no block, and holds no logger of its own: even the
+  target-enumeration warning goes through `observation.py`. Its build-target
+  runner and target enumerator are keyword-only ports, so a unit test decides
+  the gate from prepared answers without a subprocess.
 - `branch_gates.py` owns the branch-state and pull-request rebase decisions. It
   imports no adapter: the Git questions arrive through the `BranchState` and
   `RepositoryOperations` ports, the pull-request lookup and build-target reader
@@ -145,7 +151,36 @@ or writes standard output on its own:
   environment it captured, and tool directories are added beneath the `HOME`
   that environment names, or not at all when it names none. `run()` resolves
   the process environment once, at its own boundary, for a direct caller that
-  supplied no snapshot.
+  supplied no snapshot. The PATH enrichment itself is memoized by a private
+  `_enriched_path` keyed on the raw `PATH` and home, because the same answer is
+  needed for every subprocess and the tool directories cannot change during one
+  invocation. `tests/conftest.py` clears that cache before and after every
+  test, so a test that creates a tool directory cannot see a neighbour's probe.
+- `capture.py` drains a build command's two streams on their own threads and
+  retains only the window `execution.truncate` reads. The accumulator keeps the
+  full text until it exceeds twice the configured limit, then the first and last
+  `max_chars` characters. That window is not the full text, but truncating it
+  produces exactly the result of truncating the full text; ANSI stripping
+  happens before the window, so escape sequences cannot consume the budget. The
+  stripper releases text after a complete sequence and holds only an incomplete
+  suffix, capped so a malformed stream cannot grow without bound. Candidate
+  evidence lines and their surrounding context are retained in a separate
+  bounded buffer, so a disk-exhaustion report in the dropped middle still
+  classifies the failure. A candidate the classifier accepts as genuine
+  exhaustion or watch-limit evidence enters a protected first-and-last group
+  with its preceding and following context, so an early report survives a later
+  flood of candidates that expectation rules reject while a pytest separator or
+  marker can still exclude an indented source line. The pending group itself is
+  capped, so a child that repeats a strong report forever still costs a fixed
+  amount. Traceback state is tracked as lines stream, and an oversized line is
+  segmented with an overlap rather than discarded. Each continuation segment
+  carries the line's original prefix and, once an expectation or source marker
+  has appeared anywhere on the line, an explicit expectation marker. A line
+  carrying an escape sequence is tested in both its raw and ANSI-stripped
+  forms, because an escape inside the phrase splits the raw match. Git and
+  other parsing consumers keep `process.run`'s full capture;
+  `execution.run_build_targets` and the Netsuke target reader use the bounded
+  runner.
 - `git.py` reads repository state and performs fetch and ref operations, and
   its `FetchObserver` protocol lets a caller observe only fetches that really
   start. `head_commit` reads the commit a record reports. The location split
@@ -381,6 +416,22 @@ worktree or ignored there
 parameter is needed. An adapter that later needs to omit a path can do so
 without changing the port, and no gate has to know the path exists.
 
+The changed-path answer carries the untracked subset as well as the union.
+`git.discover_changed_files` returns a frozen `ChangedFiles`, the adapter
+forwards the pair as `ChangedPaths`, and preparation stores the untracked list
+on `HookState`. `run_quality_checks_if_needed` returns the updated `HookState`
+when checks pass; its `worktree_may_have_changed` flag covers a launched build
+recipe and a launched Netsuke `generate` enumeration. When it is false, the
+uncommitted gate receives the preparation snapshot and
+`git.has_uncommitted_changes` answers the untracked question from it instead of
+running another `ls-files`. A launched command withholds the snapshot, because
+it may have created or removed a worktree file, so the gate asks the live
+worktree. The two quiet diffs still run first and short-circuit on dirtiness,
+and a diff failure remains the unknown answer rather than a definite clean. The
+reuse assumes no external process creates a file between preparation and the
+gate; that is the performance trade-off the issue requested in place of the
+duplicate query.
+
 `tests/test_repository_port.py` checks delegation, bound-root arguments, and
 error pass-through against a real feature-branch checkout. The gate and
 pipeline tests inject `FakeRepositoryOperations`, so a policy test decides from
@@ -479,43 +530,50 @@ always passes a `FreeSpacePolicy` built from the options. A zero threshold
 disables the probe. `StopCheckOptions.temp_dirs` carries the directories
 `parse_env` resolved from the injected environment mapping.
 
-`execution.run_build_targets` classifies a non-zero exit whose stdout or stderr
-matches the exhaustion pattern. It matches both the raw and ANSI-stripped text,
-and only afterwards truncates for capture, so neither stripping nor truncation
-can hide the evidence. The result is recorded in
-`CommandResult.disk_exhausted`. A zero exit, the empty-target sentinel, and a
-missing executable are never marked. The pattern is applied to the untruncated
-raw and stripped streams, line by line. `No space left on device` and
-`os error 28` match on any line. `ENOSPC` must be the reported error value — a
-whole line, after a colon, equals sign, `errno`, or opening bracket, wrapped or
-followed by a colon, after a write/failure verb, after `error`/`errno`, or in
-the npm form `npm ERR! code ENOSPC` — with an error, write, or disk word on the
-same line, and without an identifier-mention phrase. A bare `code ENOSPC` is
-not enough. Expectation lines (`assert`, `assertion failed`, `Expected:`,
-spaced comparisons) are rejected first. Watch-limit evidence is gathered across
-both command streams and both the raw and ANSI-stripped forms before
-classification, so an errno-only line is attributed to a watch limit split
-across streams or coloured inside its reason. A phrase clause naming a write or
-create operation still counts, as does an explicit `ENOSPC` write report
-outside the watch clause when its own or immediately preceding clause reports
-the write, so a recovered watch warning does not hide a genuine write failure;
-a write verb in an unrelated clause or in the watch clause itself does not
-count, and a bare `OSError: [Errno 28] ...` line does not. `max_user_watches`
-counts only with `reached`/`exceeded` context. Watch-limit evidence is
-collected from lines that survive the source and expectation exclusions, so a
-quoted phrase cannot suppress a disk report on another stream. Each clause of a
-recovery line is scanned with the recovered condition itself excluded, so a
-watch failure before or after that condition is still seen. A clause stating
-that the process recovered from or after the phrase is handled evidence for
-that condition only; the rest of the line is still judged. A write failure
-before or after the recovery counts, and a phrase inside the recovered
-condition does not. The remaining clauses are joined before judging, so a write
-error and its reported code stay connected across a clause break; identifier
-mentions remain excluded. Source excerpts are skipped: indented lines inside a
-Python traceback and pytest's source context, including the unmarked lines
-before a `>` marker; the unindented exception line is still judged. These rules
-keep a quoted phrase, a lint message naming the identifier, a source excerpt,
-and a watch limit from suppressing a real failure.
+`capture.run` drains the command and returns the retained windows together with
+the full-stream evidence. `execution.run_build_targets` and
+`driver.get_netsuke_targets` apply `streams_report_exhaustion` to that evidence
+and gate the result on a non-zero exit, so a successful child can carry
+evidence without blocking. Both the raw and ANSI-stripped evidence are matched;
+ANSI stripping happens before the output budget, so escape sequences cannot
+consume it. Evidence is bounded: strong reports and their context are kept in
+first-and-last windows and the per-line segment budget, so a report outside
+those windows can be lost. Within that bound, a report in the dropped middle or
+an early report followed by a long candidate flood still classifies. Traceback
+and pytest source lines are resolved as they stream rather than through a fixed
+lookback. The classification is recorded in `CommandResult.disk_exhausted`. A
+zero exit, the empty-target sentinel, and a missing executable are never
+marked. The pattern is applied to the retained evidence lines, line by line.
+`No space left on device` and `os error 28` match on any line. `ENOSPC` must be
+the reported error value — a whole line, after a colon, equals sign, `errno`,
+or opening bracket, wrapped or followed by a colon, after a write/failure verb,
+after `error`/`errno`, or in the npm form `npm ERR! code ENOSPC` — with an
+error, write, or disk word on the same line, and without an identifier-mention
+phrase. A bare `code ENOSPC` is not enough. Expectation lines (`assert`,
+`assertion failed`, `Expected:`, spaced comparisons) are rejected first.
+Watch-limit evidence is gathered across both command streams and both the raw
+and ANSI-stripped forms before classification, so an errno-only line is
+attributed to a watch limit split across streams or coloured inside its reason.
+A phrase clause naming a write or create operation still counts, as does an
+explicit `ENOSPC` write report outside the watch clause when its own or
+immediately preceding clause reports the write, so a recovered watch warning
+does not hide a genuine write failure; a write verb in an unrelated clause or
+in the watch clause itself does not count, and a bare `OSError: [Errno 28] ...`
+line does not. `max_user_watches` counts only with `reached`/`exceeded`
+context. Watch-limit evidence is collected from lines that survive the source
+and expectation exclusions, so a quoted phrase cannot suppress a disk report on
+another stream. Each clause of a recovery line is scanned with the recovered
+condition itself excluded, so a watch failure before or after that condition is
+still seen. A clause stating that the process recovered from or after the
+phrase is handled evidence for that condition only; the rest of the line is
+still judged. A write failure before or after the recovery counts, and a phrase
+inside the recovered condition does not. The remaining clauses are joined
+before judging, so a write error and its reported code stay connected across a
+clause break; identifier mentions remain excluded. Source excerpts are skipped:
+indented lines inside a Python traceback and pytest's source context, including
+the unmarked lines before a `>` marker; the unindented exception line is still
+judged. These rules keep a quoted phrase, a lint message naming the identifier,
+a source excerpt, and a watch limit from suppressing a real failure.
 
 One case is an acknowledged exception to the no-masking rule: a single target
 invocation includes its prerequisites' output, and text cannot prove which line
@@ -688,13 +746,21 @@ A target enumeration returns a `TargetEnumeration`: the declared targets or the
 `HookError` that prevented reading them, together with the enumerating
 command's own exit status. `netsuke generate` carries the status its child
 returned, or the shared launch-failure value when the executable could not be
-started; a Makefile read runs no command and records none. `evaluate_changes`
-reports one warning for a quality-gate failure through the run's
-`PipelineObserver`, and `pr_rebase_gate` reports its optional rebase hint the
-same way: neither unit writes the standard-library logger. Quality execution
-returns the existing structured reason inside a `BlockingDecision`. If
-enumeration fails while preparing that rebase hint, the hook keeps the rebase
-decision and omits the unverified typecheck hint.
+started; a Makefile read runs no command and records none. A Netsuke manifest
+is parsed incrementally from the capture runner's chunks. The parser keeps only
+the line prefix, the current token, and whether the output list has ended, so a
+build edge larger than the evidence limit still yields every target. A failed
+enumeration uses the capture's full-stream exhaustion classification rather
+than reclassifying the bounded windows, and the combined failure report is
+truncated once to the stated enumeration budget with the usual marker. Because
+that command can create worktree files, a launched enumeration marks the
+evaluation as possibly having changed the worktree, just as a build recipe does.
+`evaluate_changes` reports one warning for a quality-gate failure through the
+run's `PipelineObserver`, and `pr_rebase_gate` reports its optional rebase hint
+the same way: neither unit writes the standard-library logger. Quality
+execution returns the existing structured reason inside a `BlockingDecision`.
+If enumeration fails while preparing that rebase hint, the hook keeps the
+rebase decision and omits the unverified typecheck hint.
 
 Keep new driver support inside that boundary. Avoid spreading driver-specific
 conditionals across the stop-check pipeline.
@@ -716,7 +782,17 @@ in `post_turn_quality_stop_hook/process.py` enriches `PATH`, removes
 exports the same setting for gate runs. The tool directories added to `PATH`
 are resolved under the home the supplied environment snapshot names, so a child
 sees a `PATH` that describes the same home its own `HOME` does; a caller that
-supplies no snapshot keeps the live home.
+supplies no snapshot keeps the live home. A private `_enriched_path` memoizes
+the result on the raw `PATH` and home. Both are inputs the caller controls, so
+a changed snapshot computes its own answer, while repeated probes within one
+invocation skip the filesystem checks. The cache assumes a user-scoped tool
+directory is not created or removed mid-invocation; a build that installs a
+tool into `~/.local/bin` during the same run is not observed by a later probe.
+The trade-off is deliberate: the ticket asked for memoized environment
+construction, and the hook's own tool directories are stable for one stop. The
+cache is cleared before and after each test by an autouse fixture in
+`tests/conftest.py`, which keeps a test that creates a tool directory
+independent of test order.
 
 `StopCheckOptions.environ` carries the snapshot `parse_env` read. Driver
 discovery, Netsuke target enumeration, and every build command run with it, so a
@@ -727,14 +803,17 @@ own call shape. A direct caller that supplies no snapshot still resolves the
 live process environment at `process.run`'s boundary.
 
 `NO_COLOR` is only a request, so it does not guarantee escape-free output.
-`run_build_targets` therefore passes captured streams through `strip_ansi`,
-which removes CSI, OSC, DCS/SOS/PM/APC, and short ESC sequences before
-truncation. An OSC match stops at its first BEL or string terminator, so a
+`capture.run` feeds each raw chunk through `_AnsiStripper` before the bounded
+window, so escape sequences cannot consume the display budget and hide a short
+diagnostic. `run_build_targets` then passes the retained window through
+`strip_ansi` again; both remove CSI, OSC, DCS/SOS/PM/APC, and short ESC
+sequences, and an OSC match stops at its first BEL or string terminator, so a
 hyperlink does not consume the diagnostic text that follows it. Captured gate
 output stays free of those escape sequences even when a recipe ignores
 `NO_COLOR`, so a coloured path cannot corrupt the captured report. Sanitization
 runs after the recipe exits; it cannot protect a path that the recipe itself
-consumes.
+consumes. The evidence buffer classifies both the raw and the stripped text, so
+an escape sequence written inside the phrase cannot split it past matching.
 
 Automatic build-driver selection treats a repository with neither manifest as
 "nothing to run" rather than a configuration error. That path must leave stdout
@@ -1348,9 +1427,9 @@ prevents phantom dead-code findings when the project uses syntax that an older
 tool runtime cannot parse. `make skylos` runs the scan on its own.
 
 `pyproject.toml` carries typed entry-point declarations under
-`[[tool.skylos.dead_code.entrypoints]]` for the decision-log call paths,
-because the pinned scan cannot follow the seams those paths run through. There
-are five groups of declaration, each for a different reason:
+`[[tool.skylos.dead_code.entrypoints]]` for the decision-log, capture, and
+target-selection call paths, because the pinned scan cannot follow the seams
+those paths run through. There are twelve declaration blocks, grouped by reason:
 
 - The unpushed-upstream adapters are reached through the `UpstreamHeadSource`
   protocol, which the scan does not model, so `upstream.py`'s fetch chain and
@@ -1365,6 +1444,13 @@ are five groups of declaration, each for a different reason:
 - `DescriptorClaim.holds_hook_records` and `DescriptorOwnership.claim` implement
   the write policy's ownership port, so the policy and the append adapter reach
   them only through Protocol-typed values.
+- `capture.py`'s bounded-capture seams (`_LineSplitter`, `_EvidenceBuffer`,
+  `_LineWindow`, `_AnsiStripper`, and the source-frame helpers) are reached
+  through `_StreamSink`'s `__slots__` attributes and bound-method callbacks,
+  which the scan does not follow. `tests/test_capture.py` exercises every seam.
+- `quality_policy.select_targets` remains the public combined rule even though
+  `enumerate_quality_targets` now filters the stored request list instead of
+  calling it. `tests/test_execution.py` covers the rule.
 
 Treat each finding as dead code until its runtime caller is verified. Remove
 genuine dead code. Prefer a typed Skylos entry-point rule for an implicit
@@ -1502,7 +1588,9 @@ The tests cover:
 - build-driver selection,
 - auto-mode quality-target skip logging when both build manifests are absent,
 - Make and Netsuke target discovery, including the released `netsuke generate`
-  CLI contract,
+  CLI contract, a 20,000-target streamed manifest, an oversized build edge
+  whose target follows more than a megabyte of outputs, middle-only disk and
+  watch-limit reports, and the bounded combined failure report,
 - category-to-target mapping,
 - blocking output, branch-state gates, and PR-rebase integration,
 - protected-branch skip behaviour for uncommitted changes and unpushed commits,
@@ -1512,6 +1600,29 @@ The tests cover:
   `tests/test_execution_properties.py`, and for build-driver selection under a
   controlled filesystem and tool availability in
   `tests/test_driver_properties.py`,
+- a property test in `tests/test_capture.py` proving that truncating the
+  bounded window equals truncating the full text, plus real-child cases for
+  both streams, deadlock resistance, invalid working directories, missing
+  executables, decode errors raised after the child exits, ANSI stripping
+  before the budget and release of text after a complete escape,
+  middle-of-stream and late-in-one-line exhaustion evidence, an early report
+  and indented reports surviving a candidate flood, traceback and pytest source
+  exclusion including a separator with no `E` detail, a long assertion line and
+  an expectation marker beyond the copied prefix, the streaming chunk sink, and
+  fresh-interpreter `tracemalloc` ceilings for a twenty-megabyte stream and for
+  a repeated strong-report flood,
+- hermetic large-repository coverage in `tests/test_large_repo.py`: a
+  thousand-file feature branch runs the real hook in-process against argv
+  wrappers for Git and Make, asserting one ordered invocation per declared
+  target, no changed file names in the build argv, a Git-query count that does
+  not grow with the change set, the bounded file summary and Markdown execution
+  after a code failure, and a fenced output block bounded by
+  `POST_TURN_MAX_OUTPUT_CHARS`. The main fixture disables the three branch
+  gates through an external TOML override; further cases enable the uncommitted
+  gate and prove it makes one untracked query when quality is skipped, and a
+  second live query after a recipe creates a file. The wrappers log outside the
+  worktree, and the tests assert no elapsed time, so they stay well inside the
+  thirty-second pytest timeout.
 - the decision-log domain import boundary in a fresh interpreter, proving
   importing `decision_log.log` and `decision_log.policy` loads neither the Git
   queries nor the storage adapters,

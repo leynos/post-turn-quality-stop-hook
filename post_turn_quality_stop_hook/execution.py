@@ -1,6 +1,6 @@
 """Build execution and output capture.
 
-Runs build targets and captures, sanitises, and truncates their output. The
+Runs build targets and captures, sanitizes, and truncates their output. The
 target-selection policy and the result types live in `quality_policy`; this
 module is the adapter that turns subprocess results into those types.
 """
@@ -10,14 +10,12 @@ from __future__ import annotations
 import dataclasses
 import typing as typ
 
-from post_turn_quality_stop_hook.exhaustion import (
-    streams_report_exhaustion,
-    strip_ansi,
-)
+from post_turn_quality_stop_hook.capture import run as run_bounded
+from post_turn_quality_stop_hook.exhaustion import strip_ansi
 from post_turn_quality_stop_hook.process import (
+    LaunchedProcess,
     command_launched,
     resolve_executable,
-    run,
 )
 from post_turn_quality_stop_hook.quality_policy import (
     BuildTargetRequest,
@@ -27,6 +25,9 @@ from post_turn_quality_stop_hook.quality_policy import (
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     from pathlib import Path
+
+    #: The bounded runner seam: a callable with ``run_bounded``'s shape.
+    BoundedRunner = cabc.Callable[..., LaunchedProcess]
 
     from post_turn_quality_stop_hook.driver import BuildDriver
 
@@ -60,13 +61,14 @@ def truncate(text: str, max_chars: int) -> str:
     return text[:head] + marker + text[-tail:]
 
 
-def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its limit, the environment and its home are distinct inputs.
+def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its limit, the environment, its home and the runner are distinct inputs.
     repo: Path,
     request: BuildTargetRequest,
     max_out: int,
     *,
     environ: cabc.Mapping[str, str] | None = None,
     home: Path | None = None,
+    runner: BoundedRunner | None = None,
 ) -> CommandResult:
     """Run build targets and capture output.
 
@@ -86,6 +88,9 @@ def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its li
     home
         Home directory the child's tool directories are added beneath.
         ``None`` uses the ``HOME`` the supplied environment names.
+    runner
+        Bounded process runner. ``None`` uses :func:`capture.run`; a test can
+        supply a fake without patching this module.
 
     Returns
     -------
@@ -127,8 +132,9 @@ def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its li
     cmd = build_command(
         dataclasses.replace(request.driver, executable=executable), request.targets
     )
+    bounded = run_bounded if runner is None else runner
     try:
-        p = run(cmd, repo, environ=environ, home=home)
+        p = bounded(cmd, repo, max_out, environ=environ, home=home)
     except OSError as exc:
         # Every launch failure is reported the same way, not only a missing
         # executable: an executable that loses its execute bit raises
@@ -146,15 +152,21 @@ def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its li
             targets=tuple(request.targets),
         )
     exit_code = int(p.returncode)
+    # Both bounded-runner results carry the full-stream classification: a
+    # CapturedProcess from a started child, or a LaunchedProcess whose
+    # synthetic result leaves the field false.
+    disk_exhausted = exit_code != 0 and p.disk_exhausted
     return CommandResult(
         kind=request.kind,
         cmd=" ".join(cmd),
         exit_code=exit_code,
+        # The window was bounded during capture, before sanitization. It is
+        # already at or below the limit, so ``truncate`` has nothing left to
+        # remove; keeping the call documents the budget and covers a runner
+        # that returns more than it promised.
         stdout=truncate(strip_ansi(p.stdout), max_out),
         stderr=truncate(strip_ansi(p.stderr), max_out),
-        # The classification reads the untruncated streams, so the capture
-        # limit cannot hide a disk-exhaustion report.
-        disk_exhausted=exit_code != 0 and streams_report_exhaustion(p.stdout, p.stderr),
+        disk_exhausted=disk_exhausted,
         # The invocation names the targets it ran, so a record can report the
         # ones that started instead of every target in the group.
         targets=tuple(request.targets),

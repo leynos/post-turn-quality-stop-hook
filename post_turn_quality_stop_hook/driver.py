@@ -10,24 +10,39 @@ from __future__ import annotations
 import dataclasses
 import typing as typ
 
+from post_turn_quality_stop_hook.capture import run as run_bounded
+from post_turn_quality_stop_hook.errors import HookError
+from post_turn_quality_stop_hook.execution import truncate
 from post_turn_quality_stop_hook.exhaustion import (
     classified_error as hook_error,
 )
 from post_turn_quality_stop_hook.launch_status import LAUNCH_FAILURE_STATUS
 from post_turn_quality_stop_hook.process import (
+    LaunchedProcess,
     command_launched,
     is_executable_available,
-    run,
 )
 
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
     from pathlib import Path
 
-    from post_turn_quality_stop_hook.errors import HookError
+    #: The bounded runner seam: a callable with ``run_bounded``'s shape.
+    BoundedRunner = cabc.Callable[..., LaunchedProcess]
+
     from post_turn_quality_stop_hook.state import StopCheckOptions
 
 SUPPORTED_BUILD_DRIVERS = {"auto", "netsuke", "make"}
+
+#: Output retained from ``netsuke generate``. Target discovery is parsed as
+#: the manifest streams, so this budget covers the failure report and the
+#: evidence needed to classify it, not the manifest itself.
+_NETSUKE_ENUMERATION_OUTPUT_CHARS = 12000
+
+#: Longest manifest token retained while parsing. A real target name is far
+#: shorter; a long malformed token is discarded rather than buffered without
+#: bound.
+_NETSUKE_TARGET_LIMIT = 4096
 
 #: Fixed reasons recorded for a driver selected by configuration. The text is
 #: bounded and path-free, so a record never carries an executable path or an
@@ -179,30 +194,89 @@ def _split_make_target_words(target_list: str) -> set[str]:
     return targets
 
 
-def parse_netsuke_targets(manifest_stdout: str) -> set[str]:
-    """Parse generated Ninja build edges from ``netsuke generate``.
+class _NetsukeManifestParser:
+    """Parse build edges incrementally from a manifest stream.
 
-    Parameters
-    ----------
-    manifest_stdout
-        Generated Ninja manifest printed by Netsuke.
-
-    Returns
-    -------
-    set[str]
-        Parsed explicit build target names.
-
+    The bounded capture runner delivers chunks and segments an oversized line.
+    Treating each segment as a complete line would miss targets after the first
+    segment, so this parser walks characters and keeps only the small state a
+    build edge needs: the line prefix, the token being read, and whether the
+    output list has ended. Memory is bounded even for an enormous edge.
     """
-    targets: set[str] = set()
-    for line in manifest_stdout.splitlines():
-        if not line.startswith("build "):
-            continue
-        outputs, _separator, _rule = line.removeprefix("build ").partition(":")
-        for output in outputs.split():
-            if output.startswith(("$", "|")):
-                continue
-            targets.add(output)
-    return targets
+
+    __slots__ = (
+        "_before_colon",
+        "_is_build",
+        "_prefix",
+        "_skip_line",
+        "_token",
+        "_token_overflow",
+        "targets",
+    )
+
+    def __init__(self) -> None:
+        """Start at the beginning of a line with no targets."""
+        self.targets: set[str] = set()
+        self._prefix = ""
+        self._is_build = False
+        self._before_colon = True
+        self._skip_line = False
+        self._token: list[str] = []
+        self._token_overflow = False
+
+    def feed(self, text: str) -> None:
+        """Consume one chunk of manifest text."""
+        for character in text:
+            if character == "\n":
+                self._finish_line()
+            elif not self._skip_line:
+                self._consume(character)
+
+    def _consume(self, character: str) -> None:
+        """Consume one character of the current line."""
+        if not self._is_build:
+            self._prefix += character
+            if self._prefix == "build ":
+                self._is_build = True
+                self._prefix = ""
+            elif not "build ".startswith(self._prefix):
+                self._skip_line = True
+            return
+        if not self._before_colon:
+            return
+        if character == ":":
+            self._flush_token()
+            self._before_colon = False
+        elif character.isspace():
+            self._flush_token()
+        elif len(self._token) < _NETSUKE_TARGET_LIMIT:
+            self._token.append(character)
+        else:
+            self._token_overflow = True
+
+    def _flush_token(self) -> None:
+        """Record the current output token unless it is a skipped form."""
+        if self._token and not self._token_overflow:
+            token = "".join(self._token)
+            if not token.startswith(("$", "|")):
+                self.targets.add(token)
+        self._token.clear()
+        self._token_overflow = False
+
+    def finish(self) -> None:
+        """Finish a final line that arrived without a newline."""
+        self._finish_line()
+
+    def _finish_line(self) -> None:
+        """Finish the current line and reset all per-line state."""
+        if self._is_build and self._before_colon:
+            self._flush_token()
+        self._prefix = ""
+        self._is_build = False
+        self._before_colon = True
+        self._skip_line = False
+        self._token.clear()
+        self._token_overflow = False
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -258,23 +332,27 @@ def get_make_targets(repo: Path) -> TargetEnumeration:
     """
     makefile = repo / "Makefile"
     if not makefile.is_file():
-        return TargetEnumeration(available=frozenset())
+        return TargetEnumeration(available=frozenset(), launched=False)
     try:
-        return TargetEnumeration(available=frozenset(parse_makefile(makefile)))
+        return TargetEnumeration(
+            available=frozenset(parse_makefile(makefile)), launched=False
+        )
     except (OSError, UnicodeError) as exc:
         return TargetEnumeration(
             available=hook_error(
                 "get_make_targets", f"could not read {makefile}: {exc}"
-            )
+            ),
+            launched=False,
         )
 
 
-def get_netsuke_targets(
+def get_netsuke_targets(  # ruff:ignore[too-many-arguments]  # repository, executable, environment, home and runner are distinct inputs.
     repo: Path,
     executable: str = "netsuke",
     *,
     environ: cabc.Mapping[str, str] | None = None,
     home: Path | None = None,
+    runner: BoundedRunner | None = None,
 ) -> TargetEnumeration:
     """Collect available Netsuke targets from a repository.
 
@@ -296,6 +374,9 @@ def get_netsuke_targets(
     home
         Home directory the child's tool directories are added beneath.
         ``None`` uses the ``HOME`` the supplied environment names.
+    runner
+        Bounded process runner. ``None`` uses :func:`capture.run`; a test can
+        supply a fake without patching this module.
 
     Returns
     -------
@@ -304,8 +385,17 @@ def get_netsuke_targets(
         command that read them.
 
     """
+    parser = _NetsukeManifestParser()
+    bounded = run_bounded if runner is None else runner
     try:
-        p = run([executable, "generate"], repo, environ=environ, home=home)
+        p = bounded(
+            [executable, "generate"],
+            repo,
+            _NETSUKE_ENUMERATION_OUTPUT_CHARS,
+            environ=environ,
+            home=home,
+            on_stdout_chunk=parser.feed,
+        )
     except FileNotFoundError:
         return TargetEnumeration(
             available=hook_error(
@@ -330,28 +420,34 @@ def get_netsuke_targets(
     launched = command_launched(p)
     if p.returncode != 0:
         combined = f"{p.stderr.strip()}\n{p.stdout.strip()}".strip()
+        message = truncate(
+            combined or f"{executable} generate failed",
+            _NETSUKE_ENUMERATION_OUTPUT_CHARS,
+        )
+        error = HookError(
+            "get_netsuke_targets",
+            message,
+            disk_exhausted=p.disk_exhausted,
+        )
         return TargetEnumeration(
-            available=hook_error(
-                "get_netsuke_targets",
-                combined or f"{executable} generate failed",
-                stdout=p.stdout,
-                stderr=p.stderr,
-            ),
+            available=error,
             exit_status=p.returncode,
             launched=launched,
         )
 
+    parser.finish()
     return TargetEnumeration(
-        available=frozenset(parse_netsuke_targets(p.stdout)), exit_status=0
+        available=frozenset(parser.targets), exit_status=0, launched=launched
     )
 
 
-def get_build_targets(
+def get_build_targets(  # ruff:ignore[too-many-arguments]  # repository, driver, environment, home and runner are distinct inputs.
     repo: Path,
     driver: BuildDriver,
     *,
     environ: cabc.Mapping[str, str] | None = None,
     home: Path | None = None,
+    runner: BoundedRunner | None = None,
 ) -> TargetEnumeration:
     """Collect available build targets for a selected driver.
 
@@ -366,6 +462,9 @@ def get_build_targets(
         starts a command. ``None`` resolves this process's environment.
     home
         Home directory the child's tool directories are added beneath.
+    runner
+        Bounded process runner for a driver that starts a command. ``None``
+        uses :func:`capture.run`.
 
     Returns
     -------
@@ -375,7 +474,13 @@ def get_build_targets(
 
     """
     if driver.name == "netsuke":
-        return get_netsuke_targets(repo, driver.executable, environ=environ, home=home)
+        return get_netsuke_targets(
+            repo,
+            driver.executable,
+            environ=environ,
+            home=home,
+            runner=runner,
+        )
     return get_make_targets(repo)
 
 

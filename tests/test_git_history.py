@@ -174,6 +174,94 @@ class TestChangedFiles:
         )
 
 
+class TestDiscoverChangedFiles:
+    """Tests for discover_changed_files()."""
+
+    def test_returns_the_union_and_untracked_subset(self) -> None:
+        """The untracked query feeds the union and is retained separately."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.side_effect = [
+                _completed(0, stdout="z.py\nb.py\n"),
+                _completed(0, stdout="c.py\n"),
+                _completed(0, stdout="new/z.py\nnew/a.py\n"),
+            ]
+            discovered, err = git_mod.discover_changed_files(REPO, "abc123")
+
+        assert err is None, f"expected no error but got {err!r}"
+        assert discovered is not None
+        assert discovered.changed == (
+            "b.py",
+            "c.py",
+            "new/a.py",
+            "new/z.py",
+            "z.py",
+        ), f"expected the sorted union but got {discovered.changed!r}"
+        assert discovered.untracked == ("new/a.py", "new/z.py"), (
+            f"expected the sorted untracked subset but got {discovered.untracked!r}"
+        )
+
+    def test_an_untracked_path_that_also_appears_in_a_diff_is_deduplicated(
+        self,
+    ) -> None:
+        """The union keeps one entry; the untracked subset still names it."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.side_effect = [
+                _completed(0, stdout="x.py\n"),
+                _completed(0, stdout=""),
+                _completed(0, stdout="x.py\n"),
+            ]
+            discovered, err = git_mod.discover_changed_files(REPO, "abc123")
+
+        assert err is None
+        assert discovered is not None
+        assert discovered.changed == ("x.py",), (
+            f"expected one union entry but got {discovered.changed!r}"
+        )
+        assert discovered.untracked == ("x.py",), (
+            f"expected the untracked subset but got {discovered.untracked!r}"
+        )
+
+    def test_a_tracked_diff_failure_returns_no_discovery(self) -> None:
+        """A failed tracked diff aborts before the untracked query runs."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(128, stderr="fatal: bad revision")
+            discovered, err = git_mod.discover_changed_files(REPO, "missing")
+
+        assert discovered is None
+        assert err is not None
+        assert "fatal: bad revision" in str(err)
+        mock_run.assert_called_once_with(
+            ["git", "diff", "--name-only", "missing"], REPO
+        )
+
+    def test_an_untracked_query_failure_returns_no_discovery(self) -> None:
+        """A failed ls-files query is reported with its own diagnostic."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.side_effect = [
+                _completed(0, stdout=""),
+                _completed(0, stdout=""),
+                _completed(128, stderr="fatal: index unreadable"),
+            ]
+            discovered, err = git_mod.discover_changed_files(REPO, "abc123")
+
+        assert discovered is None
+        assert err is not None
+        assert "git ls-files failed" in str(err)
+        assert "fatal: index unreadable" in str(err)
+
+    def test_changed_files_is_a_compatible_union_wrapper(self) -> None:
+        """The wrapper returns the same union the discovery observed."""
+        discovered = git_mod.ChangedFiles(changed=("a.py", "b.py"), untracked=("b.py",))
+        with mock.patch.object(
+            git_mod, "discover_changed_files", return_value=(discovered, None)
+        ) as discover:
+            files, err = git_mod.changed_files(REPO, "abc123")
+
+        discover.assert_called_once_with(REPO, "abc123")
+        assert err is None
+        assert files == ["a.py", "b.py"], f"expected the union but got {files!r}"
+
+
 # ---------------------------------------------------------------------------
 # merge_base
 # ---------------------------------------------------------------------------

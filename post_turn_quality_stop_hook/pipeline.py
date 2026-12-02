@@ -303,15 +303,22 @@ def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals,t
     state = dataclasses.replace(state, base_commit=base_commit)
 
     operations = repository_operations_for(repo)
-    files, err = operations.changed_paths_since(base_commit)
-    if files is None:
+    paths, err = operations.changed_paths_since(base_commit)
+    if paths is None:
         return _blocked_preparation(
             state,
             err or HookError("changed_files", "changed files unavailable"),
             reason="could not list changed files",
             repo=repo,
         )
-    state = dataclasses.replace(state, changed_files=tuple(files))
+    # Keep the untracked subset with the union. The uncommitted gate may
+    # answer its untracked question from it, but only while no build recipe
+    # has had a chance to change the worktree.
+    state = dataclasses.replace(
+        state,
+        changed_files=paths.changed,
+        untracked_files=paths.untracked,
+    )
 
     return PreparationReady(state=state, repo=repo)
 
@@ -499,13 +506,13 @@ def _failed_groups(evaluation: QualityEvaluation) -> tuple[str, ...]:
     return tuple(groups)
 
 
-def run_quality_checks_if_needed(
+def run_quality_checks_if_needed(  # ruff:ignore[too-many-return-statements]  # each outcome returns at its branch.
     state: HookState,
     repo: Path,
     options: StopCheckOptions,
     *,
     observer: PipelineObserver,
-) -> BlockingDecision | QualityStop | None:
+) -> BlockingDecision | QualityStop | HookState | None:
     """Run quality checks when changed files select build targets.
 
     The quality report is created here so the stage can populate it as it
@@ -527,11 +534,13 @@ def run_quality_checks_if_needed(
 
     Returns
     -------
-    BlockingDecision | QualityStop | None
+    BlockingDecision | QualityStop | HookState | None
         A blocking decision when checks fail or a driver cannot be selected, a
         ``QualityStop`` when every failure reports disk exhaustion (the stop
-        must be allowed), or ``None`` when the gate is disabled, no checks
-        ran, or checks passed. Emission belongs to ``run_stop_checks``.
+        must be allowed), an updated ``HookState`` when checks ran and passed,
+        or ``None`` when the gate is disabled or no checks ran. The updated
+        state carries whether the worktree may have changed. Emission belongs
+        to ``run_stop_checks``.
 
     """
     if not options.config.gate_quality_checks:
@@ -600,7 +609,12 @@ def run_quality_checks_if_needed(
                 )
             _record_quality_outcome(observer, evaluation)
             blocked = quality_report(evaluation)
-            return None if blocked is None else quality_failure_decision(state, blocked)
+            if blocked is not None:
+                return quality_failure_decision(state, blocked)
+            return dataclasses.replace(
+                state,
+                worktree_may_have_changed=evaluation.worktree_may_have_changed,
+            )
 
 
 def _publish_requested_targets(
@@ -689,6 +703,7 @@ def run_branch_state_gates(  # ruff:ignore[too-many-arguments]  # repo, state, o
     observer: PipelineObserver,
     ports: BranchGatePorts,
     repository: RepositoryOperations,
+    untracked: tuple[str, ...] | None = None,
 ) -> BlockingDecision | None:
     """Run branch-state gates in precedence order.
 
@@ -711,6 +726,11 @@ def run_branch_state_gates(  # ruff:ignore[too-many-arguments]  # repo, state, o
     repository
         Repository operations bound to ``repo``, which the uncommitted gate
         asks its branch and dirtiness questions.
+    untracked
+        Untracked paths discovered during preparation. They are supplied only
+        when no command has run since that could have changed the worktree,
+        so the uncommitted gate can answer its untracked question without
+        another Git query. ``None`` asks the live worktree.
 
     Returns
     -------
@@ -727,7 +747,9 @@ def run_branch_state_gates(  # ruff:ignore[too-many-arguments]  # repo, state, o
 
     """
     with observation.record_stage_start(observer, "gate_uncommitted_changes"):
-        uncommitted_decision = uncommitted_changes_gate(repository, options)
+        uncommitted_decision = uncommitted_changes_gate(
+            repository, options, untracked=untracked
+        )
     observation.record_gate_decision(observer, uncommitted_decision)
     if uncommitted_decision.should_block:
         return formatting.decision_blocking(uncommitted_decision)
@@ -776,7 +798,42 @@ def _allow_stop(
     return 0
 
 
-def run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals]  # working directory, base ref, options, adapters and recorder are distinct inputs.
+def _untracked_snapshot(state: HookState) -> tuple[str, ...] | None:
+    """Return the untracked paths the uncommitted gate may reuse.
+
+    The preparation snapshot is current only while no quality command that
+    could change the worktree has launched. ``None`` tells the gate to ask the
+    live worktree instead.
+    """
+    return None if state.worktree_may_have_changed else state.untracked_files
+
+
+def _apply_quality_result(
+    result: BlockingDecision | QualityStop | HookState | None,
+    state: HookState,
+    observer: PipelineObserver,
+) -> tuple[HookState, int | None]:
+    """Apply one quality-gate result and return the state and any exit code.
+
+    A stop writes its notice and allows the hook; a block emits its decision;
+    a passing evaluation returns the updated state; ``None`` leaves the state
+    unchanged. The caller continues only when the exit code is ``None``.
+    """
+    match result:
+        case QualityStop(notice=notice):
+            # The quality stage recorded its own skip before returning, so the
+            # translation passes no reason: recording again would write the
+            # same decision and a second ``quality_gate_skip`` event.
+            return state, _allow_stop(observer, notice, None)
+        case BlockingDecision():
+            return state, output.emit_blocking_decision(result)
+        case HookState() as updated:
+            return updated, None
+        case None:
+            return state, None
+
+
+def run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals]  # working directory, base ref, options, adapters and recorder are distinct inputs; the build-command flag is local to one run.
     start_cwd: Path,
     base_ref: str,
     options: StopCheckOptions,
@@ -875,22 +932,19 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals]  # worki
     )
 
     with observation.record_stage_start(observer, "quality_checks"):
-        quality_report = run_quality_checks_if_needed(
-            state, repo, options, observer=observer
+        quality_result = run_quality_checks_if_needed(
+            state,
+            repo,
+            options,
+            observer=observer,
         )
-    match quality_report:
-        case QualityStop(notice=notice):
-            # The quality stage recorded its own skip before returning, so the
-            # translation passes no reason: recording again would write the
-            # same decision and a second ``quality_gate_skip`` event.
-            return _allow_stop(observer, notice, None)
-        case BlockingDecision():
-            return output.emit_blocking_decision(quality_report)
-        case None:
-            pass
+    state, early_exit = _apply_quality_result(quality_result, state, observer)
+    if early_exit is not None:
+        return early_exit
 
     repository = repository_operations_for(repo)
     upstream_source = upstream_source_for(repo, state.git_facts, observer)
+    untracked = _untracked_snapshot(state)
     with observation.record_stage_start(observer, "branch_state_gates"):
         branch_block = run_branch_state_gates(
             repo,
@@ -900,6 +954,7 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals]  # worki
             observer=observer,
             ports=branch_gate_ports_for(repo),
             repository=repository,
+            untracked=untracked,
         )
     if branch_block is not None:
         return output.emit_blocking_decision(branch_block)

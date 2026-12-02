@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess  # ruff:ignore[suspicious-subprocess-import]
 from pathlib import Path
 from unittest import mock
 
@@ -14,6 +13,7 @@ from post_turn_quality_stop_hook import driver as driver_mod
 from post_turn_quality_stop_hook import execution as exec_mod
 from post_turn_quality_stop_hook import process as process_mod
 from post_turn_quality_stop_hook import quality_policy as policy_mod
+from post_turn_quality_stop_hook.exhaustion import streams_report_exhaustion
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -22,10 +22,14 @@ from post_turn_quality_stop_hook import quality_policy as policy_mod
 
 def _completed(
     returncode: int, stdout: str = "", stderr: str = ""
-) -> subprocess.CompletedProcess[str]:
-    """Build a CompletedProcess with the given return code and output."""
-    return subprocess.CompletedProcess(
-        args=["unit-test"], returncode=returncode, stdout=stdout, stderr=stderr
+) -> process_mod.LaunchedProcess:
+    """Build a typed result with the given status and classified output."""
+    return process_mod.LaunchedProcess(
+        args=["unit-test"],
+        returncode=returncode,
+        stdout=stdout,
+        stderr=stderr,
+        disk_exhausted=streams_report_exhaustion(stdout, stderr),
     )
 
 
@@ -94,9 +98,12 @@ class TestRunBuildTargets:
         """Successful run -> a CommandResult dict."""
         driver = driver_mod.BuildDriver("netsuke", "netsuke", "Netsukefile")
         request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt", "lint"])
-        with mock.patch.object(exec_mod, "run") as mock_run:
-            mock_run.return_value = _completed(0, stdout="ok\n", stderr="")
-            result = exec_mod.run_build_targets(REPO, request, 12000)
+
+        def runner(*_args: object, **_kwargs: object) -> process_mod.LaunchedProcess:
+            """Return one prepared successful result."""
+            return _completed(0, stdout="ok\n", stderr="")
+
+        result = exec_mod.run_build_targets(REPO, request, 12000, runner=runner)
         assert result.kind == "code", f"expected kind code but got {result.kind!r}"
         assert result.exit_code == 0, f"expected exit_code 0 but got {result.exit_code}"
         assert "ok" in result.stdout, (
@@ -107,7 +114,7 @@ class TestRunBuildTargets:
         """Make driver -> [executable, --no-print-directory, targets...]."""
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
         request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt", "lint"])
-        with mock.patch.object(exec_mod, "run") as mock_run:
+        with mock.patch.object(exec_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(0, stdout="", stderr="")
             exec_mod.run_build_targets(REPO, request, 12000)
         # The launch uses the absolute path the probe resolved, so a child
@@ -120,6 +127,7 @@ class TestRunBuildTargets:
                 "lint",
             ],
             REPO,
+            12000,
             environ=None,
             home=None,
         )
@@ -128,12 +136,13 @@ class TestRunBuildTargets:
         """Netsuke driver -> [executable, build, targets...]."""
         driver = driver_mod.BuildDriver("netsuke", "netsuke", "Netsukefile")
         request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt", "lint"])
-        with mock.patch.object(exec_mod, "run") as mock_run:
+        with mock.patch.object(exec_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(0, stdout="", stderr="")
             exec_mod.run_build_targets(REPO, request, 12000)
         mock_run.assert_called_once_with(
             [mock.ANY, "build", "check-fmt", "lint"],
             REPO,
+            12000,
             environ=None,
             home=None,
         )
@@ -142,7 +151,7 @@ class TestRunBuildTargets:
         """Non-empty stdout and stderr -> both present in result."""
         driver = driver_mod.BuildDriver("netsuke", "netsuke", "Netsukefile")
         request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"])
-        with mock.patch.object(exec_mod, "run") as mock_run:
+        with mock.patch.object(exec_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(
                 0, stdout="all good\n", stderr="warning: something\n"
             )
@@ -159,7 +168,7 @@ class TestRunBuildTargets:
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
         request = exec_mod.BuildTargetRequest(driver, "code", ["lint"])
         coloured = "\x1b[31merror\x1b[0m in \x1b]8;;file:///a.py\x07a.py\x1b]8;;\x07"
-        with mock.patch.object(exec_mod, "run") as mock_run:
+        with mock.patch.object(exec_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(1, stdout=coloured, stderr="")
             result = exec_mod.run_build_targets(REPO, request, 12000)
 
@@ -172,7 +181,7 @@ class TestRunBuildTargets:
         """Empty target list -> skips subprocess, returns sentinel result."""
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
         request = exec_mod.BuildTargetRequest(driver, "code", [])
-        with mock.patch.object(exec_mod, "run") as mock_run:
+        with mock.patch.object(exec_mod, "run_bounded") as mock_run:
             result = exec_mod.run_build_targets(REPO, request, 12000)
         mock_run.assert_not_called()
         assert result.exit_code == 0, f"expected exit_code 0 but got {result.exit_code}"
@@ -197,7 +206,7 @@ class TestRunBuildTargets:
         """
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
         request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"])
-        with mock.patch.object(exec_mod, "run", side_effect=launch_error):
+        with mock.patch.object(exec_mod, "run_bounded", side_effect=launch_error):
             result = exec_mod.run_build_targets(REPO, request, 12000)
         enoent_exit = 127
         assert result.exit_code == enoent_exit, (
@@ -222,7 +231,7 @@ class TestRunBuildTargets:
         request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"])
         with (
             mock.patch.object(exec_mod, "resolve_executable", return_value=None),
-            mock.patch.object(exec_mod, "run") as mock_run,
+            mock.patch.object(exec_mod, "run_bounded") as mock_run,
         ):
             result = exec_mod.run_build_targets(REPO, request, 12000)
 
@@ -236,7 +245,7 @@ class TestRunBuildTargets:
         """Exit code 127 alone does not mean the executable was missing."""
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
         request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"])
-        with mock.patch.object(exec_mod, "run") as mock_run:
+        with mock.patch.object(exec_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(127, stderr="recipe exited 127")
             result = exec_mod.run_build_targets(REPO, request, 12000)
 
@@ -264,7 +273,7 @@ class TestRunBuildTargets:
             stderr="not executable",
             launched=False,
         )
-        with mock.patch.object(exec_mod, "run", return_value=synthetic):
+        with mock.patch.object(exec_mod, "run_bounded", return_value=synthetic):
             result = exec_mod.run_build_targets(REPO, request, 12000)
 
         assert result.launched is False, (
@@ -304,7 +313,7 @@ class TestDiskExhaustionClassification:
     ) -> exec_mod.CommandResult:
         """Run one lint target against a stubbed process result."""
         request = exec_mod.BuildTargetRequest(self.driver, "code", ["lint"])
-        with mock.patch.object(exec_mod, "run") as mock_run:
+        with mock.patch.object(exec_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(returncode, stdout=stdout, stderr=stderr)
             return exec_mod.run_build_targets(REPO, request, max_out)
 
@@ -514,7 +523,7 @@ class TestRunBuildTargetsGuards:
         request = exec_mod.BuildTargetRequest(self.driver, "code", ["check-fmt"])
         with mock.patch.object(
             exec_mod,
-            "run",
+            "run_bounded",
             side_effect=FileNotFoundError(2, "No such file or directory", "make"),
         ):
             result = exec_mod.run_build_targets(REPO, request, 12000)
@@ -538,7 +547,7 @@ class _ClassificationBase:
     ) -> exec_mod.CommandResult:
         """Run one lint target against a stubbed process result."""
         request = exec_mod.BuildTargetRequest(self.driver, "code", ["lint"])
-        with mock.patch.object(exec_mod, "run") as mock_run:
+        with mock.patch.object(exec_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(returncode, stdout=stdout, stderr=stderr)
             return exec_mod.run_build_targets(REPO, request, 12000)
 

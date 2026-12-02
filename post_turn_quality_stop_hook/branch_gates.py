@@ -82,7 +82,10 @@ class BranchProtectionCheck:
 
 
 def uncommitted_changes_gate(
-    repository: RepositoryOperations, options: StopCheckOptions
+    repository: RepositoryOperations,
+    options: StopCheckOptions,
+    *,
+    untracked: tuple[str, ...] | None = None,
 ) -> BranchStateGateDecision:
     """Block when the working tree has uncommitted changes.
 
@@ -97,6 +100,10 @@ def uncommitted_changes_gate(
         Repository operations bound to the checkout this run examines.
     options
         Runtime options whose config controls whether this gate runs.
+    untracked
+        Untracked paths a previous discovery observed, supplied only when no
+        build recipe has run since. The port uses them instead of querying
+        Git again; ``None`` asks the worktree.
 
     Returns
     -------
@@ -118,7 +125,7 @@ def uncommitted_changes_gate(
     )
     if protection_decision is not None:
         return protection_decision
-    dirty, err = repository.has_uncommitted_work()
+    dirty, err = repository.has_uncommitted_work(untracked=untracked)
     if err is not None:
         return BranchStateGateDecision(
             gate=gate,

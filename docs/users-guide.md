@@ -458,7 +458,10 @@ targets:
 
 - Make targets are parsed directly from the repository `Makefile` by matching
   named targets with `^[a-zA-Z0-9_-]+:`.
-- Netsuke targets are parsed from `netsuke generate`.
+- Netsuke targets are parsed from `netsuke generate`. Enumeration output is
+  bounded: a failure report from `netsuke generate` is capped at 12,000
+  characters, and a target name longer than 4,096 characters is not selected.
+  The enumeration cap is fixed and is not set by `POST_TURN_MAX_OUTPUT_CHARS`.
 
 Requested targets that are absent from the selected driver are skipped. This
 allows small repositories to implement only the quality surface they actually
@@ -569,7 +572,8 @@ hyperlinks therefore cannot corrupt the report or consume the capture budget.
 Command output is truncated from the middle when it exceeds the configured
 limit, preserving both the beginning and the end. Set
 `POST_TURN_MAX_OUTPUT_CHARS` to change the per-command capture limit. The
-default is `12000`.
+default is `12000`. Netsuke target-enumeration failure output uses its own
+fixed 12,000-character cap instead of this setting.
 
 ## Disk-space guard
 
@@ -697,9 +701,13 @@ After quality gates pass, the hook evaluates branch-state gates in this order:
 
 The uncommitted gate blocks when the working tree has uncommitted, staged, or
 untracked changes, unless the current local branch name is listed in
-`protected_branches`. That prevents the hook from asking an agent to commit
-directly onto a shared protected branch. A detached `HEAD` has no branch name,
-so it is never treated as protected and uncommitted work still blocks.
+`protected_branches`. It reuses the untracked-file list discovered during
+preparation when no build command or Netsuke enumeration launched. A file
+created by an external process between preparation and the gate is therefore
+not seen; a launched build recipe or `netsuke generate` forces a live query.
+That prevents the hook from asking an agent to commit directly onto a shared
+protected branch. A detached `HEAD` has no branch name, so it is never treated
+as protected and uncommitted work still blocks.
 
 The unpushed gate blocks when `HEAD` has commits that are not on the branch's
 upstream. The hook reads the upstream from `branch.<name>.remote` and
