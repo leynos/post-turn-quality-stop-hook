@@ -758,6 +758,19 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
             "the pending expectation word must survive the whitespace"
         )
 
+    def test_an_assertion_after_a_pending_expectation_is_excluded(self) -> None:
+        """Skipped whitespace must still precede a later assertion marker."""
+        sink = capture_mod._StreamSink(100)
+
+        sink.feed("No space left on device " + "x" * (2 << 20) + " expected")
+        sink.feed(" " * 128)
+        sink.feed("assert value\n")
+        evidence = sink.close()
+
+        assert capture_mod.streams_report_exhaustion(evidence, "") is False, (
+            "the whitespace keeps the assertion marker visible"
+        )
+
     def test_a_source_marker_split_across_chunks_is_recognized(self) -> None:
         """Leading indentation and ``>`` may arrive in different chunks."""
         sink = capture_mod._StreamSink(100)

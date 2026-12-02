@@ -331,6 +331,11 @@ class _LineSplitter:
             return False
         stripped = text.lstrip()
         if not stripped:
+            # Keep the intervening whitespace so a later expectation marker
+            # still sees the word boundary it depends on.
+            self._expectation_tail = (self._expectation_tail + text)[
+                -_SEGMENT_CONTEXT_CHARS:
+            ]
             return True
         if stripped.startswith(":"):
             self._exclusion = "expectation"
