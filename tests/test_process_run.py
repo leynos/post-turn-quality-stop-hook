@@ -184,6 +184,23 @@ class TestRunConstruction:
             f"the timed path must pass the explicit home, got {entries!r}"
         )
 
+    def test_a_direct_caller_leaves_the_process_path_unchanged(
+        self, tmp_path: Path
+    ) -> None:
+        """Building the child environment does not mutate the live PATH."""
+        before = dict(os.environ)
+
+        result = process_mod.run(
+            [sys.executable, "-c", "pass"],
+            tmp_path,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert os.environ["PATH"] == before["PATH"], (
+            "the live process PATH must be unchanged, got"
+            f" {os.environ['PATH']!r} instead of {before['PATH']!r}"
+        )
+
     def test_a_real_child_reports_stderr_cwd_and_the_complete_path(
         self, tmp_path: Path
     ) -> None:
