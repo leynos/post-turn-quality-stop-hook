@@ -808,7 +808,32 @@ def _untracked_snapshot(state: HookState) -> tuple[str, ...] | None:
     return None if state.worktree_may_have_changed else state.untracked_files
 
 
-def run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals,complex-structure]  # working directory, base ref, options, adapters and recorder are distinct inputs; the build-command flag is local to one run.
+def _apply_quality_result(
+    result: BlockingDecision | QualityStop | HookState | None,
+    state: HookState,
+    observer: PipelineObserver,
+) -> tuple[HookState, int | None]:
+    """Apply one quality-gate result and return the state and any exit code.
+
+    A stop writes its notice and allows the hook; a block emits its decision;
+    a passing evaluation returns the updated state; ``None`` leaves the state
+    unchanged. The caller continues only when the exit code is ``None``.
+    """
+    match result:
+        case QualityStop(notice=notice):
+            # The quality stage recorded its own skip before returning, so the
+            # translation passes no reason: recording again would write the
+            # same decision and a second ``quality_gate_skip`` event.
+            return state, _allow_stop(observer, notice, None)
+        case BlockingDecision():
+            return state, output.emit_blocking_decision(result)
+        case HookState() as updated:
+            return updated, None
+        case None:
+            return state, None
+
+
+def run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals]  # working directory, base ref, options, adapters and recorder are distinct inputs; the build-command flag is local to one run.
     start_cwd: Path,
     base_ref: str,
     options: StopCheckOptions,
@@ -913,18 +938,9 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals,complex-s
             options,
             observer=observer,
         )
-    match quality_result:
-        case QualityStop(notice=notice):
-            # The quality stage recorded its own skip before returning, so the
-            # translation passes no reason: recording again would write the
-            # same decision and a second ``quality_gate_skip`` event.
-            return _allow_stop(observer, notice, None)
-        case BlockingDecision():
-            return output.emit_blocking_decision(quality_result)
-        case HookState() as updated:
-            state = updated
-        case None:
-            pass
+    state, early_exit = _apply_quality_result(quality_result, state, observer)
+    if early_exit is not None:
+        return early_exit
 
     repository = repository_operations_for(repo)
     upstream_source = upstream_source_for(repo, state.git_facts, observer)
