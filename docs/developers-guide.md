@@ -164,7 +164,7 @@ or writes standard output on its own:
   terminating newline, so a checkout whose name ends in a space keeps the
   identity Git reported.
 - `state.py` carries the blocking decision, the domain facts a gate reads, the
-  mutable quality reporting accumulator and the immutable stage results;
+  frozen quality reporting snapshot and the immutable stage results;
   `PreparationBlock.reason` is the fixed, output-free explanation its block
   records, which keeps a failure's message out of the durable log.
 - `decision_log/composition.py` is the one named place that binds the real Git
@@ -596,7 +596,8 @@ The state model separates repository facts from quality reporting:
   this type.
 - `QualityReport` is a frozen reporting snapshot of what the quality stage
   observed: categories, driver, target decisions, command results, and any
-  preparation error. The stage builds a new value from its evaluation.
+  driver-selection or target-enumeration error. The stage builds a new value
+  from its evaluation.
 - `BlockingDecision` is the frozen value a blocking stage returns: the protocol
   value and the rendered reason, with no JSON shape or stream.
 
@@ -772,19 +773,23 @@ quality gate reports its own outcomes under `quality_gate_skip` and
 
 ### Pipeline data contracts
 
-Five dataclasses form the pipeline's data contracts. They are public submodule
+The pipeline's data contracts are seven frozen dataclasses. The original five
+are joined by `QualityReport` and `BlockingDecision`, which replaced the
+reporting fields that used to live on `HookState`. They are public submodule
 APIs: import each from the module that defines it, because the package root
-exports only `main`. Each is a frozen dataclass, but freezing is shallow: it
-prevents attribute rebinding, not mutation of a contained list or mapping. The
-pipeline treats every value as read-only after construction.
+exports only `main`. Freezing is shallow: it prevents attribute rebinding, not
+mutation of a contained list or mapping. The pipeline treats every value as
+read-only after construction.
 
-| Dataclass            | Defining module     | Mutability                                           | Produced by                                                                    | Consumed by                                                                                                                                          |
-| -------------------- | ------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `BuildDriver`        | `driver.py`         | Frozen; every field is an immutable value            | `select_build_driver`; `pr_rebase_check` for the rebase hint                   | `get_build_targets`, `build_command`, `run_build_targets`, `BuildTargetRequest`, `evaluate_changes`                                                  |
-| `DriverAvailability` | `driver.py`         | Frozen selection snapshot; no cross-field validation | `select_build_driver`                                                          | `_select_auto_driver` only                                                                                                                           |
-| `BuildTargetRequest` | `quality_policy.py` | Frozen dataclass; `targets` is a mutable list        | `execute_quality_targets`                                                      | `run_build_targets`, `build_command`                                                                                                                 |
-| `HookState`          | `state.py`          | Frozen; collection fields are tuples and frozensets  | `prepare_run_stop_checks`, `run_quality_checks_if_needed`, `evaluation_report` | `run_quality_checks_if_needed`, `format_reason`, `_format_target_summary`, `refresh_upstream_head`, `pr_rebase_decision`, `observe_repository_facts` |
-| `StopCheckOptions`   | `state.py`          | Frozen; caller-supplied values                       | `hook.parse_env`                                                               | `select_build_driver`, `run_quality_checks_if_needed`, `run_branch_state_gates`, `pr_rebase_decision`                                                |
+| Dataclass            | Defining module     | Mutability                                                | Produced by                                                                                                              | Consumed by                                                                                                                                       |
+| -------------------- | ------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BuildDriver`        | `driver.py`         | Frozen; every field is an immutable value                 | `select_build_driver`; `pr_rebase_gate` for the rebase hint                                                              | `get_build_targets`, `build_command`, `run_build_targets`, `BuildTargetRequest`, `evaluate_changes`                                               |
+| `DriverAvailability` | `driver.py`         | Frozen selection snapshot; no cross-field validation      | `select_build_driver`                                                                                                    | `_select_auto_driver` only                                                                                                                        |
+| `BuildTargetRequest` | `quality_policy.py` | Frozen dataclass; `targets` is a mutable list             | `execute_quality_targets`                                                                                                | `run_build_targets`, `build_command`                                                                                                              |
+| `HookState`          | `state.py`          | Frozen repository-domain snapshot; collections are tuples | `prepare_run_stop_checks`                                                                                                | `run_quality_checks_if_needed`, `refresh_upstream_head`, `pr_rebase_decision`, `format_reason`, `observe_repository_facts`, `upstream_source_for` |
+| `QualityReport`      | `state.py`          | Frozen reporting snapshot                                 | `quality_report`; driver-selection failure in `run_quality_checks_if_needed`                                             | `formatting.quality_failure_decision`, `format_reason`, `_format_target_summary`                                                                  |
+| `BlockingDecision`   | `state.py`          | Frozen; transport-free                                    | `formatting.quality_failure_decision`, `preparation_failure_decision`, `decision_blocking`, `unpushed_blocking_decision` | `output.emit_blocking_decision`; `PreparationBlock.blocking`                                                                                      |
+| `StopCheckOptions`   | `state.py`          | Frozen; caller-supplied values                            | `hook.parse_env`                                                                                                         | `select_build_driver`, `run_quality_checks_if_needed`, `run_branch_state_gates`, `pr_rebase_gate`                                                 |
 
 *Table 1: Pipeline data contracts and the stages that produce and consume them.*
 
@@ -819,18 +824,17 @@ a convention the producers uphold, not an enumeration input.
 
 `select_build_driver` is the main producer: it constructs the Netsuke and Make
 candidates from `POST_TURN_NETSUKE_BIN` and `POST_TURN_MAKE_BIN`, and returns
-the selected value or a `HookError`. `pr_rebase_check` is the other producer:
-it constructs a Make driver only to read the declared targets for the rebase
-hint, so the gate can decide whether a `typecheck` hint applies without
-importing the driver adapter. It neither selects a quality driver nor runs a
-quality target.
+the selected value or a `HookError`. `pr_rebase_gate` is the other producer: it
+constructs a Make driver only to read the declared targets for the rebase hint,
+so the gate can decide whether a `typecheck` hint applies without importing the
+driver adapter. It neither selects a quality driver nor runs a quality target.
 
 `get_build_targets`, `BuildTargetRequest`, `run_build_targets`, and
 `evaluate_changes` consume the record. `BuildTargetRequest` carries it to
 `run_build_targets`; `run_build_targets` resolves `executable` and passes the
 driver to `build_command`; `evaluate_changes` records `stage.driver.name` on
-`QualityEvaluation.build_driver`, and `evaluation_report` copies that name into
-`HookState.build_driver` for `format_reason` and the decision log.
+`QualityEvaluation.build_driver`, and `quality_report` copies that name into
+`QualityReport.build_driver` for `format_reason`.
 
 #### DriverAvailability
 
@@ -906,39 +910,74 @@ target's output from being attributed to another target's failure.
 
 #### HookState
 
-`HookState` is the frozen reporting snapshot the pipeline assembles.
-`prepare_run_stop_checks` constructs it, and each later stage returns a new
-value through `dataclasses.replace`; no stage mutates an existing snapshot. The
-collection fields are tuples or frozensets, and `CommandResult` is itself
-frozen, so assembly is the only mutation point. Table 2 records the writers and
-readers of each field. "Tests" means the field has no production reader but the
-suite asserts it.
+`HookState` is the frozen repository-domain snapshot. `prepare_run_stop_checks`
+constructs it, and each later preparation step returns a new value through
+`dataclasses.replace`; no later stage mutates an existing snapshot. It holds
+only the facts a gate decides from, not anything the hook reports about a
+quality run; that reporting lives in `QualityReport`.
 
-| Field               | Written by                                                            | Read by                                                                                          |
-| ------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `ok`                | `_blocked_preparation`; driver-selection failure; `evaluation_report` | tests                                                                                            |
-| `base_ref`          | `prepare_run_stop_checks` (constructor)                               | `format_reason`                                                                                  |
-| `base_commit`       | `prepare_run_stop_checks`                                             | `format_reason`                                                                                  |
-| `changed_files`     | `prepare_run_stop_checks`                                             | `run_quality_checks_if_needed`, `format_reason`                                                  |
-| `categories`        | driver-selection failure; `evaluation_report`                         | `format_reason`                                                                                  |
-| `build_driver`      | `evaluation_report`                                                   | `_format_target_summary`, `format_reason`                                                        |
-| `targets_requested` | driver-selection failure; `evaluation_report`                         | `_format_target_summary`, `format_reason`                                                        |
-| `targets_present`   | `evaluation_report`                                                   | `_format_target_summary`                                                                         |
-| `targets_run`       | `evaluation_report` (alias of `targets_present`)                      | `_format_target_summary`                                                                         |
-| `targets_skipped`   | `evaluation_report`                                                   | `_format_target_summary`                                                                         |
-| `commands`          | `evaluation_report`                                                   | `format_reason`                                                                                  |
-| `fetched`           | `prepare_run_stop_checks`                                             | tests                                                                                            |
-| `error`             | `_blocked_preparation`; driver-selection failure; `evaluation_report` | `format_reason`                                                                                  |
-| `git_facts`         | `prepare_run_stop_checks`                                             | `refresh_upstream_head`, `pr_rebase_decision`, `observe_repository_facts`, `upstream_source_for` |
+| Field           | Written by                              | Read by                                                                                          |
+| --------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `base_ref`      | `prepare_run_stop_checks` (constructor) | `format_reason`                                                                                  |
+| `base_commit`   | `prepare_run_stop_checks`               | `format_reason`                                                                                  |
+| `changed_files` | `prepare_run_stop_checks`               | `run_quality_checks_if_needed`, `format_reason`                                                  |
+| `git_facts`     | `prepare_run_stop_checks`               | `refresh_upstream_head`, `pr_rebase_decision`, `observe_repository_facts`, `upstream_source_for` |
+| `fetched`       | `prepare_run_stop_checks`               | tests                                                                                            |
 
 *Table 2: HookState fields and the units that write and read them.*
 
-`commands` is build-only. `evaluation_report` copies `evaluation.commands`,
-which holds one `CommandResult` per quality build-target invocation. Git
-fetches and `netsuke generate` are reported through `PipelineObserver` as
-command records, not stored in this snapshot.
+`git_facts` is the branch gates' input. `refresh_upstream_head` reads it
+directly, and `pr_rebase_decision` reads it through `_pr_rebase_facts`.
+`observe_repository_facts` also reads it for the log-only facts, and
+`upstream_source_for` passes it to the upstream adapter. A checkout that moves
+after collection makes the gates refuse a comparison rather than pair one
+branch's facts with another branch's state.
 
-`targets_run` is a planned-list alias: `evaluation_report` assigns
+Defaults matter on the early paths. `prepare_run_stop_checks` constructs
+`HookState(base_ref=base_ref)` before any query. A `PreparationStop` carries
+that base ref and the defaults for every other field. A `PreparationBlock`
+carries the `HookState` fields the run had completed before the failure:
+`git_facts` after fact collection, `fetched` after the base-ref check,
+`base_commit` after the merge base, and `changed_files` after the changed-path
+query. Fields not yet written keep their defaults. The failure's `HookError`
+and rendered `BlockingDecision` live on the block, not on `HookState`.
+
+The quality stage does not extend `HookState`. A blocking evaluation builds a
+`QualityReport` and a `BlockingDecision`; a passing or skipped evaluation
+builds neither. `run_quality_checks_if_needed` returns
+`BlockingDecision | QualityStop | None`, and `run_stop_checks` emits the first
+blocking decision through `output.emit_blocking_decision` and returns `0`; see
+[hook contract](#hook-contract).
+
+#### QualityReport
+
+`QualityReport` is the frozen reporting snapshot a blocking quality stage
+produces. `quality_report(evaluation)` returns one only when the evaluation
+blocks; a passing evaluation returns `None`. The driver-selection failure path
+in `run_quality_checks_if_needed` builds one directly with the requested
+categories and targets and the selection error. The report carries no JSON
+shape and no stream: `formatting.quality_failure_decision` renders it through
+`format_reason` and wraps the result in a `BlockingDecision`.
+
+| Field               | Written by                                    | Read by                                   |
+| ------------------- | --------------------------------------------- | ----------------------------------------- |
+| `error`             | `quality_report`; driver-selection failure    | `format_reason`                           |
+| `categories`        | `quality_report`; driver-selection failure    | `format_reason`                           |
+| `build_driver`      | `quality_report`                              | `_format_target_summary`, `format_reason` |
+| `targets_requested` | `quality_report`; driver-selection failure    | `_format_target_summary`, `format_reason` |
+| `targets_present`   | `quality_report`                              | `_format_target_summary`                  |
+| `targets_run`       | `quality_report` (alias of `targets_present`) | `_format_target_summary`                  |
+| `targets_skipped`   | `quality_report`                              | `_format_target_summary`                  |
+| `commands`          | `quality_report`                              | `format_reason`                           |
+
+*Table 3: QualityReport fields and the units that write and read them.*
+
+`commands` is build-only. `quality_report` copies `evaluation.commands`, which
+holds one `CommandResult` per quality build-target invocation. Git fetches and
+`netsuke generate` are reported through `PipelineObserver` as command records,
+not stored in this report.
+
+`targets_run` is a planned-list alias: `quality_report` assigns
 `targets_run=evaluation.targets_present`. It reports the targets the driver was
 asked to run, not the subset whose executable actually started.
 `CommandResult.targets` names the targets an invocation attempted; a launch
@@ -948,38 +987,26 @@ filter results on `launched` to find the started subset, as
 launch failure therefore contributes no target to the record even though it
 remains in `targets_run`.
 
-Status behaviour follows the snapshot's purpose. `ok` starts true. A
-preparation block, a driver-selection failure, or a blocking evaluation sets it
-false. A failed build command that makes the evaluation block sets `ok` false
-but leaves `error` unset; `error` is reserved for a preparation failure, a
-driver-selection failure, or a target-enumeration failure. If every failure
+A failed build command produces a report with `error` unset; `error` is
+reserved for a driver-selection or target-enumeration failure. If every failure
 reports disk exhaustion, `run_quality_checks_if_needed` returns `QualityStop`
-instead of building a blocking snapshot, so `HookState.ok` is not changed.
-Branch-state gates do not change `HookState`: they return gate decisions, and
-`run_branch_state_gates` emits any blocking payload. The orchestrator
-`run_stop_checks` returns an integer exit code, and every block path prints the
-JSON decision and returns `0`; see [hook contract](#hook-contract).
+instead of building a report. Branch-state gates do not build a
+`QualityReport`: they return their own `BlockingDecision` or `None`.
 
-Defaults matter on the early paths. `prepare_run_stop_checks` constructs
-`HookState(base_ref=base_ref)` before any query. A `PreparationStop` carries
-that base ref and the defaults for every other field. A `PreparationBlock` sets
-`ok` false and records `error`, and otherwise carries the fields the run had
-completed before the failure: `git_facts` after fact collection, `fetched`
-after the base-ref check, `base_commit` after the merge base, and
-`changed_files` after the changed-path query. Fields not yet written keep their
-defaults. When the quality gate is disabled, no changed file requests a target,
-or automatic selection finds no supported driver,
-`run_quality_checks_if_needed` returns `None` without replacing the snapshot, so
-`build_driver`, the target groups, and `commands` keep their defaults. A
-driver-selection failure records `categories` and `targets_requested`, but
-leaves the driver, the enumerated targets, and the commands empty.
+#### BlockingDecision
 
-`git_facts` is the branch gates' input. `refresh_upstream_head` reads it
-directly, and `pr_rebase_decision` reads it through `_pr_rebase_facts`.
-`observe_repository_facts` also reads it for the log-only facts, and
-`upstream_source_for` passes it to the upstream adapter. A checkout that moves
-after collection makes the gates refuse a comparison rather than pair one
-branch's facts with another branch's state.
+`BlockingDecision` is the frozen, transport-free value a blocking stage
+returns. It carries the rendered `reason` and the protocol value `decision`,
+fixed to `"block"`. It knows nothing about JSON, streams, or exit codes.
+`output.serialize_blocking_decision` is the one serializer, and
+`output.emit_blocking_decision` is the one writer; it prints the JSON payload
+and returns `0`.
+
+`formatting.quality_failure_decision`, `preparation_failure_decision`,
+`decision_blocking`, and `unpushed_blocking_decision` produce the value.
+`PreparationBlock.blocking` carries one for a preparation failure, and
+`run_stop_checks` emits the first one it receives from preparation, quality, or
+the branch gates.
 
 #### StopCheckOptions
 
@@ -1023,7 +1050,7 @@ the entry point passes that string to `prepare_run_stop_checks` and
 `run_stop_checks`, and `_base_ref_from_env` reads the same variable for the
 log's start record. The
 [environment variables table](users-guide.md#environment-variables) lists the
-variables with their defaults; Table 3 maps each field to its environment
+variables with their defaults; Table 4 maps each field to its environment
 source and to the Users' Guide section that explains it.
 
 | Field              | Environment source                                                                                             | Users' Guide detail                                             |
@@ -1041,7 +1068,7 @@ source and to the Users' Guide section that explains it.
 | `environ`          | process environment snapshot                                                                                   | [Tool environment](users-guide.md#tool-environment)             |
 | `environment_home` | process home snapshot                                                                                          | [Tool environment](users-guide.md#tool-environment)             |
 
-*Table 3: StopCheckOptions fields and the environment they come from.*
+*Table 4: StopCheckOptions fields and the environment they come from.*
 
 `temp_dirs` is populated only when `min_free_mb` is greater than zero, because
 a zero floor disables the probe and resolving candidates would be wasted work.
@@ -1080,8 +1107,8 @@ The implementation maps its requirements as follows:
   enumeration in `get_build_targets`, and command construction in
   `build_command`. `tests/test_driver.py`'s `TestBuildDriverSelection` covers
   the selection matrix, including the Netsuke-first and Make-fallback cases.
-- **Reporting.** `evaluation_report` copies the selected driver's name into
-  `HookState.build_driver`, which `format_reason` displays, and the quality
+- **Reporting.** `quality_report` copies the selected driver's name into
+  `QualityReport.build_driver`, which `format_reason` displays, and the quality
   stage publishes the same name to the decision log through the observer.
 - **Fallback scope.** Fallback happens only during selection. Once Netsuke is
   selected, a `netsuke generate` failure while enumerating targets is a
