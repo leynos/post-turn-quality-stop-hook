@@ -949,10 +949,14 @@ block path prints the JSON decision and returns `0`; see
 [hook contract](#hook-contract).
 
 Defaults matter on the early paths. `prepare_run_stop_checks` constructs
-`HookState(base_ref=base_ref)` before any query, so a `PreparationStop` or
-`PreparationBlock` snapshot carries that base ref and the defaults for every
-other field. When the quality gate is disabled, no changed file requests a
-target, or automatic selection finds no supported driver,
+`HookState(base_ref=base_ref)` before any query. A `PreparationStop` carries
+that base ref and the defaults for every other field. A `PreparationBlock` sets
+`ok` false and records `error`, and otherwise carries the fields the run had
+completed before the failure: `git_facts` after fact collection, `fetched`
+after the base-ref check, `base_commit` after the merge base, and
+`changed_files` after the changed-path query. Fields not yet written keep their
+defaults. When the quality gate is disabled, no changed file requests a target,
+or automatic selection finds no supported driver,
 `run_quality_checks_if_needed` returns `None` without replacing the snapshot, so
 `build_driver`, the target groups, and `commands` keep their defaults. A
 driver-selection failure records `categories` and `targets_requested`, but
@@ -1064,8 +1068,10 @@ The implementation maps its requirements as follows:
   stage publishes the same name to the decision log through the observer.
 - **Fallback scope.** Fallback happens only during selection. Once Netsuke is
   selected, a `netsuke generate` failure while enumerating targets is a
-  quality-gate error and blocks; the hook does not retry the same targets with
-  Make.
+  quality-gate error and blocks when its output is an ordinary failure. Output
+  classified as disk exhaustion instead allows the stop with a notice, using
+  the same rule the quality stage applies to a failed build. The hook does not
+  retry the same targets with Make.
 
 The implementation records three divergences from the plan's sketch:
 
@@ -1086,10 +1092,11 @@ Automatic mode's no-manifest case is deliberate. Selection returns `None`,
 `no supported build driver available` and the `quality_gate_skip` telemetry
 event, standard output stays silent, and the run continues to the branch-state
 gates. The same decision is recorded in
-[the enforce-rebase ExecPlan](execplans/enforce-rebase.md). A manifest with no
-usable driver is still an error: `Netsukefile` without `netsuke` and no Make
-fallback names the missing executable, and `Makefile` without `make` and no
-Netsuke fallback reports that no supported driver is available.
+[the enforce-rebase ExecPlan](execplans/enforce-rebase.md). When no usable
+driver remains, a present manifest is an error. `Netsukefile` without `netsuke`
+and no `Makefile` names the missing executable; a `Makefile` without `make` and
+no Netsuke fallback, or both manifests present with neither executable
+available, reports the generic no-supported-driver error.
 
 ### Decision log
 
