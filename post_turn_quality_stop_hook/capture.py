@@ -28,6 +28,7 @@ from post_turn_quality_stop_hook.exhaustion import (
     ANSI_ESCAPE_COMPLETE,
     has_expectation_marker,
     is_exhaustion_candidate,
+    is_pytest_separator,
     is_source_excerpt,
     shows_disk_exhaustion,
     shows_watch_limit,
@@ -182,109 +183,6 @@ class _NewlineTranslator:
         return "\n"
 
 
-class _LineSplitter:
-    """Split streamed text into complete lines for evidence retention.
-
-    A line longer than the evidence budget is emitted in overlapping segments
-    instead of being discarded. The overlap keeps a phrase that straddles a
-    segment boundary whole in the following segment. A continuation carries the
-    line's original prefix and, once an expectation or source marker has been
-    seen anywhere on the line, an explicit expectation marker. Line-level
-    exclusions therefore survive segmentation while memory stays bounded.
-    """
-
-    __slots__ = (
-        "_excluded",
-        "_expectation_tail",
-        "_partial",
-        "_prefix",
-        "_segmented",
-        "_sink",
-        "_size",
-    )
-
-    def __init__(self, sink: cabc.Callable[[str], None]) -> None:
-        """Store the line sink and start with no partial line."""
-        self._sink = sink
-        self._partial: list[str] = []
-        self._size = 0
-        self._prefix = ""
-        self._segmented = False
-        self._excluded = False
-        self._expectation_tail = ""
-
-    def feed(self, text: str) -> None:
-        """Split one normalized chunk and emit each complete line."""
-        while text:
-            newline = text.find("\n")
-            if newline < 0:
-                self._scan(text)
-                self._append_partial(text)
-                return
-            fragment = text[:newline]
-            self._scan(fragment)
-            line = "".join([*self._partial, fragment])
-            if self._segmented and self._prefix:
-                line = self._prefix + line
-            if self._segmented and self._excluded:
-                line = "assert " + line
-            self._sink(line)
-            self._reset_line_state()
-            text = text[newline + 1 :]
-
-    def _scan(self, text: str) -> None:
-        """Track line-level exclusion markers as the line streams."""
-        if self._excluded or not text:
-            return
-        if not self._expectation_tail and is_source_excerpt(text):
-            self._excluded = True
-            return
-        combined = self._expectation_tail + text
-        if has_expectation_marker(combined):
-            self._excluded = True
-        self._expectation_tail = combined[-_SEGMENT_CONTEXT_CHARS:]
-
-    def _append_partial(self, text: str) -> None:
-        """Append to the unfinished line, segmenting it over the budget."""
-        combined = "".join([*self._partial, text])
-        if len(combined) > _EVIDENCE_LIMIT_CHARS and not self._prefix:
-            self._prefix = combined[:_SEGMENT_CONTEXT_CHARS]
-        first_segment = not self._segmented
-        while len(combined) > _EVIDENCE_LIMIT_CHARS:
-            segment = combined[:_EVIDENCE_LIMIT_CHARS]
-            if not first_segment:
-                segment = self._prefix + segment
-                if self._excluded:
-                    segment = "assert " + segment
-            self._sink(segment)
-            first_segment = False
-            self._segmented = True
-            combined = combined[_EVIDENCE_LIMIT_CHARS - _LINE_OVERLAP_CHARS :]
-        self._partial = [combined] if combined else []
-        self._size = len(combined)
-
-    def finish(self) -> None:
-        """Emit a final line that arrived without a newline."""
-        if not self._partial:
-            return
-        line = "".join(self._partial)
-        if self._segmented and self._prefix:
-            line = self._prefix + line
-        if self._segmented and self._excluded:
-            line = "assert " + line
-        self._sink(line)
-        self._reset_line_state()
-
-    def _reset_line_state(self) -> None:
-        """Forget every per-line field after the line is emitted."""
-        self._partial.clear()
-        self._size = 0
-        self._prefix = ""
-        self._segmented = False
-        self._excluded = False
-        self._expectation_tail = ""
-
-
 class _LineWindow:
     """Retain the first and last budgeted characters of a line stream."""
 
@@ -315,6 +213,13 @@ class _LineWindow:
         """Return the retained first and last lines, in that order."""
         return [*self._head, *self._tail]
 
+    def clear(self) -> None:
+        """Forget every retained line."""
+        self._head.clear()
+        self._head_size = 0
+        self._tail.clear()
+        self._tail_size = 0
+
 
 def _is_strong_evidence(line: str) -> bool:
     """Return whether the classifier accepts this line on its own.
@@ -330,6 +235,137 @@ def _is_strong_evidence(line: str) -> bool:
         return False
     stripped = strip_ansi(line)
     return shows_disk_exhaustion(stripped) or shows_watch_limit(stripped)
+
+
+class _LineSplitter:
+    """Split streamed text into complete logical lines for evidence.
+
+    A line longer than the evidence budget is retained in overlapping
+    segments, but nothing is published until the logical line ends. The whole
+    line's exclusion state is therefore known before any segment can become
+    evidence: an ``assert`` or source marker after the phrase discards the
+    earlier segments instead of letting them classify. A short normal line is
+    published once at completion, and a source marker line is published so it
+    can still exclude the source lines before it.
+    """
+
+    __slots__ = (
+        "_exclusion",
+        "_expectation_tail",
+        "_partial",
+        "_prefix",
+        "_segmented",
+        "_segments",
+        "_sink",
+        "_size",
+    )
+
+    def __init__(self, sink: cabc.Callable[[str], None]) -> None:
+        """Store the line sink and start with no partial line."""
+        self._sink = sink
+        self._partial: list[str] = []
+        self._size = 0
+        self._prefix = ""
+        self._segmented = False
+        self._exclusion: str | None = None
+        self._expectation_tail = ""
+        self._segments = _LineWindow(_EVIDENCE_LIMIT_CHARS)
+
+    def feed(self, text: str) -> None:
+        """Split one normalized chunk and publish each complete line."""
+        while text:
+            newline = text.find("\n")
+            if newline < 0:
+                self._scan(text)
+                self._append_partial(text)
+                return
+            fragment = text[:newline]
+            self._scan(fragment)
+            line = "".join([*self._partial, fragment])
+            if self._segmented and self._prefix:
+                line = self._prefix + line
+            if self._segmented and self._exclusion == "expectation":
+                line = "assert " + line
+            self._retain_segment(
+                line,
+                retain_always=not self._segmented or self._exclusion == "source",
+            )
+            self._publish_line()
+            self._reset_line_state()
+            text = text[newline + 1 :]
+
+    def _scan(self, text: str) -> None:
+        """Track line-level exclusion markers as the line streams."""
+        if self._exclusion is not None or not text:
+            return
+        if not self._expectation_tail and is_source_excerpt(text):
+            self._exclusion = "source"
+            return
+        combined = self._expectation_tail + text
+        if has_expectation_marker(combined):
+            self._exclusion = "expectation"
+        self._expectation_tail = combined[-_SEGMENT_CONTEXT_CHARS:]
+
+    def _retain_segment(self, segment: str, *, retain_always: bool) -> None:
+        """Keep a segment unless the line is known to be an expectation."""
+        if self._exclusion == "expectation":
+            return
+        if retain_always:
+            self._segments.append(segment)
+            return
+        if is_exhaustion_candidate(segment) or _is_strong_evidence(segment):
+            self._segments.append(segment)
+
+    def _append_partial(self, text: str) -> None:
+        """Append to the unfinished line, segmenting it over the budget."""
+        combined = "".join([*self._partial, text])
+        if len(combined) > _EVIDENCE_LIMIT_CHARS and not self._prefix:
+            self._prefix = combined[:_SEGMENT_CONTEXT_CHARS]
+        first_segment = not self._segmented
+        while len(combined) > _EVIDENCE_LIMIT_CHARS:
+            segment = combined[:_EVIDENCE_LIMIT_CHARS]
+            if not first_segment:
+                segment = self._prefix + segment
+                if self._exclusion == "expectation":
+                    segment = "assert " + segment
+            self._retain_segment(segment, retain_always=self._exclusion == "source")
+            first_segment = False
+            self._segmented = True
+            combined = combined[_EVIDENCE_LIMIT_CHARS - _LINE_OVERLAP_CHARS :]
+        self._partial = [combined] if combined else []
+        self._size = len(combined)
+
+    def _publish_line(self) -> None:
+        """Publish the retained segments unless the line is excluded."""
+        if self._exclusion == "expectation":
+            return
+        for segment in self._segments.lines():
+            self._sink(segment)
+
+    def finish(self) -> None:
+        """Publish a final line that arrived without a newline."""
+        if not self._partial:
+            return
+        line = "".join(self._partial)
+        if self._segmented and self._prefix:
+            line = self._prefix + line
+        if self._segmented and self._exclusion == "expectation":
+            line = "assert " + line
+        self._retain_segment(
+            line, retain_always=not self._segmented or self._exclusion == "source"
+        )
+        self._publish_line()
+        self._reset_line_state()
+
+    def _reset_line_state(self) -> None:
+        """Forget every per-line field after the line is published."""
+        self._partial.clear()
+        self._size = 0
+        self._prefix = ""
+        self._segmented = False
+        self._exclusion = None
+        self._expectation_tail = ""
+        self._segments.clear()
 
 
 class _EvidenceBuffer:
@@ -424,7 +460,7 @@ class _EvidenceBuffer:
         # available when the marker line itself has no ``E `` detail. The
         # context is truncated; only marker recognition needs it.
         preceding = [
-            text[:_SEGMENT_CONTEXT_CHARS]
+            text if is_pytest_separator(text) else text[:_SEGMENT_CONTEXT_CHARS]
             for text, _kept in list(self._pending)[-_EVIDENCE_WINDOW_AFTER:]
         ]
         group = [*preceding, line]

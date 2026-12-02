@@ -367,6 +367,8 @@ type = "method"
 full_name = [
   "post_turn_quality_stop_hook.capture._LineSplitter.feed",
   "post_turn_quality_stop_hook.capture._LineSplitter._append_partial",
+  "post_turn_quality_stop_hook.capture._LineSplitter._retain_segment",
+  "post_turn_quality_stop_hook.capture._LineSplitter._publish_line",
   "post_turn_quality_stop_hook.capture._LineSplitter._reset_line_state",
   "post_turn_quality_stop_hook.capture._LineSplitter.finish",
   "post_turn_quality_stop_hook.capture._EvidenceBuffer.feed",
@@ -376,6 +378,7 @@ full_name = [
   "post_turn_quality_stop_hook.capture._EvidenceBuffer._flush_strong_group",
   "post_turn_quality_stop_hook.capture._EvidenceBuffer.result",
   "post_turn_quality_stop_hook.capture._LineWindow.append",
+  "post_turn_quality_stop_hook.capture._LineWindow.clear",
   "post_turn_quality_stop_hook.capture._LineWindow.lines",
   "post_turn_quality_stop_hook.capture._AnsiStripper.feed",
   "post_turn_quality_stop_hook.capture._AnsiStripper.finish",

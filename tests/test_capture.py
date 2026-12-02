@@ -662,6 +662,61 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
             f"was {peak} bytes"
         )
 
+    def test_an_expectation_marker_after_the_phrase_excludes_the_whole_line(
+        self, tmp_path: Path
+    ) -> None:
+        """A marker later on the line still discards the earlier segment.
+
+        The line is not published until it ends, so the phrase cannot become
+        evidence before the expectation is seen.
+        """
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.write("
+                    "'No space left on device ' + 'x' * (2 << 20) + "
+                    "' assert expected\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                100,
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            "the whole line is an expectation, wherever the marker appears"
+        )
+
+    def test_a_long_pytest_separator_still_excludes_source(
+        self, tmp_path: Path
+    ) -> None:
+        """The retained separator keeps both runs of underscores.
+
+        A fixed prefix would lose the trailing underscores the frame rule
+        needs, so the protected context keeps separator lines whole.
+        """
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.write('___' + 'a' * 80 + '___\\n')\n"
+                    "sys.stdout.write("
+                    "'    message = \"No space left on device\"\\n')\n"
+                    "sys.stdout.write('>       assert message\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                10,
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            "the long separator still marks the frame"
+        )
+
     def test_every_stdout_chunk_reaches_the_streaming_sink(
         self, tmp_path: Path
     ) -> None:

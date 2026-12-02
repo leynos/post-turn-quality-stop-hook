@@ -205,6 +205,15 @@ def is_source_excerpt(text: str) -> bool:
     return _SOURCE_EXCERPT.match(text) is not None
 
 
+def is_pytest_separator(text: str) -> bool:
+    """Return whether text is a pytest frame separator line.
+
+    The separator brackets arbitrary test names between runs of underscores,
+    so a retained copy must keep both ends rather than a fixed prefix.
+    """
+    return re.fullmatch(r"_{3,}.*_{3,}", text.strip()) is not None
+
+
 def shows_watch_limit(*texts: str) -> bool:
     """Return whether any supplied text reports the inotify watch limit.
 
