@@ -104,6 +104,22 @@ def _run_hook(repo: Path, **env_overrides: str) -> subprocess.CompletedProcess[s
     )
 
 
+def _run_hook_raw(
+    repo: Path, **env_overrides: str
+) -> subprocess.CompletedProcess[bytes]:
+    """Run the hook CLI without text decoding, for byte-for-byte assertions."""
+    env = os.environ.copy()
+    env.update(env_overrides)
+    return subprocess.run(
+        [sys.executable, "-m", "post_turn_quality_stop_hook.hook"],
+        input=json.dumps({"cwd": str(repo)}).encode(),
+        cwd=repo,
+        capture_output=True,
+        check=False,
+        env=env,
+    )
+
+
 def _write_makefile(repo: Path, *, fails: bool) -> None:
     """Declare one lint target that leaves a relative sentinel when it runs."""
     recipe = "@touch lint-ran; exit 1" if fails else "@touch lint-ran"
@@ -193,20 +209,18 @@ def test_uncommitted_only_block_uses_the_exact_template(tmp_path: Path) -> None:
     _git(repo, "checkout", "-b", "feature")
     _write_makefile(repo, fails=False)
 
-    result = _run_hook(repo)
+    result = _run_hook_raw(repo)
 
     expected_reason = render("uncommitted_required.j2")
+    expected_stdout = (
+        json.dumps({"decision": "block", "reason": expected_reason}) + "\n"
+    ).encode()
     assert result.returncode == 0, (
         f"expected exit 0 but got {result.returncode}: {result.stderr!r}"
     )
-    assert (
-        result.stdout
-        == json.dumps({
-            "decision": "block",
-            "reason": expected_reason,
-        })
-        + "\n"
-    ), f"expected the complete payload bytes but got {result.stdout!r}"
+    assert result.stdout == expected_stdout, (
+        f"expected the complete payload bytes but got {result.stdout!r}"
+    )
 
 
 @pytest.mark.usefixtures("git_env")
