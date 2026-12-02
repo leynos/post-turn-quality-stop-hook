@@ -41,10 +41,13 @@ small pipeline:
    style.
 7. Ensure the configured base ref is resolvable.
 8. Compute the merge base with `HEAD`, then the changed files from it.
-9. Select a build driver.
-10. In automatic driver mode, skip repository quality targets when neither
-    `Netsukefile` nor `Makefile` exists.
-11. Map file categories to Make or Netsuke targets that are actually declared.
+9. Derive the change categories and the targets they request from the changed
+   files.
+10. Select a build driver only when targets are requested. In automatic driver
+    mode, skip repository quality targets when neither `Netsukefile` nor
+    `Makefile` exists.
+11. Enumerate the selected driver's declared targets and resolve the requested
+    targets into the present, skipped, and grouped lists.
 12. Run available quality targets and emit a Claude Code blocking response on
     failure, or allow the stop when every failure is disk exhaustion.
 13. Run branch-state gates for uncommitted changes, unpushed commits, protected
@@ -764,6 +767,326 @@ bounded structured context through `PipelineObserver`, such as the gate,
 outcome, matched branch, and whether the match was local or upstream. The
 quality gate reports its own outcomes under `quality_gate_skip` and
 `quality_gate_block`, never as a branch-state gate.
+
+### Pipeline data contracts
+
+Five dataclasses cross the pipeline's stage boundaries. They are public
+submodule APIs: import each from the module that defines it, because the
+package root exports only `main`. Each is a frozen dataclass, but freezing is
+shallow: it prevents attribute rebinding, not mutation of a contained list or
+mapping. The pipeline treats every value as read-only after construction.
+
+| Dataclass            | Defining module     | Mutability                                           | Produced by                                                                    | Consumed by                                                                                                                                          |
+| -------------------- | ------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BuildDriver`        | `driver.py`         | Frozen; every field is an immutable value            | `select_build_driver`; `pr_rebase_check` for the rebase hint                   | `get_build_targets`, `build_command`, `run_build_targets`, `BuildTargetRequest`, `evaluate_changes`                                                  |
+| `DriverAvailability` | `driver.py`         | Frozen selection snapshot; no cross-field validation | `select_build_driver`                                                          | `_select_auto_driver` only                                                                                                                           |
+| `BuildTargetRequest` | `quality_policy.py` | Frozen dataclass; `targets` is a mutable list        | `execute_quality_targets`                                                      | `run_build_targets`, `build_command`                                                                                                                 |
+| `HookState`          | `state.py`          | Frozen; collection fields are tuples and frozensets  | `prepare_run_stop_checks`, `run_quality_checks_if_needed`, `evaluation_report` | `run_quality_checks_if_needed`, `format_reason`, `_format_target_summary`, `refresh_upstream_head`, `pr_rebase_decision`, `observe_repository_facts` |
+| `StopCheckOptions`   | `state.py`          | Frozen; caller-supplied values                       | `hook.parse_env`                                                               | `select_build_driver`, `run_quality_checks_if_needed`, `run_branch_state_gates`, `pr_rebase_decision`                                                |
+
+*Table 1: Pipeline data contracts and the stages that produce and consume them.*
+
+#### BuildDriver
+
+`BuildDriver` is the frozen record
+`BuildDriver(name, executable, manifest, selection_reason="")`. `name` is a
+free string, but every dispatch compares it for exact equality with `"netsuke"`:
+`get_build_targets` runs Netsuke target generation only for that name and
+treats every other name as Make, and `build_command` emits `netsuke build ...`
+only for that name and `--no-print-directory ...` otherwise. `executable` is a
+command name or path; `run_build_targets` resolves it against the enriched
+subprocess `PATH` before launching. `manifest` is a file name relative to the
+repository root, not a path, and `select_build_driver` tests it with
+`(repo / manifest).is_file()`.
+
+The dataclass enforces none of these conventions: every field is a plain
+string, there is no `__post_init__`, and a caller can construct any
+combination. The built-in producers uphold the conventions: selection supplies
+`Netsukefile` and `Makefile`, and fills `selection_reason` with
+`selected by configuration` or `selected automatically from the <manifest>`.
+The reason is bounded and path-free, so a durable record can name why a driver
+was chosen without naming an executable.
+
+There is no manifest override. No setting, environment variable, or argument
+changes the manifest name, and the adapters do not read the field to find the
+manifest. `get_make_targets` always reads `<repo>/Makefile`, ignoring
+`driver.manifest`; `get_netsuke_targets` runs `netsuke generate` in the
+repository, which finds the Netsuke manifest by convention; and `build_command`
+passes no manifest argument. `manifest` is therefore a selection-time label and
+a convention the producers uphold, not an enumeration input.
+
+`select_build_driver` is the main producer: it constructs the Netsuke and Make
+candidates from `POST_TURN_NETSUKE_BIN` and `POST_TURN_MAKE_BIN`, and returns
+the selected value or a `HookError`. `pr_rebase_check` is the other producer:
+it constructs a Make driver only to read the declared targets for the rebase
+hint, so the gate can decide whether a `typecheck` hint applies without
+importing the driver adapter. It neither selects a quality driver nor runs a
+quality target.
+
+`get_build_targets`, `BuildTargetRequest`, `run_build_targets`, and
+`evaluate_changes` consume the record. `BuildTargetRequest` carries it to
+`run_build_targets`; `run_build_targets` resolves `executable` and passes the
+driver to `build_command`; `evaluate_changes` records `stage.driver.name` on
+`QualityEvaluation.build_driver`, and `evaluation_report` copies that name into
+`HookState.build_driver` for `format_reason` and the decision log.
+
+#### DriverAvailability
+
+`DriverAvailability` is the frozen snapshot `select_build_driver` builds before
+it chooses. It holds the two candidate `BuildDriver` values and five booleans:
+`has_netsukefile`, `has_makefile`, `has_netsuke`, `has_make`, and
+`has_unusable_netsukefile`. The manifest flags are root `is_file()` checks on
+the candidate's `manifest`. The executable flags come from
+`is_executable_available`, which resolves the name against the same enriched
+subprocess `PATH` the launch will use. On POSIX that is `shutil.which` with the
+snapshot's `PATH`; on Windows it is an equivalent search that honours the
+snapshot's `PATHEXT`. Tool directories are added beneath the `HOME` the same
+environment snapshot names, so the probe and the launch search the same
+directories. `has_unusable_netsukefile` is true only when `Netsukefile` exists
+and the Netsuke executable does not resolve; it lets `_select_auto_driver`
+report that specific failure instead of the generic no-driver message.
+
+The record has no field-consistency checks: it does not assert that
+`has_netsuke` agrees with `has_unusable_netsukefile`, or that a manifest flag
+agrees with a candidate's `manifest`. The only production constructor is
+`select_build_driver`, and `_select_auto_driver` is the only consumer. The
+precedence itself, including the Make fallback, is documented under
+[build-driver selection](users-guide.md#build-driver-selection).
+
+#### BuildTargetRequest
+
+`BuildTargetRequest` is the frozen record
+`BuildTargetRequest(driver, kind, targets)` that one build invocation is made
+from. `kind` is a free string; the producers use only `"code"` and
+`"markdown"`, and the value becomes `CommandResult.kind` and the command label
+in the decision log. `targets` is a mutable `list[str]` inside the frozen
+dataclass: freezing prevents rebinding the attribute, not appending to the
+list. The stage builds a fresh request for each target and treats it as
+read-only afterwards.
+
+`evaluate_changes` composes the producers. `enumerate_quality_targets` derives
+the nonempty `code_targets` and `markdown_targets` groups in that order by
+filtering `targets_for_categories` against the driver's declared targets.
+`targets_for_categories` orders the code group `check-fmt`, `lint`, `typecheck`
+and the Markdown group `markdownlint`, `nixie`. `execute_quality_targets` then
+creates exactly one `BuildTargetRequest(stage.driver, kind, [target])` per
+selected target, code before Markdown, so a full run requests `check-fmt`,
+`lint`, `typecheck`, `markdownlint`, and `nixie` as five separate invocations
+when all five are declared.
+
+`run_build_targets` returns a `CommandResult` with the fields `kind`, `cmd`,
+`exit_code`, `stdout`, `stderr`, `disk_exhausted`, `launched`, and `targets`.
+Its edge cases are explicit:
+
+- An empty `targets` list returns `cmd=""`, `exit_code=0`, empty streams, and
+  `launched=False`; no executable starts.
+- An executable that does not resolve, or a launch that raises `OSError`,
+  returns `exit_code=127`, `launched=False`, and an explanatory `stderr`. The
+  synthetic status is never reported as a child status.
+- A child that starts returns its own `exit_code`, its captured streams, and
+  `targets=tuple(request.targets)`.
+- `stdout` and `stderr` are truncated to `max_out` independently and from the
+  middle, after ANSI stripping. `disk_exhausted` is classified from the
+  untruncated streams and only for a non-zero exit.
+
+Both groups run to completion before the evaluation is judged.
+`execute_quality_targets` runs every selected target even after an earlier
+target fails, and only then do `QualityEvaluation.indeterminate` and
+`QualityEvaluation.blocked` consult `failure_policy`. That ordering lets a
+disk-exhaustion verdict consider every failing target, and it keeps one
+target's output from being attributed to another target's failure.
+
+#### HookState
+
+`HookState` is the frozen reporting snapshot the pipeline assembles.
+`prepare_run_stop_checks` constructs it, and each later stage returns a new
+value through `dataclasses.replace`; no stage mutates an existing snapshot. The
+collection fields are tuples or frozensets, and `CommandResult` is itself
+frozen, so assembly is the only mutation point. Table 2 records the writers and
+readers of each field. "Tests" means the field has no production reader but the
+suite asserts it.
+
+| Field               | Written by                                                            | Read by                                                                                          |
+| ------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `ok`                | `_blocked_preparation`; driver-selection failure; `evaluation_report` | tests                                                                                            |
+| `base_ref`          | `prepare_run_stop_checks` (constructor)                               | `format_reason`                                                                                  |
+| `base_commit`       | `prepare_run_stop_checks`                                             | `format_reason`                                                                                  |
+| `changed_files`     | `prepare_run_stop_checks`                                             | `run_quality_checks_if_needed`, `format_reason`                                                  |
+| `categories`        | driver-selection failure; `evaluation_report`                         | `format_reason`                                                                                  |
+| `build_driver`      | `evaluation_report`                                                   | `_format_target_summary`, `format_reason`                                                        |
+| `targets_requested` | driver-selection failure; `evaluation_report`                         | `_format_target_summary`, `format_reason`                                                        |
+| `targets_present`   | `evaluation_report`                                                   | `_format_target_summary`                                                                         |
+| `targets_run`       | `evaluation_report` (alias of `targets_present`)                      | `_format_target_summary`                                                                         |
+| `targets_skipped`   | `evaluation_report`                                                   | `_format_target_summary`                                                                         |
+| `commands`          | `evaluation_report`                                                   | `format_reason`                                                                                  |
+| `fetched`           | `prepare_run_stop_checks`                                             | tests                                                                                            |
+| `error`             | `_blocked_preparation`; driver-selection failure; `evaluation_report` | `format_reason`                                                                                  |
+| `git_facts`         | `prepare_run_stop_checks`                                             | `refresh_upstream_head`, `pr_rebase_decision`, `observe_repository_facts`, `upstream_source_for` |
+
+*Table 2: HookState fields and the units that write and read them.*
+
+`commands` is build-only. `evaluation_report` copies `evaluation.commands`,
+which holds one `CommandResult` per quality build-target invocation. Git
+fetches and `netsuke generate` are reported through `PipelineObserver` as
+command records, not stored in this snapshot.
+
+`targets_run` is a planned-list alias: `evaluation_report` assigns
+`targets_run=evaluation.targets_present`. It reports the targets the driver was
+asked to run, not the subset whose executable actually started. The started
+subset lives on each `CommandResult.targets`, and
+`observation.quality_targets_run` filters on `launched` when it builds the
+durable record. A launch failure therefore contributes no target to the record
+even though it remains in `targets_run`.
+
+Status behaviour follows the snapshot's purpose. `ok` starts true. A
+preparation block, a driver-selection failure, or a blocking evaluation sets it
+false. Branch-state gates do not change `HookState`: they return gate
+decisions, and `run_branch_state_gates` emits any blocking payload. The
+orchestrator `run_stop_checks` returns an integer exit code, and every block
+path prints the JSON decision and returns `0`; see
+[hook contract](#hook-contract).
+
+Defaults matter on the early paths. `prepare_run_stop_checks` constructs
+`HookState(base_ref=base_ref)` before any query, so a `PreparationStop` or
+`PreparationBlock` snapshot carries that base ref and the defaults for every
+other field. When the quality gate is disabled, no changed file requests a
+target, or automatic selection finds no supported driver,
+`run_quality_checks_if_needed` returns `None` without replacing the snapshot, so
+`build_driver`, the target groups, and `commands` keep their defaults. A
+driver-selection failure records `categories` and `targets_requested`, but
+leaves the driver, the enumerated targets, and the commands empty.
+
+`git_facts` is the branch gates' input. `refresh_upstream_head` reads it
+directly, and `pr_rebase_decision` reads it through `_pr_rebase_facts`.
+`observe_repository_facts` also reads it for the log-only facts, and
+`upstream_source_for` passes it to the upstream adapter. A checkout that moves
+after collection makes the gates refuse a comparison rather than pair one
+branch's facts with another branch's state.
+
+#### StopCheckOptions
+
+`StopCheckOptions` is the frozen runtime-options value the entry point builds.
+`always_fetch` and `max_out` are the only fields without defaults; `config`,
+`compush`, `build_driver`, `netsuke_bin`, `make_bin`, `min_free_mb`,
+`temp_dirs`, `build_temp_dir`, `environ`, and `environment_home` have defaults.
+`config` defaults to `Config()`, `build_driver` to `auto`, `netsuke_bin` to
+`netsuke`, `make_bin` to `make`, and `min_free_mb` to `DEFAULT_MIN_FREE_MB`
+(`100`); the remaining fields default to `False`, `()`, or `None`.
+
+The dataclass performs no validation: there is no `__post_init__`, and an
+explicit caller can supply any string, path, or mapping. `hook.parse_env` is
+the normal producer. It parses leniently: an unparsable or negative integer
+falls back to the default, `POST_TURN_BUILD_DRIVER` is validated later by
+`select_build_driver` after stripping and case-folding, and
+`POST_TURN_ALWAYS_FETCH` and `POST_TURN_MAX_OUTPUT_CHARS` are read only by
+`parse_env`, never by the dataclass. In particular, `parse_bool_env` treats only
+`1`, `true`, and `yes` as true; every other value is false.
+
+`config` carries the merged `Config`, but `StopCheckOptions` does not consult
+it. The units that receive the options read the fields they own:
+`run_quality_checks_if_needed` reads `options.config.gate_quality_checks`
+before it selects categories, and `pr_rebase_decision` reads
+`options.config.gate_pr_rebase`. `parse_env` substitutes `Config()` when the
+caller supplies no configuration, so a direct caller gets the documented
+defaults.
+
+`compush` is unused. It defaults to false, `parse_env` never sets it from
+`POST_TURN_COMPUSH`, and no pipeline unit reads it. The legacy `compush_check`
+helper remains importable from `compush.py` and from `pipeline.compush_check`
+for downstream callers, but the orchestrator does not call it.
+
+`POST_TURN_BASE_REF` is not a field. `parse_env` returns it separately as the
+first element of its `(base_ref, options)` tuple, defaulting to `origin/main`;
+the entry point passes that string to `prepare_run_stop_checks` and
+`run_stop_checks`, and `_base_ref_from_env` reads the same variable for the
+log's start record. The
+[environment variables table](users-guide.md#environment-variables) lists the
+variables with their defaults; Table 3 maps each field to its environment
+source and to the Users' Guide section that explains it.
+
+| Field              | Environment source             | Users' Guide detail                                             |
+| ------------------ | ------------------------------ | --------------------------------------------------------------- |
+| `always_fetch`     | `POST_TURN_ALWAYS_FETCH`       | [Repository comparison](users-guide.md#repository-comparison)   |
+| `max_out`          | `POST_TURN_MAX_OUTPUT_CHARS`   | [Blocking output](users-guide.md#blocking-output)               |
+| `config`           | TOML files only                | [Configuration files](users-guide.md#configuration-files)       |
+| `compush`          | `POST_TURN_COMPUSH`, ignored   | [Environment variables](users-guide.md#environment-variables)   |
+| `build_driver`     | `POST_TURN_BUILD_DRIVER`       | [Build-driver selection](users-guide.md#build-driver-selection) |
+| `netsuke_bin`      | `POST_TURN_NETSUKE_BIN`        | [Tool environment](users-guide.md#tool-environment)             |
+| `make_bin`         | `POST_TURN_MAKE_BIN`           | [Tool environment](users-guide.md#tool-environment)             |
+| `min_free_mb`      | `POST_TURN_MIN_FREE_MB`        | [Disk-space guard](users-guide.md#disk-space-guard)             |
+| `temp_dirs`        | `CLAUDE_CODE_TMPDIR`, `TMPDIR` | [Disk-space guard](users-guide.md#disk-space-guard)             |
+| `build_temp_dir`   | `TMPDIR`                       | [Disk-space guard](users-guide.md#disk-space-guard)             |
+| `environ`          | process environment snapshot   | [Tool environment](users-guide.md#tool-environment)             |
+| `environment_home` | process home snapshot          | [Tool environment](users-guide.md#tool-environment)             |
+
+*Table 3: StopCheckOptions fields and the environment they come from.*
+
+`temp_dirs` is populated only when `min_free_mb` is greater than zero, because
+a zero floor disables the probe and resolving candidates would be wasted work.
+`build_temp_dir` keeps `TMPDIR` byte for byte and is `None` when the value is
+empty or whitespace only. `environ` is the snapshot the composition edge read
+before it waited for the payload; the entry point sets `environment_home` from
+the same snapshot after `parse_env` returns. Neither field is validated.
+
+### Adopting the Netsuke build driver
+
+The automatic driver selection in this package is the hook follow-up promised by
+[Adopt Netsuke as the Repository Build Driver](https://github.com/leynos/actix-v2a/blob/5775fc6482b727a361bfe43d2ac9c909b8d839bc/docs/execplans/adopt-netsuke.md),
+in particular its
+[Required agent-helper-scripts hook changes](https://github.com/leynos/actix-v2a/blob/5775fc6482b727a361bfe43d2ac9c909b8d839bc/docs/execplans/adopt-netsuke.md#required-agent-helper-scripts-hook-changes)
+section. The actix-v2a migration itself is outside this repository. The
+follow-up landed here as PR
+[#6](https://github.com/leynos/post-turn-quality-stop-hook/pull/6).
+
+The plan asked the hook to become build-driver aware rather than Make-specific.
+The implementation maps its requirements as follows:
+
+- **Discovery.** In automatic mode, `_select_auto_driver` prefers Netsuke when
+  `Netsukefile` exists and `netsuke` resolves. It falls back to Make when
+  `Makefile` exists and `make` resolves; that branch also covers an unusable
+  Netsuke executable, because the Netsuke branch requires both the manifest and
+  the executable. When neither manifest exists, selection returns `None`; when
+  a manifest exists but no usable driver remains, it returns a `HookError`.
+- **Overrides.** `POST_TURN_BUILD_DRIVER=auto|netsuke|make`,
+  `POST_TURN_NETSUKE_BIN`, and `POST_TURN_MAKE_BIN` are parsed by
+  `hook.parse_env` into `StopCheckOptions`. Explicit `netsuke` and `make`
+  remain strict: the matching manifest and executable must both exist, with no
+  fallback to the other driver.
+- **Driver boundary.** Selection lives in `select_build_driver`, target
+  enumeration in `get_build_targets`, and command construction in
+  `build_command`. `tests/test_driver.py`'s `TestBuildDriverSelection` covers
+  the selection matrix, including the Netsuke-first and Make-fallback cases.
+- **Reporting.** `evaluation_report` copies the selected driver's name into
+  `HookState.build_driver`, which `format_reason` displays, and the quality
+  stage publishes the same name to the decision log through the observer.
+- **Fallback scope.** Fallback happens only during selection. Once Netsuke is
+  selected, a `netsuke generate` failure while enumerating targets is a
+  quality-gate error and blocks; the hook does not retry the same targets with
+  Make.
+
+The implementation records three divergences from the plan's sketch:
+
+- The plan proposed enumerating targets with `netsuke manifest -` and parsing
+  the generated Ninja `build` edges. The implementation runs
+  `netsuke generate`, the released CLI's supported command, and parses the same
+  edges from its standard output.
+- The plan sketched `list_targets` and `run_targets` methods on `BuildDriver`.
+  The implementation keeps `BuildDriver` a frozen data record and places that
+  behaviour in `get_build_targets`, `build_command`, and `run_build_targets`.
+- The plan grouped targets into one Netsuke process per category. The
+  implementation runs one process per target, so a marker printed by one target
+  cannot be attributed to another target's failure; the rationale is under
+  [disk-space guard](#disk-space-guard).
+
+Automatic mode's no-manifest case is deliberate. Selection returns `None`,
+`run_quality_checks_if_needed` records a skip decision with the reason
+`no supported build driver available` and the `quality_gate_skip` telemetry
+event, standard output stays silent, and the run continues to the branch-state
+gates. The same decision is recorded in
+[the enforce-rebase ExecPlan](execplans/enforce-rebase.md). A manifest with no
+usable driver is still an error: `Netsukefile` without `netsuke` and no Make
+fallback names the missing executable, and `Makefile` without `make` and no
+Netsuke fallback reports that no supported driver is available.
 
 ### Decision log
 
