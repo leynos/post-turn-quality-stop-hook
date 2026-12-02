@@ -96,6 +96,19 @@ class TestRunOSError:
         with pytest.raises(FileNotFoundError):
             process_mod.run(["definitely-not-an-installed-executable"], tmp_path)
 
+    def test_a_controlled_mismatched_filename_still_raises(
+        self, tmp_path: Path
+    ) -> None:
+        """A controlled failure whose filename is not the cwd is re-raised."""
+        expected = FileNotFoundError(
+            2, "No such file or directory", "another-executable"
+        )
+        with (
+            mock.patch.object(process_mod.subprocess, "run", side_effect=expected),
+            pytest.raises(FileNotFoundError),
+        ):
+            process_mod.run(["tool"], tmp_path)
+
     def test_a_cwd_named_file_not_found_reports_every_field(
         self, tmp_path: Path
     ) -> None:

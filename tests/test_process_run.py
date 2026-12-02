@@ -184,6 +184,35 @@ class TestRunConstruction:
             f"the timed path must pass the explicit home, got {entries!r}"
         )
 
+    def test_a_real_child_reports_stderr_cwd_and_the_complete_path(
+        self, tmp_path: Path
+    ) -> None:
+        """The child runs in the cwd and receives the full enriched PATH."""
+        explicit_home = tmp_path / "explicit"
+        (explicit_home / ".local" / "bin").mkdir(parents=True)
+        script = (
+            "import os, sys\n"
+            "print(os.getcwd(), file=sys.stderr)\n"
+            "print(os.environ['PATH'], end='')\n"
+        )
+
+        result = process_mod.run(
+            [sys.executable, "-c", script],
+            tmp_path,
+            environ={"PATH": "/usr/bin"},
+            home=explicit_home,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == f"{tmp_path.resolve()}\n", (
+            f"expected the child's cwd on stderr but got {result.stderr!r}"
+        )
+        entries = result.stdout.split(os.pathsep)
+        expected = [str(explicit_home / ".local" / "bin"), "/usr/bin"]
+        assert entries == expected, (
+            f"expected the complete child PATH {expected!r} but got {entries!r}"
+        )
+
 
 class TestLaunchedProcessDefaults:
     """The synthetic result's defaults are the values callers compare."""
