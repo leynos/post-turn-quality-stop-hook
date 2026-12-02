@@ -940,11 +940,13 @@ command records, not stored in this snapshot.
 
 `targets_run` is a planned-list alias: `evaluation_report` assigns
 `targets_run=evaluation.targets_present`. It reports the targets the driver was
-asked to run, not the subset whose executable actually started. The started
-subset lives on each `CommandResult.targets`, and
-`observation.quality_targets_run` filters on `launched` when it builds the
-durable record. A launch failure therefore contributes no target to the record
-even though it remains in `targets_run`.
+asked to run, not the subset whose executable actually started.
+`CommandResult.targets` names the targets an invocation attempted; a launch
+failure retains the requested target there with `launched=False`. Callers must
+filter results on `launched` to find the started subset, as
+`observation.quality_targets_run` does when it builds the durable record. A
+launch failure therefore contributes no target to the record even though it
+remains in `targets_run`.
 
 Status behaviour follows the snapshot's purpose. `ok` starts true. A
 preparation block, a driver-selection failure, or a blocking evaluation sets it
@@ -1043,10 +1045,12 @@ source and to the Users' Guide section that explains it.
 
 `temp_dirs` is populated only when `min_free_mb` is greater than zero, because
 a zero floor disables the probe and resolving candidates would be wasted work.
-`build_temp_dir` keeps `TMPDIR` byte for byte and is `None` when the value is
-empty or whitespace only. `environ` is the snapshot the composition edge read
-before it waited for the payload; the entry point sets `environment_home` from
-the same snapshot after `parse_env` returns. Neither field is validated.
+`build_temp_dir` preserves significant whitespace from `TMPDIR` but stores the
+value as a `Path`, so redundant separators are normalized; it is `None` when
+the value is empty or whitespace only. `environ` is the snapshot the
+composition edge read before it waited for the payload; the entry point sets
+`environment_home` from the same snapshot after `parse_env` returns. Neither
+field is validated.
 
 ### Adopting the Netsuke build driver
 
