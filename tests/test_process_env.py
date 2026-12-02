@@ -60,7 +60,9 @@ class TestRunOSError:
         assert str(missing_path) in result.stderr, (
             f"expected missing path in stderr but got {result.stderr!r}"
         )
-        assert isinstance(result, process_mod.LaunchedProcess)
+        assert isinstance(result, process_mod.LaunchedProcess), (
+            "TestRunOSError::test_nonexistent_cwd_returns_error contract"
+        )
         assert result.launched is False, (
             "a synthetic launch failure must say the command never started"
         )
@@ -84,7 +86,10 @@ class TestRunOSError:
         assert str(not_a_directory) in result.stderr, (
             f"expected the cwd in stderr but got {result.stderr!r}"
         )
-        assert isinstance(result, process_mod.LaunchedProcess)
+        assert isinstance(result, process_mod.LaunchedProcess), (
+            "TestRunOSError::test_a_cwd_that_is_a_file_returns_a_launch_failure c"
+            "ontract"
+        )
         assert result.launched is False, (
             "a synthetic launch failure must say the command never started"
         )
@@ -118,14 +123,29 @@ class TestRunOSError:
         with mock.patch.object(process_mod.subprocess, "run", side_effect=expected):
             result = process_mod.run(["tool", "--flag"], missing)
 
-        assert result.args == ["tool", "--flag"]
-        assert result.returncode == 1
-        assert result.stdout == ""
+        assert result.args == ["tool", "--flag"], (
+            "TestRunOSError::test_a_cwd_named_file_not_found_reports_every_field "
+            "contract"
+        )
+        assert result.returncode == 1, (
+            "TestRunOSError::test_a_cwd_named_file_not_found_reports_every_field "
+            "contract"
+        )
+        assert result.stdout == "", (
+            "TestRunOSError::test_a_cwd_named_file_not_found_reports_every_field "
+            "contract"
+        )
         assert result.stderr == str(expected), (
             f"expected the exception text {str(expected)!r} but got {result.stderr!r}"
         )
-        assert isinstance(result, process_mod.LaunchedProcess)
-        assert result.launched is False
+        assert isinstance(result, process_mod.LaunchedProcess), (
+            "TestRunOSError::test_a_cwd_named_file_not_found_reports_every_field "
+            "contract"
+        )
+        assert result.launched is False, (
+            "TestRunOSError::test_a_cwd_named_file_not_found_reports_every_field "
+            "contract"
+        )
 
     def test_an_unrelated_not_a_directory_reports_every_field(
         self, tmp_path: Path
@@ -135,14 +155,29 @@ class TestRunOSError:
         with mock.patch.object(process_mod.subprocess, "run", side_effect=expected):
             result = process_mod.run(["tool"], tmp_path)
 
-        assert result.args == ["tool"]
-        assert result.returncode == 1
-        assert result.stdout == ""
+        assert result.args == ["tool"], (
+            "TestRunOSError::test_an_unrelated_not_a_directory_reports_every_fiel"
+            "d contract"
+        )
+        assert result.returncode == 1, (
+            "TestRunOSError::test_an_unrelated_not_a_directory_reports_every_fiel"
+            "d contract"
+        )
+        assert result.stdout == "", (
+            "TestRunOSError::test_an_unrelated_not_a_directory_reports_every_fiel"
+            "d contract"
+        )
         assert result.stderr == str(expected), (
             f"expected the exception text {str(expected)!r} but got {result.stderr!r}"
         )
-        assert isinstance(result, process_mod.LaunchedProcess)
-        assert result.launched is False
+        assert isinstance(result, process_mod.LaunchedProcess), (
+            "TestRunOSError::test_an_unrelated_not_a_directory_reports_every_fiel"
+            "d contract"
+        )
+        assert result.launched is False, (
+            "TestRunOSError::test_an_unrelated_not_a_directory_reports_every_fiel"
+            "d contract"
+        )
 
     def test_a_filename_less_file_not_found_matches_the_dot_cwd(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -157,8 +192,14 @@ class TestRunOSError:
         assert result.returncode == 1, (
             f"a filename-less cwd failure must be synthetic, got {result!r}"
         )
-        assert isinstance(result, process_mod.LaunchedProcess)
-        assert result.launched is False
+        assert isinstance(result, process_mod.LaunchedProcess), (
+            "TestRunOSError::test_a_filename_less_file_not_found_matches_the_dot_"
+            "cwd contract"
+        )
+        assert result.launched is False, (
+            "TestRunOSError::test_a_filename_less_file_not_found_matches_the_dot_"
+            "cwd contract"
+        )
 
     def test_run_stop_checks_nonexistent_cwd(
         self, capsys: pytest.CaptureFixture[str]
@@ -204,18 +245,30 @@ class TestWindowsLookup:
         names = self._names("make", [".exe", ".cmd"])
 
         assert names == ["make.exe", "make.cmd"], names
-        assert "make" not in names
+        assert "make" not in names, (
+            "TestWindowsLookup::test_an_unsuffixed_name_does_not_precede_its_suff"
+            "ixed_variants contract"
+        )
 
     def test_a_permitted_suffix_is_tried_before_the_variants(self) -> None:
         """A name that already ends in a permitted suffix is tried as written."""
         names = self._names("make.exe", [".exe"])
 
-        assert names[0] == "make.exe"
+        assert names[0] == "make.exe", (
+            "TestWindowsLookup::test_a_permitted_suffix_is_tried_before_the_varia"
+            "nts contract"
+        )
 
     def test_a_directory_qualified_name_is_not_searched(self) -> None:
         """A qualified name describes one entry, not every PATH element."""
-        assert process_mod._has_directory("tools" + os.sep + "make.exe")
-        assert not process_mod._has_directory("make")
+        assert process_mod._has_directory("tools" + os.sep + "make.exe"), (
+            "TestWindowsLookup::test_a_directory_qualified_name_is_not_searched c"
+            "ontract"
+        )
+        assert not process_mod._has_directory("make"), (
+            "TestWindowsLookup::test_a_directory_qualified_name_is_not_searched c"
+            "ontract"
+        )
 
 
 class TestIsExecutableAvailable:
@@ -234,7 +287,10 @@ class TestIsExecutableAvailable:
         with mock.patch.object(
             process_mod.shutil, "which", return_value="/usr/bin/git"
         ) as which:
-            assert process_mod.is_executable_available("git", environ={}) is True
+            assert process_mod.is_executable_available("git", environ={}) is True, (
+                "TestIsExecutableAvailable::test_an_environment_without_path_uses_the"
+                "_standard_search_path contract"
+            )
 
         (
             which.assert_called_once_with("git", path=os.defpath),
@@ -265,7 +321,10 @@ class TestIsExecutableAvailable:
 
         monkeypatch.setattr(process_mod.shutil, "which", which)
 
-        assert process_mod.is_executable_available("netsuke") is True
+        assert process_mod.is_executable_available("netsuke") is True, (
+            "TestIsExecutableAvailable::test_a_direct_probe_searches_the_live_hom"
+            "e contract"
+        )
 
         entries = (recorded["path"] or "").split(os.pathsep)
         assert str(tool_dir) in entries, (
@@ -283,7 +342,10 @@ class TestIsExecutableAvailable:
             ),
             mock.patch.object(process_mod.shutil, "which", return_value=None) as which,
         ):
-            assert process_mod.is_executable_available("make") is False
+            assert process_mod.is_executable_available("make") is False, (
+                "TestIsExecutableAvailable::test_a_resolved_path_decides_availability"
+                " contract"
+            )
 
         which.assert_called_once_with("make", path="/opt/tools/bin")
 
@@ -302,7 +364,12 @@ class TestIsExecutableAvailable:
                 process_mod.shutil, "which", return_value="/captured/bin/make"
             ) as which,
         ):
-            assert process_mod.is_executable_available("make", environ=captured) is True
+            assert (
+                process_mod.is_executable_available("make", environ=captured) is True
+            ), (
+                "TestIsExecutableAvailable::test_a_supplied_environment_decides_avail"
+                "ability contract"
+            )
 
         which.assert_called_once_with("make", path="/captured/bin")
 
@@ -318,7 +385,10 @@ class TestIsExecutableAvailable:
                 process_mod.shutil, "which", return_value="/opt/tools/bin/git"
             ),
         ):
-            assert process_mod.is_executable_available("git") is True
+            assert process_mod.is_executable_available("git") is True, (
+                "TestIsExecutableAvailable::test_the_answer_tracks_what_which_finds c"
+                "ontract"
+            )
 
 
 # ---------------------------------------------------------------------------

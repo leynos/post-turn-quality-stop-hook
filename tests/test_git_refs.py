@@ -73,7 +73,10 @@ class TestEnsureRemoteBranchRef:
             ok, err, fetched = git_mod.ensure_remote_branch_ref(
                 REPO, "origin", "main", always_fetch=True
             )
-        assert (ok, err, fetched) == (True, None, True)
+        assert (ok, err, fetched) == (True, None, True), (
+            "TestEnsureRemoteBranchRef::test_a_forced_fetch_that_succeeds_reports"
+            "_true contract"
+        )
 
     def test_a_forced_fetch_that_fails_reports_false(self) -> None:
         """A requested fetch that failed is not reported as completed."""
@@ -81,8 +84,14 @@ class TestEnsureRemoteBranchRef:
             ok, err, fetched = git_mod.ensure_remote_branch_ref(
                 REPO, "origin", "main", always_fetch=True
             )
-        assert ok is False
-        assert err is not None
+        assert ok is False, (
+            "TestEnsureRemoteBranchRef::test_a_forced_fetch_that_fails_reports_fa"
+            "lse contract"
+        )
+        assert err is not None, (
+            "TestEnsureRemoteBranchRef::test_a_forced_fetch_that_fails_reports_fa"
+            "lse contract"
+        )
         assert fetched is False, (
             "the request was not a completed fetch, so it must not be reported"
         )
@@ -93,7 +102,10 @@ class TestEnsureRemoteBranchRef:
             ok, _err, fetched = git_mod.ensure_remote_branch_ref(
                 REPO, "origin", "main", always_fetch=False
             )
-        assert (ok, fetched) == (True, False)
+        assert (ok, fetched) == (True, False), (
+            "TestEnsureRemoteBranchRef::test_an_already_present_ref_without_a_fet"
+            "ch_reports_false contract"
+        )
 
 
 def _error() -> object:
@@ -118,7 +130,10 @@ class TestEnsureRemoteBranchRefPlumbing:
                 REPO, "origin", "main", always_fetch=False
             )
 
-        assert result == (True, None, False)
+        assert result == (True, None, False), (
+            "TestEnsureRemoteBranchRefPlumbing::test_an_existing_ref_is_checked_w"
+            "ith_the_qualified_name contract"
+        )
         ref_exists.assert_called_once_with(REPO, self._REF)
         fetch_branch.assert_not_called()
 
@@ -139,7 +154,10 @@ class TestEnsureRemoteBranchRefPlumbing:
                 REPO, "origin", "main", always_fetch=False, observer=observer
             )
 
-        assert (ok, err, fetched) == (True, None, True)
+        assert (ok, err, fetched) == (True, None, True), (
+            "TestEnsureRemoteBranchRefPlumbing::test_a_missing_ref_fetches_then_c"
+            "hecks_the_same_ref contract"
+        )
         assert ref_exists.call_args_list == [
             mock.call(REPO, self._REF),
             mock.call(REPO, self._REF),
@@ -159,7 +177,10 @@ class TestEnsureRemoteBranchRefPlumbing:
                 REPO, "origin", "main", always_fetch=True
             )
 
-        assert ok is False
+        assert ok is False, (
+            "TestEnsureRemoteBranchRefPlumbing::test_a_fetch_that_fails_does_not_"
+            "claim_a_refresh contract"
+        )
         assert err is failure, "the fetch's own failure must be returned"
         assert fetched is False, "a failed fetch is not a completed refresh"
 
@@ -175,12 +196,24 @@ class TestEnsureRemoteBranchRefPlumbing:
                 REPO, "origin", "main", always_fetch=True
             )
 
-        assert ok is False
-        assert fetched is True
-        assert err is not None
+        assert ok is False, (
+            "TestEnsureRemoteBranchRefPlumbing::test_a_ref_still_missing_after_fe"
+            "tch_is_an_error contract"
+        )
+        assert fetched is True, (
+            "TestEnsureRemoteBranchRefPlumbing::test_a_ref_still_missing_after_fe"
+            "tch_is_an_error contract"
+        )
+        assert err is not None, (
+            "TestEnsureRemoteBranchRefPlumbing::test_a_ref_still_missing_after_fe"
+            "tch_is_an_error contract"
+        )
         assert (err.operation, err.message) == (
             "ensure_remote_branch_ref",
             "origin/main still missing after fetch",
+        ), (
+            "TestEnsureRemoteBranchRefPlumbing::test_a_ref_still_missing_after_fe"
+            "tch_is_an_error contract"
         )
 
     def test_a_pre_fetch_ref_error_stops_before_fetching(self) -> None:
@@ -194,7 +227,10 @@ class TestEnsureRemoteBranchRefPlumbing:
                 REPO, "origin", "main", always_fetch=False
             )
 
-        assert (ok, err, fetched) == (False, failure, False)
+        assert (ok, err, fetched) == (False, failure, False), (
+            "TestEnsureRemoteBranchRefPlumbing::test_a_pre_fetch_ref_error_stops_"
+            "before_fetching contract"
+        )
         fetch_branch.assert_not_called()
 
     def test_a_post_fetch_ref_error_keeps_the_fetched_flag(self) -> None:
@@ -214,8 +250,14 @@ class TestEnsureRemoteBranchRefPlumbing:
                 REPO, "origin", "main", always_fetch=True
             )
 
-        assert ok is False
-        assert err is failure
+        assert ok is False, (
+            "TestEnsureRemoteBranchRefPlumbing::test_a_post_fetch_ref_error_keeps"
+            "_the_fetched_flag contract"
+        )
+        assert err is failure, (
+            "TestEnsureRemoteBranchRefPlumbing::test_a_post_fetch_ref_error_keeps"
+            "_the_fetched_flag contract"
+        )
         assert fetched is True, "the completed fetch must still be reported"
 
 
@@ -248,7 +290,10 @@ class TestEnsureBaseRef:
                 observer=observer,
             )
 
-        assert (ok, err, fetched) == (True, None, True)
+        assert (ok, err, fetched) == (True, None, True), (
+            "TestEnsureBaseRef::test_a_remote_base_ref_ensures_the_branch_then_ve"
+            "rifies_it contract"
+        )
         ensure_branch.assert_called_once_with(
             REPO, "origin", "main", always_fetch=True, observer=observer
         )
@@ -268,7 +313,10 @@ class TestEnsureBaseRef:
                 REPO, "upstream/main", always_fetch=False, primary_remote="upstream"
             )
 
-        assert (ok, err, fetched) == (True, None, False)
+        assert (ok, err, fetched) == (True, None, False), (
+            "TestEnsureBaseRef::test_a_custom_primary_remote_names_the_remote_bra"
+            "nch contract"
+        )
         ensure_branch.assert_called_once_with(
             REPO, "upstream", "main", always_fetch=False, observer=None
         )
@@ -288,7 +336,10 @@ class TestEnsureBaseRef:
                 REPO, "origin/main", always_fetch=True
             )
 
-        assert (ok, err, fetched) == (False, failure, False)
+        assert (ok, err, fetched) == (False, failure, False), (
+            "TestEnsureBaseRef::test_a_remote_fetch_failure_is_returned_unchanged"
+            " contract"
+        )
         verify.assert_not_called()
 
     def test_a_remote_verify_failure_keeps_the_fetched_flag(self) -> None:
@@ -306,7 +357,10 @@ class TestEnsureBaseRef:
                 REPO, "origin/main", always_fetch=True
             )
 
-        assert (ok, err, fetched) == (False, failure, True)
+        assert (ok, err, fetched) == (False, failure, True), (
+            "TestEnsureBaseRef::test_a_remote_verify_failure_keeps_the_fetched_fl"
+            "ag contract"
+        )
 
     def test_a_local_ref_is_verified_without_fetching(self) -> None:
         """A ref that is not a remote-tracking ref is only verified."""
@@ -320,7 +374,9 @@ class TestEnsureBaseRef:
                 REPO, "main", always_fetch=True, primary_remote="origin"
             )
 
-        assert (ok, err, fetched) == (True, None, False)
+        assert (ok, err, fetched) == (True, None, False), (
+            "TestEnsureBaseRef::test_a_local_ref_is_verified_without_fetching contract"
+        )
         ensure_branch.assert_not_called()
         verify.assert_called_once_with(REPO, "main")
 
@@ -330,19 +386,33 @@ class TestEnsureBaseRef:
         with mock.patch.object(git_mod, "verify_ref", return_value=(False, failure)):
             ok, err, fetched = git_mod.ensure_base_ref(REPO, "main", always_fetch=False)
 
-        assert (ok, err, fetched) == (False, failure, False)
+        assert (ok, err, fetched) == (False, failure, False), (
+            "TestEnsureBaseRef::test_a_local_ref_failure_uses_the_verify_error contract"
+        )
 
     def test_a_local_ref_failure_without_an_error_uses_the_default(self) -> None:
         """A bare negative answer is explained by the operation itself."""
         with mock.patch.object(git_mod, "verify_ref", return_value=(False, None)):
             ok, err, fetched = git_mod.ensure_base_ref(REPO, "main", always_fetch=False)
 
-        assert ok is False
-        assert fetched is False
-        assert err is not None
+        assert ok is False, (
+            "TestEnsureBaseRef::test_a_local_ref_failure_without_an_error_uses_th"
+            "e_default contract"
+        )
+        assert fetched is False, (
+            "TestEnsureBaseRef::test_a_local_ref_failure_without_an_error_uses_th"
+            "e_default contract"
+        )
+        assert err is not None, (
+            "TestEnsureBaseRef::test_a_local_ref_failure_without_an_error_uses_th"
+            "e_default contract"
+        )
         assert (err.operation, err.message) == (
             "ensure_base_ref",
             "Cannot resolve base ref 'main'",
+        ), (
+            "TestEnsureBaseRef::test_a_local_ref_failure_without_an_error_uses_th"
+            "e_default contract"
         )
 
 
@@ -359,7 +429,9 @@ class TestRefExists:
         with mock.patch.object(git_mod, "run", return_value=_completed(0)) as run:
             ok, err = git_mod.ref_exists(REPO, "refs/heads/main")
 
-        assert (ok, err) == (True, None)
+        assert (ok, err) == (True, None), (
+            "TestRefExists::test_an_existing_ref_uses_the_exact_command contract"
+        )
         run.assert_called_once_with(
             ["git", "show-ref", "--verify", "--quiet", "refs/heads/main"], REPO
         )
@@ -369,7 +441,9 @@ class TestRefExists:
         with mock.patch.object(git_mod, "run", return_value=_completed(1)) as run:
             ok, err = git_mod.ref_exists(REPO, "refs/heads/main")
 
-        assert (ok, err) == (False, None)
+        assert (ok, err) == (False, None), (
+            "TestRefExists::test_a_missing_ref_is_not_an_error contract"
+        )
         run.assert_called_once_with(
             ["git", "show-ref", "--verify", "--quiet", "refs/heads/main"], REPO
         )
@@ -393,9 +467,15 @@ class TestRefExists:
         with mock.patch.object(git_mod, "run", return_value=result):
             ok, err = git_mod.ref_exists(REPO, "refs/heads/main")
 
-        assert ok is False
-        assert err is not None
-        assert (err.operation, err.message) == ("ref_exists", message)
+        assert ok is False, (
+            "TestRefExists::test_an_error_reports_the_available_output contract"
+        )
+        assert err is not None, (
+            "TestRefExists::test_an_error_reports_the_available_output contract"
+        )
+        assert (err.operation, err.message) == ("ref_exists", message), (
+            "TestRefExists::test_an_error_reports_the_available_output contract"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -411,7 +491,9 @@ class TestVerifyRef:
         with mock.patch.object(git_mod, "run", return_value=_completed(0)) as run:
             ok, err = git_mod.verify_ref(REPO, "origin/main")
 
-        assert (ok, err) == (True, None)
+        assert (ok, err) == (True, None), (
+            "TestVerifyRef::test_a_resolvable_ref_uses_the_exact_command contract"
+        )
         run.assert_called_once_with(
             ["git", "rev-parse", "--verify", "--quiet", "origin/main"], REPO
         )
@@ -425,11 +507,13 @@ class TestVerifyRef:
             ok, err = git_mod.verify_ref(REPO, "origin/main")
 
         assert ok is False, f"status {returncode} must not resolve the ref"
-        assert err is not None
+        assert err is not None, (
+            "TestVerifyRef::test_an_unresolvable_ref_is_reported_exactly contract"
+        )
         assert (err.operation, err.message) == (
             "verify_ref",
             "Cannot resolve origin/main",
-        )
+        ), "TestVerifyRef::test_an_unresolvable_ref_is_reported_exactly contract"
         run.assert_called_once_with(
             ["git", "rev-parse", "--verify", "--quiet", "origin/main"], REPO
         )
