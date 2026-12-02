@@ -1,4 +1,11 @@
-"""Shared helpers for subprocess tests."""
+"""Shared helpers for the subprocess test modules.
+
+The module provides ``replace_process_environment``, which replaces the
+process environment for a test while preserving ``MUTANT_UNDER_TEST`` so
+mutmut still associates the exercised function with the test. The
+``test_process_env`` and ``test_process_run`` modules use it for their
+direct-caller environment cases.
+"""
 
 from __future__ import annotations
 

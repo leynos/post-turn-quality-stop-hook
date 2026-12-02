@@ -1,4 +1,11 @@
-"""Assertions shared by the Git plumbing tests."""
+"""Assertions shared by the Git plumbing tests.
+
+The module provides ``assert_mocked_failure``, which mocks ``git_mod.run``,
+invokes a supplied query callable, and asserts that it reports the expected
+``HookError`` operation and message. The Git plumbing test modules
+``test_git``, ``test_git_config``, ``test_git_history`` and
+``test_git_queries`` use it for their exact failure-message cases.
+"""
 
 from __future__ import annotations
 
