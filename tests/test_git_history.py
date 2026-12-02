@@ -182,6 +182,20 @@ class TestChangedFiles:
         assert err is None, f"expected no error but got {err!r}"
         assert files == ["x.py"], f"expected deduplicated list but got {files!r}"
 
+    def test_deduplicates_within_and_across_sources(self) -> None:
+        """A duplicate inside one source and across sources appears once."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.side_effect = [
+                _completed(0, stdout="a.py\na.py\nb.py\n"),
+                _completed(0, stdout="\n"),
+                _completed(0, stdout="a.py\nc.py\n"),
+            ]
+            files, err = git_mod.changed_files(REPO, "abc123")
+        assert err is None, f"expected no error but got {err!r}"
+        assert files == ["a.py", "b.py", "c.py"], (
+            f"expected each name once but got {files!r}"
+        )
+
     def test_returns_empty_on_no_changes(self) -> None:
         """All three sources empty -> empty list."""
         with mock.patch.object(git_mod, "run") as mock_run:

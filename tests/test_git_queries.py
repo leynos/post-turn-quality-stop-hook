@@ -74,6 +74,15 @@ class TestRemoteNames:
         assert (names, err) == (["origin", "origin", "upstream"], None)
         mock_run.assert_called_once_with(["git", "remote"], REPO)
 
+    def test_empty_success_returns_an_empty_list(self) -> None:
+        """A repository with no remotes has an empty list, not an error."""
+        with mock.patch.object(
+            git_mod, "run", return_value=_completed(0, stdout="\n")
+        ) as mock_run:
+            names, err = git_mod.remote_names(REPO)
+        assert (names, err) == ([], None)
+        mock_run.assert_called_once_with(["git", "remote"], REPO)
+
 
 @pytest.mark.parametrize(
     ("call", "operation", "result", "message"),
