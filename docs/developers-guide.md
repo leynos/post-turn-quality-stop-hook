@@ -998,7 +998,7 @@ reads `os.environ` itself. It parses leniently: an unparsable or negative
 integer falls back to the default, `always_fetch` defaults to false, `max_out`
 defaults to `12000` (so an unparsable or negative `POST_TURN_MAX_OUTPUT_CHARS`
 uses `12000`), `POST_TURN_BUILD_DRIVER` is validated later by
-`select_build_driver` after stripping and case-folding, and
+`select_build_driver` after stripping and lowercasing, and
 `POST_TURN_ALWAYS_FETCH` and `POST_TURN_MAX_OUTPUT_CHARS` are read only by
 `parse_env`, never by the dataclass. In particular, for
 `POST_TURN_ALWAYS_FETCH`, `parse_bool_env` treats only `1`, `true`, and `yes`
