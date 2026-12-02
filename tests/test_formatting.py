@@ -7,6 +7,7 @@ These tests kill the ``formatting`` failure-render survivors tracked in
 from __future__ import annotations
 
 from pathlib import Path
+from unittest import mock
 
 from post_turn_quality_stop_hook import formatting as formatting_mod
 from post_turn_quality_stop_hook.disk_space import LowSpace
@@ -223,9 +224,13 @@ class TestPreparationFailureDecision:
         state = HookState(base_ref="origin/main", base_commit="abc1234")
         error = HookError("prepare_run_stop_checks", "git not found on PATH")
 
-        decision = formatting_mod.preparation_failure_decision(state, error)
+        with mock.patch.object(
+            formatting_mod, "quality_failure_decision"
+        ) as quality_builder:
+            decision = formatting_mod.preparation_failure_decision(state, error)
 
         assert decision.decision == "block"
         assert "Error: git not found on PATH" in decision.reason, (
             f"expected the preparation error but got {decision.reason!r}"
         )
+        quality_builder.assert_not_called()

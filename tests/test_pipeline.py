@@ -2510,9 +2510,14 @@ class TestHookStateImmutability:
             commands=(_command(exit_code=1),),
         )
 
+        before = dataclasses.replace(blocked)
+
         report = quality_mod.quality_report(blocked)
+        repeated = quality_mod.quality_report(blocked)
 
         assert report is not None, "a blocked evaluation must produce a report"
+        assert repeated == report, "repeated calls must return equal reports"
+        assert blocked == before, "the evaluation must not be mutated"
         field_name = "error"
         with pytest.raises(dataclasses.FrozenInstanceError):
             setattr(report, field_name, "changed")

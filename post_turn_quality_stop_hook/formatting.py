@@ -83,6 +83,28 @@ def _format_command_failure(command: CommandResult) -> list[str]:
     ]
 
 
+def _format_failure_header(state: HookState, error: str | None) -> list[str]:
+    """Format the opening lines shared by quality and preparation failures."""
+    lines: list[str] = ["Post-turn checks failed."]
+
+    if error:
+        lines.extend(("", f"Error: {error}"))
+
+    base_ref = state.base_ref or "?"
+    base_commit = state.base_commit or "?"
+    lines.extend(("", f"Diff base: {base_ref} ({base_commit})"))
+    lines.extend(_format_changed_files(state))
+    return lines
+
+
+def _format_failure_footer() -> list[str]:
+    """Format the closing instruction shared by every blocking reason."""
+    return [
+        "",
+        "Fix the failures above. The checks will re-run at the end of the next turn.",
+    ]
+
+
 def format_reason(state: HookState, report: QualityReport) -> str:
     """Format a blocking reason for hook output.
 
@@ -102,15 +124,7 @@ def format_reason(state: HookState, report: QualityReport) -> str:
         Human-readable reason string.
 
     """
-    lines: list[str] = ["Post-turn checks failed."]
-
-    if report.error:
-        lines.extend(("", f"Error: {report.error}"))
-
-    base_ref = state.base_ref or "?"
-    base_commit = state.base_commit or "?"
-    lines.extend(("", f"Diff base: {base_ref} ({base_commit})"))
-    lines.extend(_format_changed_files(state))
+    lines = _format_failure_header(state, report.error)
 
     detected = _detected_category_labels(report.categories)
     if detected:
@@ -122,10 +136,7 @@ def format_reason(state: HookState, report: QualityReport) -> str:
     for command in failures:
         lines.extend(_format_command_failure(command))
 
-    lines.extend((
-        "",
-        "Fix the failures above. The checks will re-run at the end of the next turn.",
-    ))
+    lines.extend(_format_failure_footer())
     return "\n".join(lines)
 
 
@@ -171,7 +182,9 @@ def preparation_failure_decision(
         Decision naming the failure, with no quality fields.
 
     """
-    return quality_failure_decision(state, QualityReport(error=str(error)))
+    lines = _format_failure_header(state, str(error))
+    lines.extend(_format_failure_footer())
+    return BlockingDecision(reason="\n".join(lines))
 
 
 def decision_blocking(
