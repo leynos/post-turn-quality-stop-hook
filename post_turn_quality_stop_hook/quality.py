@@ -19,11 +19,11 @@ run's observer, which is a no-op when the decision log is disabled.
 
 from __future__ import annotations
 
-import dataclasses
 import typing as typ
 
 from post_turn_quality_stop_hook import observation
 from post_turn_quality_stop_hook.errors import HookError
+from post_turn_quality_stop_hook.formatting import quality_failure_decision
 from post_turn_quality_stop_hook.quality_execution import execute_quality_targets
 from post_turn_quality_stop_hook.quality_stage import QualityStage
 from post_turn_quality_stop_hook.quality_targets import (
@@ -31,9 +31,11 @@ from post_turn_quality_stop_hook.quality_targets import (
     select_categories,
 )
 from post_turn_quality_stop_hook.state import (
+    BlockingDecision,
     CategorySelection,
     HookState,
     QualityEvaluation,
+    QualityReport,
     TargetSelection,
 )
 
@@ -44,8 +46,8 @@ __all__ = [
     "QualityStage",
     "enumerate_quality_targets",
     "evaluate_changes",
-    "evaluation_report",
     "execute_quality_targets",
+    "quality_decision",
     "select_categories",
 ]
 
@@ -139,31 +141,39 @@ def _observe_quality(
     )
 
 
-def evaluation_report(state: HookState, evaluation: QualityEvaluation) -> HookState:
-    """Build a reporting snapshot from a quality evaluation.
+def quality_decision(
+    state: HookState, report: QualityReport, evaluation: QualityEvaluation
+) -> BlockingDecision | None:
+    """Populate the report and return a decision when the evaluation blocks.
+
+    The caller owns the accumulator so it can keep the reporting fields that
+    earlier decisions produced. ``targets_run`` mirrors ``targets_present``
+    because every present target is executed.
 
     Parameters
     ----------
     state
-        Snapshot to copy.
+        Domain facts describing the repository state.
+    report
+        Report to populate from the evaluation.
     evaluation
-        Quality-stage result whose fields populate the new snapshot.
+        Quality-stage result to inspect.
 
     Returns
     -------
-    HookState
-        New snapshot with ``ok`` false when the evaluation blocks.
+    BlockingDecision | None
+        Decision rendered from the populated report when the evaluation
+        blocks, or ``None`` when every target passed.
 
     """
-    return dataclasses.replace(
-        state,
-        ok=not evaluation.blocked,
-        categories=evaluation.categories,
-        build_driver=evaluation.build_driver,
-        targets_requested=evaluation.targets_requested,
-        targets_present=evaluation.targets_present,
-        targets_run=evaluation.targets_present,
-        targets_skipped=evaluation.targets_skipped,
-        commands=evaluation.commands,
-        error=None if evaluation.error is None else str(evaluation.error),
-    )
+    report.categories = evaluation.categories
+    report.build_driver = evaluation.build_driver
+    report.targets_requested = evaluation.targets_requested
+    report.targets_present = evaluation.targets_present
+    report.targets_run = evaluation.targets_present
+    report.targets_skipped = evaluation.targets_skipped
+    report.commands = evaluation.commands
+    report.error = None if evaluation.error is None else str(evaluation.error)
+    if not evaluation.blocked:
+        return None
+    return quality_failure_decision(state, report)

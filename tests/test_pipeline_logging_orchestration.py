@@ -7,7 +7,6 @@ orchestrator rather than a particular set of adapters.
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import typing as typ
 from unittest import mock
@@ -70,7 +69,7 @@ class TestRunStopChecksLogging:
             mock.patch.object(
                 pipeline_mod,
                 "run_branch_state_gates",
-                return_value=0,
+                return_value=None,
             ),
             mock.patch.object(pipeline_mod, "observe_repository_facts"),
         ):
@@ -101,17 +100,20 @@ class TestRunStopChecksLogging:
         """A preparation failure records the fixed reason, not its message."""
         log = _make_log(_settings(tmp_path))
         error = HookError("ensure_base_ref", "git fetch origin failed: secret path")
-        blocked_state = dataclasses.replace(state_mod.HookState(), ok=False)
+        state = state_mod.HookState()
+        blocking = state_mod.BlockingDecision(reason=str(error))
         options = state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
         with (
             mock.patch.object(
                 pipeline_mod,
                 "prepare_run_stop_checks",
                 return_value=state_mod.PreparationBlock(
-                    state=blocked_state, error=error
+                    state=state, error=error, blocking=blocking
                 ),
             ),
-            mock.patch.object(pipeline_mod, "block_and_print", return_value=0),
+            mock.patch.object(
+                pipeline_mod.output, "emit_blocking_decision", return_value=0
+            ),
             mock.patch.object(pipeline_mod, "observe_repository_facts"),
         ):
             pipeline_mod.run_stop_checks(

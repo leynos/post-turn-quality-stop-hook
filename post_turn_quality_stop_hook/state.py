@@ -125,46 +125,70 @@ class GitFacts:
 
 @dataclasses.dataclass(slots=True, frozen=True)
 class HookState:
-    """Reporting snapshot assembled by the stop hook.
+    """Domain facts about the repository state a gate decides from.
 
     The pipeline builds a new snapshot from immutable stage results rather
-    than mutating a shared state object. Collection fields are tuples or
-    frozensets, so neither the snapshot nor its recorded results can be
-    changed after assembly.
+    than mutating a shared state object. Collection fields are tuples, so
+    neither the snapshot nor its recorded facts can change after assembly.
+
+    This type describes the repository only. What the hook reports about a
+    quality run belongs in :class:`QualityReport`, so branch gates never
+    carry reporting fields they do not read.
 
     Attributes
     ----------
-    ok
-        Whether the hook checks succeeded.
     base_ref
         Base ref used for comparison.
     base_commit
         Resolved merge-base commit.
     changed_files
         Files changed relative to the base commit.
+    git_facts
+        Best-effort Git facts, or ``None`` when collection is unavailable.
+    fetched
+        Whether a fetch was performed.
+
+    """
+
+    base_ref: str = "origin/main"
+    base_commit: str | None = None
+    changed_files: tuple[str, ...] = ()
+    git_facts: GitFacts | None = None
+    fetched: bool = False
+
+
+@dataclasses.dataclass(slots=True)
+class QualityReport:
+    """Mutable accumulator of what the quality stage observed and ran.
+
+    The quality stage fills this record as it resolves categories, selects a
+    driver, and runs target groups. ``formatting.format_reason`` reads the
+    repository facts from :class:`HookState` and the reporting fields from
+    here, so the rendered reason stays byte-identical to the previous
+    single-snapshot implementation.
+
+    Attributes
+    ----------
+    error
+        Failure message to report when the stage could not run its targets.
     categories
         Detected change categories.
     build_driver
         Build driver selected to run quality targets.
     targets_requested
         Build targets requested based on change categories.
+    targets_present
+        Requested targets declared by the selected driver.
     targets_run
         Build targets executed.
     targets_skipped
         Requested targets that were not present for the selected driver.
     commands
         Executed commands and their outputs.
-    fetched
-        Whether a fetch was performed.
-    error
-        Error message when blocking.
 
     """
 
-    ok: bool = True
-    base_ref: str = "origin/main"
-    base_commit: str | None = None
-    changed_files: tuple[str, ...] = ()
+    error: str | None = None
     categories: frozenset[str] = frozenset()
     build_driver: str | None = None
     targets_requested: tuple[str, ...] = ()
@@ -172,9 +196,6 @@ class HookState:
     targets_run: tuple[str, ...] = ()
     targets_skipped: tuple[str, ...] = ()
     commands: tuple[CommandResult, ...] = ()
-    fetched: bool = False
-    error: str | None = None
-    git_facts: GitFacts | None = None
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -315,9 +336,11 @@ class PreparationBlock:
     Attributes
     ----------
     state
-        Reporting snapshot carrying the failure.
+        Domain facts assembled before the failure.
     error
         Failure that blocked preparation.
+    blocking
+        Decision rendered for the failure, ready for the output adapter.
     repo
         Repository root discovered before the failure, when available.
     reason
@@ -329,6 +352,7 @@ class PreparationBlock:
 
     state: HookState
     error: HookError
+    blocking: BlockingDecision
     repo: Path | None = None
     reason: str | None = None
 

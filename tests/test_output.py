@@ -61,6 +61,18 @@ class TestEmitBlockingDecision:
             f"expected one JSON document and a newline but got {out!r}"
         )
 
+    def test_the_reason_is_preserved_verbatim(self) -> None:
+        """Serialization adds no prefix or escaping beyond JSON encoding."""
+        reason = "first line\nsecond line"
+
+        document = output_mod.serialize_blocking_decision(
+            BlockingDecision(reason=reason)
+        )
+
+        assert json.loads(document)["reason"] == reason, (
+            f"expected the reason verbatim but got {document!r}"
+        )
+
     def test_writes_to_a_supplied_stream(self) -> None:
         """A caller can capture output without touching ``sys.stdout``."""
         stream = io.StringIO()

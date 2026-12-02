@@ -34,6 +34,7 @@ from post_turn_quality_stop_hook import compush as compush_mod
 from post_turn_quality_stop_hook import driver as driver_mod
 from post_turn_quality_stop_hook import execution as exec_mod
 from post_turn_quality_stop_hook import formatting as formatting_mod
+from post_turn_quality_stop_hook import output as output_mod
 from post_turn_quality_stop_hook import pipeline as pipeline_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook import upstream_port as upstream_port_mod
@@ -75,15 +76,8 @@ def _command(
 
 
 def _failing_state() -> state_mod.HookState:
-    """Build a deterministic failed quality evaluation for snapshots.
-
-    The formatted reason renders the diff base, the changed files, the
-    detected change types, the target summary, and every failing command, so
-    each of those sections is populated here. The final command passed, which
-    proves a successful command is omitted from the report.
-    """
+    """Build deterministic repository facts for the failure snapshots."""
     return state_mod.HookState(
-        ok=False,
         base_ref="origin/main",
         base_commit="abc1234",
         changed_files=(
@@ -91,6 +85,18 @@ def _failing_state() -> state_mod.HookState:
             "post_turn_quality_stop_hook/formatting.py",
             "tests/test_formatting.py",
         ),
+    )
+
+
+def _failing_report() -> state_mod.QualityReport:
+    """Build the reporting half of a deterministic failed quality run.
+
+    The formatted reason renders the detected change types, the target
+    summary, and every failing command, so each of those sections is
+    populated here. The final command passed, which proves a successful
+    command is omitted from the report.
+    """
+    return state_mod.QualityReport(
         categories=frozenset({"code", "markdown"}),
         build_driver="make",
         targets_requested=("check-fmt", "lint", "typecheck"),
@@ -214,26 +220,28 @@ class TestBuildFailureOutput:
 
     def test_reason_renders_every_section(self, snapshot: SnapshotAssertion) -> None:
         """The formatted reason lists the base, files, targets and failures."""
-        reason = formatting_mod.format_reason(_failing_state())
+        reason = formatting_mod.format_reason(_failing_state(), _failing_report())
 
         assert reason == snapshot(name="reason")
 
-    def test_block_and_print_emits_one_block_payload(
+    def test_the_adapter_emits_one_block_payload(
         self,
         capsys: pytest.CaptureFixture[str],
         snapshot_redacted: SnapshotAssertion,
     ) -> None:
         """The quality-failure path prints exactly one blocking JSON object."""
         state = _failing_state()
+        report = _failing_report()
 
-        status = formatting_mod.block_and_print(state)
+        decision = formatting_mod.quality_failure_decision(state, report)
+        status = output_mod.emit_blocking_decision(decision)
         raw_stdout = capsys.readouterr().out
 
         assert status == BLOCKED_STATUS, (
             f"the hook must exit zero when it blocks: {status!r}"
         )
         reason = _assert_block_payload(raw_stdout)
-        assert reason == formatting_mod.format_reason(state), (
+        assert reason == formatting_mod.format_reason(state, report), (
             "the printed reason must be the formatted blocking reason"
         )
         assert raw_stdout == snapshot_redacted(name="stdout")
@@ -273,8 +281,8 @@ class TestEnumerationErrorOutput:
                 state, repo, options, observer=observer
             )
 
-        assert isinstance(report, state_mod.HookState), (
-            f"expected a blocking report but got {report!r}"
+        assert isinstance(report, state_mod.BlockingDecision), (
+            f"expected a blocking decision but got {report!r}"
         )
         run_targets.assert_not_called()
         run_command.assert_not_called()
@@ -285,7 +293,7 @@ class TestEnumerationErrorOutput:
             f"enumeration failure must be reported as a warning: {observer.warnings!r}"
         )
 
-        status = formatting_mod.block_and_print(report)
+        status = output_mod.emit_blocking_decision(report)
         raw_stdout = capsys.readouterr().out
 
         assert status == BLOCKED_STATUS, (
@@ -395,7 +403,9 @@ class TestActiveBranchGateOutput:
             repository,
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
         )
-        formatting_mod.emit_decision_payload(decision)
+        blocking = formatting_mod.decision_blocking(decision)
+        assert blocking is not None, "the dirty gate must carry a payload"
+        output_mod.emit_blocking_decision(blocking)
 
         raw_stdout = capsys.readouterr().out
 
@@ -433,7 +443,9 @@ class TestActiveBranchGateOutput:
             f"the gate must decide from a refreshed comparison: {refresh!r}"
         )
         decision = pipeline_mod.unpushed_commits_gate(refresh)
-        formatting_mod.emit_unpushed_block(refresh)
+        output_mod.emit_blocking_decision(
+            formatting_mod.unpushed_blocking_decision(refresh)
+        )
 
         raw_stdout = capsys.readouterr().out
 
