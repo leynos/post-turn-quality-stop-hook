@@ -26,6 +26,7 @@ import typing as typ
 
 from post_turn_quality_stop_hook.exhaustion import (
     ANSI_ESCAPE_COMPLETE,
+    expectation_marker_end,
     has_expectation_marker,
     is_exhaustion_candidate,
     is_pytest_separator,
@@ -186,7 +187,15 @@ class _NewlineTranslator:
 class _LineWindow:
     """Retain the first and last budgeted characters of a line stream."""
 
-    __slots__ = ("_head", "_head_size", "_limit", "_tail", "_tail_size")
+    __slots__ = (
+        "_append_count",
+        "_head",
+        "_head_size",
+        "_limit",
+        "_tail",
+        "_tail_size",
+        "_tail_start",
+    )
 
     def __init__(self, limit: int) -> None:
         """Start with empty first and last budgets."""
@@ -195,6 +204,8 @@ class _LineWindow:
         self._head_size = 0
         self._tail: collections.deque[str] = collections.deque()
         self._tail_size = 0
+        self._tail_start = 0
+        self._append_count = 0
 
     def append(self, line: str) -> None:
         """Retain one line in the first or last budget."""
@@ -203,15 +214,22 @@ class _LineWindow:
             trimmed = line if len(line) + 1 <= room else line[: max(room - 1, 0)]
             self._head.append(trimmed)
             self._head_size += len(trimmed) + 1
+        if not self._tail:
+            self._tail_start = self._append_count
         self._tail.append(line)
         self._tail_size += len(line) + 1
+        self._append_count += 1
         while self._tail_size > self._limit and len(self._tail) > 1:
             removed = self._tail.popleft()
             self._tail_size -= len(removed) + 1
+            self._tail_start += 1
 
     def lines(self) -> list[str]:
-        """Return the retained first and last lines, in that order."""
-        return [*self._head, *self._tail]
+        """Return every retained line once, in stream order."""
+        if not self._tail:
+            return list(self._head)
+        head_lines = self._head[: self._tail_start]
+        return [*head_lines, *self._tail]
 
     def clear(self) -> None:
         """Forget every retained line."""
@@ -219,6 +237,8 @@ class _LineWindow:
         self._head_size = 0
         self._tail.clear()
         self._tail_size = 0
+        self._tail_start = 0
+        self._append_count = 0
 
 
 def _is_strong_evidence(line: str) -> bool:
@@ -281,6 +301,7 @@ class _LineSplitter:
                 return
             fragment = text[:newline]
             self._scan(fragment)
+            self._finalize_exclusion()
             line = "".join([*self._partial, fragment])
             if self._segmented and self._prefix:
                 line = self._prefix + line
@@ -302,9 +323,15 @@ class _LineSplitter:
             self._exclusion = "source"
             return
         combined = self._expectation_tail + text
-        if has_expectation_marker(combined):
+        end = expectation_marker_end(combined)
+        if end is not None and end < len(combined):
             self._exclusion = "expectation"
         self._expectation_tail = combined[-_SEGMENT_CONTEXT_CHARS:]
+
+    def _finalize_exclusion(self) -> None:
+        """Accept a boundary-deferred marker now that the line has ended."""
+        if self._exclusion is None and has_expectation_marker(self._expectation_tail):
+            self._exclusion = "expectation"
 
     def _retain_segment(self, segment: str, *, retain_always: bool) -> None:
         """Keep a segment unless the line is known to be an expectation."""
@@ -346,6 +373,7 @@ class _LineSplitter:
         """Publish a final line that arrived without a newline."""
         if not self._partial:
             return
+        self._finalize_exclusion()
         line = "".join(self._partial)
         if self._segmented and self._prefix:
             line = self._prefix + line

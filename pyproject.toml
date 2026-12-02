@@ -368,6 +368,7 @@ full_name = [
   "post_turn_quality_stop_hook.capture._LineSplitter.feed",
   "post_turn_quality_stop_hook.capture._LineSplitter._append_partial",
   "post_turn_quality_stop_hook.capture._LineSplitter._retain_segment",
+  "post_turn_quality_stop_hook.capture._LineSplitter._finalize_exclusion",
   "post_turn_quality_stop_hook.capture._LineSplitter._publish_line",
   "post_turn_quality_stop_hook.capture._LineSplitter._reset_line_state",
   "post_turn_quality_stop_hook.capture._LineSplitter.finish",

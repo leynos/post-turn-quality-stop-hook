@@ -717,6 +717,45 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
             "the long separator still marks the frame"
         )
 
+    def test_a_pytest_separator_is_published_once_with_intervening_source(
+        self, tmp_path: Path
+    ) -> None:
+        """Duplicating the separator would move it outside the frame lookback."""
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.write('___' + 'a' * 40 + '___\\n')\n"
+                    "sys.stdout.write('    ordinary source one\\n')\n"
+                    "sys.stdout.write('    ordinary source two\\n')\n"
+                    "sys.stdout.write("
+                    "'    message = \"No space left on device\"\\n')\n"
+                    "sys.stdout.write('>       assert message\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                10,
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            "the separator must appear once within the frame lookback"
+        )
+
+    def test_a_chunk_boundary_does_not_create_an_expectation(self) -> None:
+        """``assert`` followed by ``ionError`` in the next chunk is one word."""
+        segments: list[str] = []
+        splitter = capture_mod._LineSplitter(segments.append)
+
+        splitter.feed("write failed: No space left on device assert")
+        splitter.feed("ionError\n")
+        splitter.finish()
+
+        assert any("No space left on device" in segment for segment in segments), (
+            f"the line must be published, got {segments!r}"
+        )
+
     def test_every_stdout_chunk_reaches_the_streaming_sink(
         self, tmp_path: Path
     ) -> None:

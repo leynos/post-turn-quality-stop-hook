@@ -200,6 +200,17 @@ def has_expectation_marker(text: str) -> bool:
     return _EXPECTATION.search(text) is not None
 
 
+def expectation_marker_end(text: str) -> int | None:
+    """Return the end offset of the first expectation marker, or ``None``.
+
+    A streaming scanner uses this to tell a marker that is followed by more
+    text from one that merely touches the end of the current chunk, which may
+    still be extended by the next chunk.
+    """
+    match = _EXPECTATION.search(text)
+    return None if match is None else match.end()
+
+
 def is_source_excerpt(text: str) -> bool:
     """Return whether text starts with a pytest source-excerpt marker."""
     return _SOURCE_EXCERPT.match(text) is not None
