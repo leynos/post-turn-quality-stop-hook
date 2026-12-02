@@ -57,6 +57,7 @@ check-fmt:
 
 lint:
 \t@printf '%s\\n' lint >> "$${RECIPE_LOG}"
+\t@if [ "$${MUTATE_WORKTREE:-0}" = "1" ]; then touch generated.txt; fi
 
 typecheck:
 \t@printf '%s\\n' typecheck >> "$${RECIPE_LOG}"
@@ -83,6 +84,23 @@ nixie:
 CONFIG = """\
 log_enabled = false
 gate_uncommitted_changes = false
+gate_unpushed_commits = false
+gate_pr_rebase = false
+"""
+
+#: Keep the uncommitted gate active while the two network-facing gates stay
+#: off, so a run can exercise snapshot reuse and invalidation.
+CONFIG_UNCOMMITTED = """\
+log_enabled = false
+gate_unpushed_commits = false
+gate_pr_rebase = false
+"""
+
+#: Skip the quality stage entirely, which leaves the discovery snapshot
+#: current for the uncommitted gate.
+CONFIG_QUALITY_OFF = """\
+log_enabled = false
+gate_quality_checks = false
 gate_unpushed_commits = false
 gate_pr_rebase = false
 """
@@ -173,7 +191,7 @@ def _build_repository(base: Path, *, large: bool) -> Path:
 class RunEnvironment:
     """The hermetic process environment for one hook invocation."""
 
-    def __init__(self, base: Path, repo: Path) -> None:
+    def __init__(self, base: Path, repo: Path, *, config_text: str = CONFIG) -> None:
         """Create wrappers, logs, configuration, and isolated state."""
         self.repo = repo
         self.bin_dir = base / "bin"
@@ -182,7 +200,7 @@ class RunEnvironment:
         self.make_log = base / "make-argv.jsonl"
         self.recipe_log = base / "recipes.txt"
         self.config = base / "config.toml"
-        self.config.write_text(CONFIG, encoding="utf-8")
+        self.config.write_text(config_text, encoding="utf-8")
         self.home = base / "home"
         self.home.mkdir()
         self.state_home = base / "state"
@@ -319,6 +337,15 @@ def _target_invocations(environment: RunEnvironment) -> list[str]:
         command[-1]
         for command in environment.make_commands()
         if command[:1] == ["--no-print-directory"]
+    ]
+
+
+def _untracked_queries(environment: RunEnvironment) -> list[list[str]]:
+    """Return every ``git ls-files --others`` invocation the run made."""
+    return [
+        command
+        for command in environment.git_commands()
+        if command[:2] == ["ls-files", "--others"]
     ]
 
 
@@ -471,4 +498,68 @@ class TestLargeRepositoryHook:
         )
         assert environment.recipes() == list(TARGET_ORDER), (
             f"expected every recipe to run, got {environment.recipes()!r}"
+        )
+
+    def test_a_quality_skip_reuses_the_discovery_snapshot(
+        self,
+        tmp_path: Path,
+        large_repository: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """No quality command ran, so one untracked query serves both stages.
+
+        The large fixture is dirty by construction, so the uncommitted gate
+        still blocks; the assertion is that it decided from the preparation
+        snapshot rather than asking Git again.
+        """
+        environment = RunEnvironment(
+            tmp_path, large_repository, config_text=CONFIG_QUALITY_OFF
+        )
+        environment.clear_logs()
+
+        rc = environment.run_hook()
+
+        payload = json.loads(capsys.readouterr().out)
+        assert rc == 0, f"a block exits zero, got {rc!r}"
+        assert payload["decision"] == "block", payload
+        assert environment.make_commands() == [], (
+            f"quality checks were disabled, got {environment.make_commands()!r}"
+        )
+        queries = _untracked_queries(environment)
+        assert len(queries) == 1, (
+            f"the gate must reuse the preparation snapshot, got {queries!r}"
+        )
+
+    def test_a_build_created_file_invalidates_the_discovery_snapshot(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A launched recipe forces a live query that sees its new file.
+
+        The checkout is clean before the run. Only ``lint`` creates
+        ``generated.txt``; a stale snapshot would report the tree clean and
+        pass, so the block and the second query prove the live check.
+        """
+        repo = _build_repository(tmp_path / "mutation", large=False)
+        environment = RunEnvironment(
+            tmp_path / "mutation-env", repo, config_text=CONFIG_UNCOMMITTED
+        )
+        environment.clear_logs()
+
+        rc = environment.run_hook(MUTATE_WORKTREE="1")
+
+        payload = json.loads(capsys.readouterr().out)
+        assert (repo / "generated.txt").exists(), (
+            "the lint recipe must have created the untracked file"
+        )
+        assert rc == 0, f"a block exits zero, got {rc!r}"
+        assert payload["decision"] == "block", payload
+        assert "Please commit outstanding changes" in payload["reason"], (
+            f"expected the uncommitted block, got {payload['reason']!r}"
+        )
+        queries = _untracked_queries(environment)
+        expected_queries = 2
+        assert len(queries) == expected_queries, (
+            f"preparation and the live gate must each query, got {queries!r}"
         )

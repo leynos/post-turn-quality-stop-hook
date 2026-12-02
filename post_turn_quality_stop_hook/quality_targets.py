@@ -24,7 +24,6 @@ from post_turn_quality_stop_hook.quality_policy import (
     MD_CATS,
     dedup_preserve_order,
     detect_categories,
-    select_targets,
     targets_for_categories,
 )
 from post_turn_quality_stop_hook.state import CategorySelection, TargetSelection
@@ -128,11 +127,16 @@ def enumerate_quality_targets(
         Present and missing targets, or an enumeration failure.
 
     """
-    match _enumerate_targets(stage).available:
+    enumeration = _enumerate_targets(stage)
+    match enumeration.available:
         case HookError() as error:
             return error
         case available:
-            present = select_targets(selection.categories, available)
+            # The selection already holds the combined request list, so
+            # filtering it avoids expanding the category lists a third time.
+            present = [
+                target for target in selection.targets_requested if target in available
+            ]
             code_requested, markdown_requested = _group_targets(selection)
             return TargetSelection(
                 targets_requested=selection.targets_requested,
@@ -153,4 +157,5 @@ def enumerate_quality_targets(
                 # code-only change would otherwise report a declared ``release``
                 # target as unavailable.
                 targets_available=tuple(sorted(available)),
+                enumeration_launched=enumeration.launched,
             )

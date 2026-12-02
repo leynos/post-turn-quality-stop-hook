@@ -294,19 +294,20 @@ class TestRunStopChecksQualityIntegration:
         result.unpushed.assert_not_called()
         result.rebase.assert_not_called()
 
-    def test_the_quality_gate_reports_the_commands_it_settled_on(self) -> None:
-        """The orchestrator receives the exact command results that ran.
+    def test_the_quality_gate_reports_the_evaluation_it_settled_on(self) -> None:
+        """The orchestrator receives the evaluation, including its mutation flag.
 
-        The callback carries an empty tuple when nothing ran, so the caller can
-        distinguish a skip from a build recipe that launched and may have
-        changed the worktree.
+        The flag is how the caller learns whether a build recipe or Netsuke
+        enumeration may have invalidated the preparation untracked snapshot.
         """
         observer = NullObserver(warn=no_warnings)
         state = state_mod.HookState(changed_files=("src/app.py",))
         options = state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
-        evaluation = state_mod.QualityEvaluation(commands=(_command(kind="code"),))
-        received: list[tuple[exec_mod.CommandResult, ...]] = []
+        evaluation = state_mod.QualityEvaluation(
+            commands=(_command(kind="code"),), worktree_may_have_changed=True
+        )
+        received: list[state_mod.QualityEvaluation] = []
         with (
             mock.patch.object(pipeline_mod, "select_build_driver", return_value=driver),
             mock.patch.object(
@@ -318,10 +319,11 @@ class TestRunStopChecksQualityIntegration:
                 REPO,
                 options,
                 observer=observer,
-                on_commands=received.append,
+                on_evaluation=received.append,
             )
 
         assert result is None, f"expected a passing gate but got {result!r}"
-        assert received == [evaluation.commands], (
-            f"the callback must receive the evaluation's commands, got {received!r}"
+        assert received == [evaluation], (
+            f"the callback must receive the evaluation, got {received!r}"
         )
+        assert received[0].worktree_may_have_changed is True

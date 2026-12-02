@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import typing as typ
 
+from post_turn_quality_stop_hook.capture import run as run_bounded
 from post_turn_quality_stop_hook.exhaustion import (
     classified_error as hook_error,
 )
@@ -17,7 +18,6 @@ from post_turn_quality_stop_hook.launch_status import LAUNCH_FAILURE_STATUS
 from post_turn_quality_stop_hook.process import (
     command_launched,
     is_executable_available,
-    run,
 )
 
 if typ.TYPE_CHECKING:
@@ -28,6 +28,11 @@ if typ.TYPE_CHECKING:
     from post_turn_quality_stop_hook.state import StopCheckOptions
 
 SUPPORTED_BUILD_DRIVERS = {"auto", "netsuke", "make"}
+
+#: Output retained from ``netsuke generate``. Target discovery is parsed as
+#: the manifest streams, so this budget covers the failure report and the
+#: evidence needed to classify it, not the manifest itself.
+_NETSUKE_ENUMERATION_OUTPUT_CHARS = 12000
 
 #: Fixed reasons recorded for a driver selected by configuration. The text is
 #: bounded and path-free, so a record never carries an executable path or an
@@ -179,6 +184,16 @@ def _split_make_target_words(target_list: str) -> set[str]:
     return targets
 
 
+def _collect_netsuke_targets(line: str, targets: set[str]) -> None:
+    """Add the explicit build targets one manifest line declares."""
+    if not line.startswith("build "):
+        return
+    outputs, _separator, _rule = line.removeprefix("build ").partition(":")
+    for output in outputs.split():
+        if not output.startswith(("$", "|")):
+            targets.add(output)
+
+
 def parse_netsuke_targets(manifest_stdout: str) -> set[str]:
     """Parse generated Ninja build edges from ``netsuke generate``.
 
@@ -195,13 +210,7 @@ def parse_netsuke_targets(manifest_stdout: str) -> set[str]:
     """
     targets: set[str] = set()
     for line in manifest_stdout.splitlines():
-        if not line.startswith("build "):
-            continue
-        outputs, _separator, _rule = line.removeprefix("build ").partition(":")
-        for output in outputs.split():
-            if output.startswith(("$", "|")):
-                continue
-            targets.add(output)
+        _collect_netsuke_targets(line, targets)
     return targets
 
 
@@ -258,14 +267,17 @@ def get_make_targets(repo: Path) -> TargetEnumeration:
     """
     makefile = repo / "Makefile"
     if not makefile.is_file():
-        return TargetEnumeration(available=frozenset())
+        return TargetEnumeration(available=frozenset(), launched=False)
     try:
-        return TargetEnumeration(available=frozenset(parse_makefile(makefile)))
+        return TargetEnumeration(
+            available=frozenset(parse_makefile(makefile)), launched=False
+        )
     except (OSError, UnicodeError) as exc:
         return TargetEnumeration(
             available=hook_error(
                 "get_make_targets", f"could not read {makefile}: {exc}"
-            )
+            ),
+            launched=False,
         )
 
 
@@ -304,8 +316,16 @@ def get_netsuke_targets(
         command that read them.
 
     """
+    targets: set[str] = set()
     try:
-        p = run([executable, "generate"], repo, environ=environ, home=home)
+        p = run_bounded(
+            [executable, "generate"],
+            repo,
+            _NETSUKE_ENUMERATION_OUTPUT_CHARS,
+            environ=environ,
+            home=home,
+            on_stdout_line=lambda line: _collect_netsuke_targets(line, targets),
+        )
     except FileNotFoundError:
         return TargetEnumeration(
             available=hook_error(
@@ -341,8 +361,14 @@ def get_netsuke_targets(
             launched=launched,
         )
 
+    # A stubbed runner in a test may not invoke the streaming callback. When the
+    # callback found nothing, parse the retained window so such a caller keeps
+    # working. A real stream with targets is trusted: the window is only a
+    # bounded subset, and parsing a truncated edge line could invent a target.
+    if not targets:
+        targets.update(parse_netsuke_targets(p.stdout))
     return TargetEnumeration(
-        available=frozenset(parse_netsuke_targets(p.stdout)), exit_status=0
+        available=frozenset(targets), exit_status=0, launched=launched
     )
 
 

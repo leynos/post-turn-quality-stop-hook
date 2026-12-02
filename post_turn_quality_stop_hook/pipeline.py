@@ -507,7 +507,7 @@ def run_quality_checks_if_needed(  # ruff:ignore[too-many-arguments]  # state, r
     options: StopCheckOptions,
     *,
     observer: PipelineObserver,
-    on_commands: cabc.Callable[[tuple[CommandResult, ...]], None] | None = None,
+    on_evaluation: cabc.Callable[[QualityEvaluation], None] | None = None,
 ) -> HookState | QualityStop | None:
     """Run quality checks when changed files select build targets.
 
@@ -524,11 +524,11 @@ def run_quality_checks_if_needed(  # ruff:ignore[too-many-arguments]  # state, r
         commands the stage runs. It is required, so no caller silently drops
         the gate outcome; a caller that does not observe passes a
         ``NullObserver``.
-    on_commands
-        Receives the command results the stage settled on, including an empty
-        tuple when nothing ran. The orchestrator uses it to learn whether a
-        build recipe launched before the uncommitted gate asks about the
-        worktree. ``None`` discards the results.
+    on_evaluation
+        Receives the evaluation the stage settled on. The orchestrator uses
+        its ``worktree_may_have_changed`` flag to decide whether the
+        preparation untracked snapshot is still usable at the uncommitted
+        gate. ``None`` discards the evaluation.
 
     Returns
     -------
@@ -594,8 +594,8 @@ def run_quality_checks_if_needed(  # ruff:ignore[too-many-arguments]  # state, r
                 observer=observer,
             )
             evaluation = evaluate_changes(stage, selection)
-            if on_commands is not None:
-                on_commands(evaluation.commands)
+            if on_evaluation is not None:
+                on_evaluation(evaluation)
             if evaluation.indeterminate:
                 # Disk exhaustion is not a verdict on the change: the stop is
                 # allowed with a notice instead of re-prompting the agent,
@@ -894,10 +894,10 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals]  # worki
 
     build_commands_launched = False
 
-    def _note_quality_commands(commands: tuple[CommandResult, ...]) -> None:
-        """Record whether a build recipe launched and may have changed the tree."""
+    def _note_quality_evaluation(evaluation: QualityEvaluation) -> None:
+        """Record whether evaluation may have changed the worktree."""
         nonlocal build_commands_launched
-        build_commands_launched = any(command.launched for command in commands)
+        build_commands_launched = evaluation.worktree_may_have_changed
 
     with observation.record_stage_start(observer, "quality_checks"):
         quality_report = run_quality_checks_if_needed(
@@ -905,7 +905,7 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals]  # worki
             repo,
             options,
             observer=observer,
-            on_commands=_note_quality_commands,
+            on_evaluation=_note_quality_evaluation,
         )
     match quality_report:
         case QualityStop(notice=notice):

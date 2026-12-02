@@ -125,15 +125,25 @@ def _completed(
 REPO = Path("/fake/repo")
 
 
-def _evaluation(*, blocked: bool = False) -> state_mod.QualityEvaluation:
-    """Build a passing or blocked quality evaluation for orchestration tests."""
+def _evaluation(
+    *, blocked: bool = False, worktree_may_have_changed: bool | None = None
+) -> state_mod.QualityEvaluation:
+    """Build a passing or blocked quality evaluation for orchestration tests.
+
+    Unless a caller overrides it, the flag follows the command results so the
+    helper describes a run whose launched build invalidates the preparation
+    snapshot.
+    """
     commands = (_command(exit_code=1),) if blocked else (_command(),)
+    if worktree_may_have_changed is None:
+        worktree_may_have_changed = any(command.launched for command in commands)
     return state_mod.QualityEvaluation(
         categories=frozenset({"code"}),
         build_driver="make",
         targets_requested=("check-fmt", "lint", "typecheck"),
         targets_present=("check-fmt", "lint", "typecheck"),
         commands=commands,
+        worktree_may_have_changed=worktree_may_have_changed,
     )
 
 
@@ -569,6 +579,30 @@ class TestRunStopChecksBranchStateGates:
         assert rc == 0, f"expected run_stop_checks rc 0 but got {rc!r}"
         assert mocks["uncommitted"].call_args.kwargs == {"untracked": None}, (
             "a launched build must force a live query, got "
+            f"{mocks['uncommitted'].call_args!r}"
+        )
+
+    def test_the_uncommitted_gate_asks_live_after_a_mutating_enumeration(
+        self,
+    ) -> None:
+        """A Netsuke enumeration can create files even with no build recipe.
+
+        ``netsuke generate`` is a command, so the evaluation's mutation flag
+        withholds the preparation snapshot even when the command tuple is
+        empty.
+        """
+        operations = FakeRepositoryOperations(
+            changed=("src/foo.py",), untracked=("new.py",)
+        )
+        evaluation = dataclasses.replace(
+            _evaluation(worktree_may_have_changed=True), commands=()
+        )
+
+        rc, _factory, mocks = self._run(operations, evaluation=evaluation)
+
+        assert rc == 0, f"expected run_stop_checks rc 0 but got {rc!r}"
+        assert mocks["uncommitted"].call_args.kwargs == {"untracked": None}, (
+            "a launched enumeration must force a live query, got "
             f"{mocks['uncommitted'].call_args!r}"
         )
 

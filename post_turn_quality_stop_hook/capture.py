@@ -26,7 +26,10 @@ import typing as typ
 
 from post_turn_quality_stop_hook.exhaustion import (
     is_exhaustion_candidate,
+    shows_disk_exhaustion,
+    shows_watch_limit,
     streams_report_exhaustion,
+    strip_ansi,
 )
 from post_turn_quality_stop_hook.process import (
     LaunchedProcess,
@@ -57,6 +60,11 @@ _EVIDENCE_WINDOW_AFTER = 8
 #: diagnostic forever must not turn evidence retention into the unbounded
 #: allocation the bounded window exists to remove.
 _EVIDENCE_LIMIT_CHARS = 1 << 20
+
+#: Characters repeated at the start of each continued segment of one very long
+#: line. Without the overlap, a diagnostic straddling a segment boundary would
+#: be split between two lines and neither would classify it.
+_LINE_OVERLAP_CHARS = 4096
 
 
 @dataclasses.dataclass(slots=True)
@@ -158,31 +166,23 @@ class _NewlineTranslator:
 class _LineSplitter:
     """Split streamed text into complete lines for evidence retention.
 
-    A line longer than the evidence budget is truncated for retention and the
-    rest of that line is discarded. This bounds memory even when a child
-    prints an adversarial single line, at the cost of losing evidence after
-    the first megabyte of that one line.
+    A line longer than the evidence budget is emitted in overlapping segments
+    instead of being discarded. The overlap keeps a phrase that straddles a
+    segment boundary whole in the following segment, so a diagnostic late in a
+    very long line is still classified while memory stays bounded.
     """
 
-    __slots__ = ("_discarding", "_partial", "_sink", "_size")
+    __slots__ = ("_partial", "_sink", "_size")
 
     def __init__(self, sink: cabc.Callable[[str], None]) -> None:
         """Store the line sink and start with no partial line."""
         self._sink = sink
         self._partial: list[str] = []
         self._size = 0
-        self._discarding = False
 
     def feed(self, text: str) -> None:
         """Split one normalized chunk and emit each complete line."""
         while text:
-            if self._discarding:
-                newline = text.find("\n")
-                if newline < 0:
-                    return
-                self._discarding = False
-                text = text[newline + 1 :]
-                continue
             newline = text.find("\n")
             if newline < 0:
                 self._append_partial(text)
@@ -194,18 +194,13 @@ class _LineSplitter:
             text = text[newline + 1 :]
 
     def _append_partial(self, text: str) -> None:
-        """Append to the unfinished line, trimming a line over the budget."""
-        room = _EVIDENCE_LIMIT_CHARS - self._size
-        if len(text) <= room:
-            self._partial.append(text)
-            self._size += len(text)
-            return
-        self._partial.append(text[:room])
-        line = "".join(self._partial)
-        self._partial.clear()
-        self._size = 0
-        self._sink(line)
-        self._discarding = True
+        """Append to the unfinished line, segmenting it over the budget."""
+        combined = "".join([*self._partial, text])
+        while len(combined) > _EVIDENCE_LIMIT_CHARS:
+            self._sink(combined[:_EVIDENCE_LIMIT_CHARS])
+            combined = combined[_EVIDENCE_LIMIT_CHARS - _LINE_OVERLAP_CHARS :]
+        self._partial = [combined] if combined else []
+        self._size = len(combined)
 
     def finish(self) -> None:
         """Emit a final line that arrived without a newline."""
@@ -217,29 +212,80 @@ class _LineSplitter:
         self._sink(line)
 
 
+class _LineWindow:
+    """Retain the first and last budgeted characters of a line stream."""
+
+    __slots__ = ("_head", "_head_size", "_limit", "_tail", "_tail_size")
+
+    def __init__(self, limit: int) -> None:
+        """Start with empty first and last budgets."""
+        self._limit = limit
+        self._head: list[str] = []
+        self._head_size = 0
+        self._tail: collections.deque[str] = collections.deque()
+        self._tail_size = 0
+
+    def append(self, line: str) -> None:
+        """Retain one line in the first or last budget."""
+        if self._head_size < self._limit:
+            room = self._limit - self._head_size
+            trimmed = line if len(line) + 1 <= room else line[: max(room - 1, 0)]
+            self._head.append(trimmed)
+            self._head_size += len(trimmed) + 1
+        self._tail.append(line)
+        self._tail_size += len(line) + 1
+        while self._tail_size > self._limit and len(self._tail) > 1:
+            removed = self._tail.popleft()
+            self._tail_size -= len(removed) + 1
+
+    def lines(self) -> list[str]:
+        """Return the retained first and last lines, in that order."""
+        return [*self._head, *self._tail]
+
+
 class _EvidenceBuffer:
     """Retain candidate lines and their surrounding context, bounded.
 
     A candidate is a line that could contribute to exhaustion classification.
     The lines around it are kept because the classifier reads traceback state,
-    pytest source blocks, and adjacent clauses. Once the retained text exceeds
-    the budget, oldest lines are dropped, so a child that repeats a candidate
-    diagnostic forever still costs a fixed amount of memory.
+    pytest source blocks, and adjacent clauses. A candidate that the classifier
+    itself accepts as exhaustion or watch-limit evidence goes into a separate
+    first-and-last window, so a genuine report near the start of a long stream
+    survives a later flood of candidates that expectation rules reject.
+    Traceback source lines are skipped as they stream, so a header is never
+    needed to exclude them.
     """
 
-    __slots__ = ("_keep_next", "_kept", "_limit", "_pending", "_size")
+    __slots__ = (
+        "_context",
+        "_in_traceback",
+        "_keep_next",
+        "_pending",
+        "_strong",
+    )
 
     def __init__(self, limit: int = _EVIDENCE_LIMIT_CHARS) -> None:
-        """Start with no retained lines."""
-        self._limit = limit
+        """Start with no retained lines and no traceback state."""
         self._pending: collections.deque[tuple[str, bool]] = collections.deque()
-        self._kept: collections.deque[str] = collections.deque()
-        self._size = 0
+        self._context = _LineWindow(limit)
+        self._strong = _LineWindow(limit)
         self._keep_next = 0
+        self._in_traceback = False
 
     def feed(self, line: str) -> None:
         """Accept one complete line and mark its context for retention."""
+        if "traceback (most recent call last)" in line.casefold():
+            self._in_traceback = True
+            return
+        if self._in_traceback:
+            if line[:1].isspace():
+                # An indented line after a traceback header is source code,
+                # which may quote the exhaustion phrase without reporting it.
+                return
+            self._in_traceback = False
         if is_exhaustion_candidate(line):
+            if shows_disk_exhaustion(line) or shows_watch_limit(line):
+                self._strong.append(line)
             for index in range(len(self._pending)):
                 text, _was_kept = self._pending[index]
                 self._pending[index] = (text, True)
@@ -256,45 +302,84 @@ class _EvidenceBuffer:
         while len(self._pending) > window:
             text, kept = self._pending.popleft()
             if kept:
-                self._append(text)
-
-    def _append(self, line: str) -> None:
-        """Retain one line, dropping the oldest when the budget is exceeded."""
-        self._kept.append(line)
-        self._size += len(line) + 1
-        while self._size > self._limit and len(self._kept) > 1:
-            removed = self._kept.popleft()
-            self._size -= len(removed) + 1
+                self._context.append(text)
 
     def result(self) -> str:
         """Flush the window and return the retained evidence text."""
         while self._pending:
             text, kept = self._pending.popleft()
             if kept:
-                self._append(text)
-        if not self._kept:
+                self._context.append(text)
+        lines = [*self._strong.lines(), *self._context.lines()]
+        if not lines:
             return ""
-        return "\n".join(self._kept) + "\n"
+        return "\n".join(lines) + "\n"
+
+
+class _AnsiStripper:
+    """Strip ANSI sequences from a stream split across arbitrary chunks.
+
+    A sequence can straddle a read boundary, so the suffix from the last
+    escape character is held until the next chunk or the end of the stream.
+    The output budget therefore applies to the same sanitized text the old
+    strip-then-truncate order produced, rather than to escape bytes.
+    """
+
+    __slots__ = ("_pending",)
+
+    def __init__(self) -> None:
+        """Start with no deferred escape sequence."""
+        self._pending = ""
+
+    def feed(self, text: str) -> str:
+        """Return the sanitized prefix and hold any trailing escape sequence."""
+        if not text:
+            return ""
+        buffered = self._pending + text
+        last_escape = buffered.rfind("\x1b")
+        if last_escape < 0:
+            self._pending = ""
+            return buffered
+        self._pending = buffered[last_escape:]
+        return strip_ansi(buffered[:last_escape])
+
+    def finish(self) -> str:
+        """Return the sanitized held suffix."""
+        pending, self._pending = self._pending, ""
+        return strip_ansi(pending)
 
 
 class _StreamSink:
-    """Feed one stream to both its bounded window and its evidence buffer."""
+    """Feed one stream to its bounded window, evidence buffer and line sink."""
 
-    __slots__ = ("_evidence", "_lines", "bounded")
+    __slots__ = ("_evidence", "_lines", "_on_line", "_stripper", "bounded")
 
-    def __init__(self, max_chars: int) -> None:
-        """Create the window and evidence retention for one stream."""
+    def __init__(
+        self,
+        max_chars: int,
+        on_line: cabc.Callable[[str], None] | None = None,
+    ) -> None:
+        """Create the window, evidence retention and optional line callback."""
         self.bounded = BoundedText(max_chars)
         self._evidence = _EvidenceBuffer()
-        self._lines = _LineSplitter(self._evidence.feed)
+        self._on_line = on_line
+        self._stripper = _AnsiStripper()
+        self._lines = _LineSplitter(self._handle_line)
+
+    def _handle_line(self, line: str) -> None:
+        """Publish one line to the optional parser and the evidence buffer."""
+        if self._on_line is not None:
+            self._on_line(line)
+        self._evidence.feed(line)
 
     def feed(self, text: str) -> None:
         """Accept one normalized chunk."""
-        self.bounded.feed(text)
+        self.bounded.feed(self._stripper.feed(text))
         self._lines.feed(text)
 
     def close(self) -> str:
         """Finish the final line and return the retained evidence."""
+        self.bounded.feed(self._stripper.finish())
         self._lines.finish()
         return self._evidence.result()
 
@@ -426,6 +511,7 @@ def run(  # ruff:ignore[too-many-arguments,too-many-locals]  # command, director
     environ: cabc.Mapping[str, str] | None = None,
     home: Path | None = None,
     errors: str = "replace",
+    on_stdout_line: cabc.Callable[[str], None] | None = None,
 ) -> CapturedProcess | LaunchedProcess:
     """Run a command with bounded output and return its retained streams.
 
@@ -455,6 +541,11 @@ def run(  # ruff:ignore[too-many-arguments,too-many-locals]  # command, director
         Decode error policy. Production uses ``"replace"``, matching
         ``process.run``; a test passes ``"strict"`` to exercise the failure
         path.
+    on_stdout_line
+        Optional sink for every complete standard-output line. It runs on the
+        reader thread, before the line reaches the evidence buffer, so a
+        streaming parser sees the full manifest while the retained window
+        stays bounded. ``None`` discards the lines after evidence retention.
 
     Returns
     -------
@@ -480,7 +571,7 @@ def run(  # ruff:ignore[too-many-arguments,too-many-locals]  # command, director
             raise
         return invalid_cwd
 
-    stdout_sink = _StreamSink(max_chars)
+    stdout_sink = _StreamSink(max_chars, on_stdout_line)
     stderr_sink = _StreamSink(max_chars)
     failures: list[BaseException] = []
     readers = _start_readers(

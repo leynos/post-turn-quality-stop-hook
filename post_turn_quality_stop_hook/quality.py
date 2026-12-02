@@ -107,6 +107,10 @@ def evaluate_changes(
                 targets_present=targets.targets_present,
                 targets_skipped=targets.targets_skipped,
                 commands=commands,
+                # A Netsuke enumeration is a command too, and it can create
+                # worktree files even when no target is selected to run.
+                worktree_may_have_changed=targets.enumeration_launched
+                or any(command.launched for command in commands),
             )
 
 

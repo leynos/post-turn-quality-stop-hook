@@ -157,13 +157,20 @@ or writes standard output on its own:
   retains only the window `execution.truncate` reads. The accumulator keeps the
   full text until it exceeds twice the configured limit, then the first and last
   `max_chars` characters. That window is not the full text, but truncating it
-  produces exactly the result of truncating the full text. Candidate evidence
-  lines and their surrounding context are retained in a separate bounded
-  buffer, so a disk-exhaustion report in the dropped middle still classifies
-  the failure. A line carrying an escape sequence is tested in both its raw and
-  ANSI-stripped forms, because an escape inside the phrase splits the raw
-  match. Git and other parsing consumers keep `process.run`'s full capture; only
-  `execution.run_build_targets` uses the bounded runner.
+  produces exactly the result of truncating the full text; ANSI stripping
+  happens before the window, so escape sequences cannot consume the budget.
+  Candidate evidence lines and their surrounding context are retained in a
+  separate bounded buffer, so a disk-exhaustion report in the dropped middle
+  still classifies the failure. A candidate the classifier accepts as genuine
+  exhaustion or watch-limit evidence also enters a first-and-last window, so an
+  early report survives a later flood of candidates that expectation rules
+  reject. Traceback state is tracked as lines stream, and an oversized line is
+  segmented with an overlap rather than discarded, so neither a deep source
+  excerpt nor a diagnostic late in one line is lost. A line carrying an escape
+  sequence is tested in both its raw and ANSI-stripped forms, because an escape
+  inside the phrase splits the raw match. Git and other parsing consumers keep
+  `process.run`'s full capture; `execution.run_build_targets` and the Netsuke
+  target reader use the bounded runner.
 - `git.py` reads repository state and performs fetch and ref operations, and
   its `FetchObserver` protocol lets a caller observe only fetches that really
   start. `head_commit` reads the commit a record reports. The location split
@@ -399,14 +406,18 @@ without changing the port, and no gate has to know the path exists.
 The changed-path answer carries the untracked subset as well as the union.
 `git.discover_changed_files` returns a frozen `ChangedFiles`, the adapter
 forwards the pair as `ChangedPaths`, and preparation stores the untracked list
-on `HookState`. `run_quality_checks_if_needed` reports whether a build recipe
-actually launched through its `on_commands` callback. When none launched, the
-uncommitted gate receives the preparation snapshot and
-`git.has_uncommitted_changes` answers the untracked question from it instead of
-running another `ls-files`. A launched recipe withholds the snapshot, because
-it may have created or removed a worktree file, so the gate asks the live
-worktree. The two quiet diffs still run first and short-circuit on dirtiness,
-and a diff failure remains the unknown answer rather than a definite clean.
+on `HookState`. `run_quality_checks_if_needed` reports the settled
+`QualityEvaluation` through its `on_evaluation` callback. Its
+`worktree_may_have_changed` flag covers a launched build recipe and a launched
+Netsuke `generate` enumeration. When it is false, the uncommitted gate receives
+the preparation snapshot and `git.has_uncommitted_changes` answers the
+untracked question from it instead of running another `ls-files`. A launched
+command withholds the snapshot, because it may have created or removed a
+worktree file, so the gate asks the live worktree. The two quiet diffs still
+run first and short-circuit on dirtiness, and a diff failure remains the
+unknown answer rather than a definite clean. The reuse assumes no external
+process creates a file between preparation and the gate; that is the
+performance trade-off the issue requested in place of the duplicate query.
 
 `tests/test_repository_port.py` checks delegation, bound-root arguments, and
 error pass-through against a real feature-branch checkout. The gate and
@@ -509,8 +520,11 @@ disables the probe. `StopCheckOptions.temp_dirs` carries the directories
 `capture.run` classifies a non-zero exit while it drains the command, matching
 both the raw and ANSI-stripped evidence, so neither the streaming window nor
 ANSI stripping can hide the evidence. It retains each candidate line with its
-surrounding context in a bounded buffer, which is why a report in the dropped
-middle of a large stream still classifies. The result travels to
+surrounding context in a bounded buffer, and lines the classifier accepts on
+their own enter a separate first-and-last window. A report in the dropped
+middle of a large stream, or an early report followed by a long candidate
+flood, therefore still classifies. Traceback source lines are skipped as they
+stream rather than through a fixed lookback. The result travels to
 `execution.run_build_targets` through `CapturedProcess.disk_exhausted` and is
 recorded in `CommandResult.disk_exhausted`. A zero exit, the empty-target
 sentinel, and a missing executable are never marked. The pattern is applied to
@@ -700,13 +714,17 @@ A target enumeration returns a `TargetEnumeration`: the declared targets or the
 `HookError` that prevented reading them, together with the enumerating
 command's own exit status. `netsuke generate` carries the status its child
 returned, or the shared launch-failure value when the executable could not be
-started; a Makefile read runs no command and records none. `evaluate_changes`
-reports one warning for a quality-gate failure through the run's
-`PipelineObserver`, and `pr_rebase_check` reports its optional rebase hint the
-same way: neither unit writes the standard-library logger. Quality execution
-also emits the existing structured block reason. If enumeration fails while
-preparing that rebase hint, the hook keeps the rebase response and omits the
-unverified typecheck hint.
+started; a Makefile read runs no command and records none. A Netsuke manifest
+is parsed line by line through the bounded capture runner, so every declared
+target is discovered while the retained failure report stays within the
+enumeration budget. Because that command can create worktree files, a launched
+enumeration marks the evaluation as possibly having changed the worktree, just
+as a build recipe does. `evaluate_changes` reports one warning for a
+quality-gate failure through the run's `PipelineObserver`, and
+`pr_rebase_check` reports its optional rebase hint the same way: neither unit
+writes the standard-library logger. Quality execution also emits the existing
+structured block reason. If enumeration fails while preparing that rebase hint,
+the hook keeps the rebase response and omits the unverified typecheck hint.
 
 Keep new driver support inside that boundary. Avoid spreading driver-specific
 conditionals across the stop-check pipeline.
@@ -728,9 +746,14 @@ sees a `PATH` that describes the same home its own `HOME` does; a caller that
 supplies no snapshot keeps the live home. A private `_enriched_path` memoizes
 the result on the raw `PATH` and home. Both are inputs the caller controls, so
 a changed snapshot computes its own answer, while repeated probes within one
-invocation skip the filesystem checks. The cache is cleared before and after
-each test by an autouse fixture in `tests/conftest.py`, which keeps a test that
-creates a tool directory independent of test order.
+invocation skip the filesystem checks. The cache assumes a user-scoped tool
+directory is not created or removed mid-invocation; a build that installs a
+tool into `~/.local/bin` during the same run is not observed by a later probe.
+The trade-off is deliberate: the ticket asked for memoized environment
+construction, and the hook's own tool directories are stable for one stop. The
+cache is cleared before and after each test by an autouse fixture in
+`tests/conftest.py`, which keeps a test that creates a tool directory
+independent of test order.
 
 `StopCheckOptions.environ` carries the snapshot `parse_env` read. Driver
 discovery, Netsuke target enumeration, and every build command run with it, so a
@@ -1153,19 +1176,23 @@ The tests cover:
 - a property test in `tests/test_capture.py` proving that truncating the
   bounded window equals truncating the full text, plus real-child cases for
   both streams, deadlock resistance, invalid working directories, missing
-  executables, decode errors raised after the child exits, middle-of-stream
-  exhaustion evidence, and a `tracemalloc` ceiling far below a twenty-megabyte
-  stream,
+  executables, decode errors raised after the child exits, ANSI stripping
+  before the budget, middle-of-stream and late-in-one-line exhaustion evidence,
+  an early report surviving a candidate flood, traceback source exclusion, the
+  streaming line sink, and a `tracemalloc` ceiling far below a twenty-megabyte
+  stream measured in a fresh interpreter,
 - hermetic large-repository coverage in `tests/test_large_repo.py`: a
   thousand-file feature branch runs the real hook in-process against argv
   wrappers for Git and Make, asserting one ordered invocation per declared
   target, no changed file names in the build argv, a Git-query count that does
   not grow with the change set, the bounded file summary and Markdown execution
   after a code failure, and a fenced output block bounded by
-  `POST_TURN_MAX_OUTPUT_CHARS`. The wrappers log outside the worktree, the
-  three branch gates are disabled by an external TOML override, and the test
-  asserts no elapsed time, so it stays well inside the thirty-second pytest
-  timeout.
+  `POST_TURN_MAX_OUTPUT_CHARS`. The main fixture disables the three branch
+  gates through an external TOML override; further cases enable the uncommitted
+  gate and prove it makes one untracked query when quality is skipped, and a
+  second live query after a recipe creates a file. The wrappers log outside the
+  worktree, and the tests assert no elapsed time, so they stay well inside the
+  thirty-second pytest timeout.
 - the decision-log domain import boundary in a fresh interpreter, proving
   importing `decision_log.log` and `decision_log.policy` loads neither the Git
   queries nor the storage adapters,

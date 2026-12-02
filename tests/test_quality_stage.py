@@ -146,47 +146,84 @@ class TestQualityUnits:
     def test_select_categories_expands_each_group_once(self) -> None:
         """One selection expands its code and Markdown groups exactly once.
 
-        Later consumers read the stored groups instead of expanding the
-        category lists again, so enumeration adds no repetitions of work the
-        selection already did.
+        Both the alias in ``quality_targets`` and the policy function itself
+        are instrumented, so a consumer that expands through either path is
+        counted. Enumeration must add no expansions at all.
         """
-        with mock.patch.object(
-            quality_targets_mod,
-            "targets_for_categories",
-            wraps=policy_mod.targets_for_categories,
-        ) as expand:
+        expansions: list[set[str] | None] = []
+        real_expand = policy_mod.targets_for_categories
+
+        def count_expansion(
+            categories: set[str], *, include: set[str] | None = None
+        ) -> list[str]:
+            """Record one expansion and return the real policy answer."""
+            expansions.append(include)
+            return real_expand(categories, include=include)
+
+        with (
+            mock.patch.object(
+                quality_targets_mod,
+                "targets_for_categories",
+                side_effect=count_expansion,
+            ),
+            mock.patch.object(
+                policy_mod, "targets_for_categories", side_effect=count_expansion
+            ),
+        ):
             selection = quality_mod.select_categories((
                 "src/app.py",
                 "docs/users-guide.md",
             ))
 
-        assert expand.call_count == _EXPECTED_GROUP_EXPANSIONS, (
-            f"expected one expansion per group, got {expand.call_count}"
+        assert len(expansions) == _EXPECTED_GROUP_EXPANSIONS, (
+            f"expected one expansion per group, got {expansions!r}"
         )
         stage = _stage(
-            enumerate_targets=lambda _repo, _driver: enumerated({
-                "check-fmt",
-                "lint",
-                "typecheck",
-                "markdownlint",
-                "nixie",
-            })
+            enumerate_targets=lambda _repo, _driver: enumerated(
+                {
+                    "check-fmt",
+                    "lint",
+                    "typecheck",
+                    "markdownlint",
+                    "nixie",
+                },
+                launched=False,
+            )
         )
+        expansions.clear()
 
-        with mock.patch.object(
-            quality_targets_mod,
-            "targets_for_categories",
-            wraps=policy_mod.targets_for_categories,
-        ) as enum_expand:
+        with (
+            mock.patch.object(
+                quality_targets_mod,
+                "targets_for_categories",
+                side_effect=count_expansion,
+            ),
+            mock.patch.object(
+                policy_mod, "targets_for_categories", side_effect=count_expansion
+            ),
+        ):
             targets = quality_mod.enumerate_quality_targets(stage, selection)
 
-        assert enum_expand.call_count == 0, (
+        assert expansions == [], (
             "enumeration must reuse the selection's groups, but expanded "
-            f"{enum_expand.call_count} more time(s)"
+            f"for {expansions!r}"
         )
         assert isinstance(targets, state_mod.TargetSelection)
         assert targets.code_targets == ("check-fmt", "lint", "typecheck")
         assert targets.markdown_targets == ("markdownlint", "nixie")
+        assert targets.enumeration_launched is False
+
+    def test_a_launched_enumeration_is_recorded(self) -> None:
+        """A target read that started a command is reported to the caller."""
+        selection = quality_mod.select_categories(("src/app.py",))
+        stage = _stage(
+            enumerate_targets=lambda _repo, _driver: enumerated({"lint"}, launched=True)
+        )
+
+        targets = quality_mod.enumerate_quality_targets(stage, selection)
+
+        assert isinstance(targets, state_mod.TargetSelection)
+        assert targets.enumeration_launched is True
 
     def test_overlapping_category_mappings_keep_group_membership(self) -> None:
         """A target declared by both categories stays in both groups.
@@ -252,10 +289,13 @@ class TestQualityUnits:
             ),
         )
         stage = _stage(
-            enumerate_targets=lambda _repo, _driver: enumerated({
-                "check-fmt",
-                "markdownlint",
-            })
+            enumerate_targets=lambda _repo, _driver: enumerated(
+                {
+                    "check-fmt",
+                    "markdownlint",
+                },
+                launched=False,
+            )
         )
         targets = quality_mod.enumerate_quality_targets(stage, selection)
 

@@ -370,8 +370,11 @@ full_name = [
   "post_turn_quality_stop_hook.capture._LineSplitter.finish",
   "post_turn_quality_stop_hook.capture._EvidenceBuffer.feed",
   "post_turn_quality_stop_hook.capture._EvidenceBuffer._evict_old_pending",
-  "post_turn_quality_stop_hook.capture._EvidenceBuffer._append",
   "post_turn_quality_stop_hook.capture._EvidenceBuffer.result",
+  "post_turn_quality_stop_hook.capture._LineWindow.append",
+  "post_turn_quality_stop_hook.capture._LineWindow.lines",
+  "post_turn_quality_stop_hook.capture._AnsiStripper.feed",
+  "post_turn_quality_stop_hook.capture._AnsiStripper.finish",
 ]
 path = "post_turn_quality_stop_hook/capture.py"
 reason = """
@@ -382,6 +385,23 @@ through `__slots__`, so it sees no static caller for these methods. The runtime
 seams are exercised by `tests/test_capture.py::TestBoundedText`,
 `tests/test_capture.py::TestCapturedRun` and
 `tests/test_capture.py::TestEvidenceCandidate`.
+"""
+
+# ``select_targets`` is the public combined rule retained by the issue's
+# design: enumeration now filters the stored request list so it does not
+# expand the categories again, but direct callers and the policy tests still
+# use this rule.
+[[tool.skylos.dead_code.entrypoints]]
+type = "function"
+full_name = ["post_turn_quality_stop_hook.quality_policy.select_targets"]
+path = "post_turn_quality_stop_hook/quality_policy.py"
+reason = """
+`enumerate_quality_targets` filters the selection's stored request list, so
+this public helper no longer has a production caller. It remains the documented
+combined rule for direct callers and is exercised by
+`tests/test_execution.py::TestTargetsForCategories::test_select_targets_filters_missing_targets`.
+Removing it would break that public surface for a dead-code scan result, so the
+rule names it exactly instead.
 """
 
 [tool.skylos.whitelist]

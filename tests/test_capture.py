@@ -92,6 +92,28 @@ class TestBoundedText:
         assert accumulator.text == "abcde" + "qrstu"
 
 
+class TestAnsiStripper:
+    """ANSI sequences split across chunks are stripped without leaking text."""
+
+    def test_a_sequence_split_between_chunks_is_held(self) -> None:
+        """The incomplete suffix waits for the chunk that completes it."""
+        stripper = capture_mod._AnsiStripper()
+
+        first = stripper.feed("red\x1b[3")
+        second = stripper.feed("1mtext\x1b[0m")
+
+        assert first == "red"
+        assert second == "text"
+        assert stripper.finish() == ""
+
+    def test_a_sequence_at_the_end_is_stripped_at_finish(self) -> None:
+        """The held suffix is sanitized when the stream ends."""
+        stripper = capture_mod._AnsiStripper()
+
+        assert stripper.feed("text\x1b[0m") == "text"
+        assert stripper.finish() == ""
+
+
 class TestCapturedRun:
     """Real children exercise the threaded runner and its contracts."""
 
@@ -294,6 +316,135 @@ class TestCapturedRun:
 
         assert result.disk_exhausted is False, (
             "a pytest source excerpt quoting the phrase is not disk exhaustion"
+        )
+
+    def test_the_output_budget_applies_after_ansi_stripping(
+        self, tmp_path: Path
+    ) -> None:
+        """A short error surrounded by colour still reaches the window.
+
+        The old capture stripped before truncating. Applying the budget to raw
+        text would let escape sequences consume the whole window and hide the
+        error the base revision reported.
+        """
+        result = capture_mod.run(
+            _python(
+                "import sys\n"
+                "sys.stdout.buffer.write(b'\\x1b[31m' * 5000)\n"
+                "sys.stdout.buffer.write(b'error: boom\\n')\n"
+                "sys.stdout.buffer.write(b'\\x1b[0m' * 5000)\n"
+                "sys.exit(1)\n"
+            ),
+            tmp_path,
+            100,
+        )
+
+        assert "error: boom" in result.stdout, (
+            f"the sanitized error must survive the budget, got {result.stdout!r}"
+        )
+
+    def test_a_traceback_source_line_deep_in_the_stream_is_not_evidence(
+        self, tmp_path: Path
+    ) -> None:
+        """The streaming classifier skips indented source after a traceback.
+
+        The header can be more than one context window away from the quoted
+        phrase, so the scanner tracks traceback state instead of relying on a
+        fixed number of preceding lines.
+        """
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.write('Traceback (most recent call last):\\n')\n"
+                    "for index in range(60):\n"
+                    "    sys.stdout.write("
+                    "'    line %d: No space left on device\\n' % index)\n"
+                    "sys.stdout.write(\"NameError: name 'x' is not defined\\n\")\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                100,
+            ),
+        )
+
+        assert result.disk_exhausted is False, (
+            "an indented traceback source line is not a disk report"
+        )
+
+    def test_evidence_late_in_one_very_long_line_is_retained(
+        self, tmp_path: Path
+    ) -> None:
+        """Segmenting an oversized line must not discard its later evidence.
+
+        The phrase sits after the first evidence-limit characters of a single
+        line, where discarding the remainder would lose it.
+        """
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.write('x' * (1 << 20))\n"
+                    "sys.stdout.write('No space left on device')\n"
+                    "sys.stdout.write('x' * (1 << 20))\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                100,
+            ),
+        )
+
+        assert result.disk_exhausted is True, (
+            "a report after the first evidence segment must still classify"
+        )
+
+    def test_an_early_report_survives_a_later_candidate_flood(
+        self, tmp_path: Path
+    ) -> None:
+        """Evidence retention keeps the first budget as well as the last.
+
+        Later expectation lines are candidates the classifier rejects. If the
+        rolling buffer dropped the early genuine report, the failure would no
+        longer be classified as disk exhaustion.
+        """
+        result = typ.cast(
+            "capture_mod.CapturedProcess",
+            capture_mod.run(
+                _python(
+                    "import sys\n"
+                    "sys.stdout.write('write failed: No space left on device\\n')\n"
+                    "for _ in range(60000):\n"
+                    "    sys.stdout.write('assert error: ENOSPC\\n')\n"
+                    "sys.exit(1)\n"
+                ),
+                tmp_path,
+                100,
+            ),
+        )
+
+        assert result.disk_exhausted is True, (
+            "the early write failure must survive the later expectation flood"
+        )
+
+    def test_every_stdout_line_reaches_the_streaming_sink(self, tmp_path: Path) -> None:
+        """A parser callback sees complete lines as the child writes them."""
+        collected: list[str] = []
+
+        capture_mod.run(
+            _python(
+                "import sys; "
+                "print('build check-fmt: phony'); "
+                "print('build lint: phony')"
+            ),
+            tmp_path,
+            100,
+            on_stdout_line=collected.append,
+        )
+
+        assert collected == ["build check-fmt: phony", "build lint: phony"], (
+            f"expected every complete line, got {collected!r}"
         )
 
     def test_newlines_are_translated_like_text_mode(self, tmp_path: Path) -> None:

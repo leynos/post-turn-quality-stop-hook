@@ -368,6 +368,11 @@ class TargetSelection:
         ``targets_present`` would report selected availability instead. The
         field is kept apart from ``targets_present``, which stays the list the
         run selects from and executes.
+    enumeration_launched
+        Whether reading the driver's targets started a command. Netsuke runs
+        ``netsuke generate``, which can create worktree files, so a launched
+        enumeration invalidates a preparation-time untracked snapshot just as
+        a build recipe does.
 
     """
 
@@ -377,6 +382,7 @@ class TargetSelection:
     code_targets: tuple[str, ...] = ()
     markdown_targets: tuple[str, ...] = ()
     targets_available: tuple[str, ...] = ()
+    enumeration_launched: bool = False
 
 
 @dataclasses.dataclass(slots=True, frozen=True)
@@ -399,6 +405,11 @@ class QualityEvaluation:
         Command results captured while running the target groups.
     error
         Failure encountered before or during execution.
+    worktree_may_have_changed
+        Whether any command that started during evaluation could have created
+        or removed a worktree file. This covers build recipes and a Netsuke
+        ``generate`` enumeration. When false, a preparation-time untracked
+        snapshot is still usable.
 
     """
 
@@ -409,6 +420,7 @@ class QualityEvaluation:
     targets_skipped: tuple[str, ...] = ()
     commands: tuple[CommandResult, ...] = ()
     error: HookError | None = None
+    worktree_may_have_changed: bool = False
 
     @property
     def failures(self) -> tuple[CommandResult | HookError, ...]:

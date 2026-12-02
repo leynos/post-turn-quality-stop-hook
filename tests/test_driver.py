@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
+import sys
 from pathlib import Path
 from unittest import mock
 
@@ -109,7 +110,7 @@ class TestGetMakeTargets:
     ) -> None:
         """Make target enumeration reads Makefile text directly."""
         (tmp_path / "Makefile").write_text("check-fmt:\nlint:\n", encoding="utf-8")
-        with mock.patch.object(driver_mod, "run") as mock_run:
+        with mock.patch.object(driver_mod, "run_bounded") as mock_run:
             enumeration = driver_mod.get_make_targets(tmp_path)
         assert enumeration.available == {"check-fmt", "lint"}, (
             f"expected the declared targets but got {enumeration.available!r}"
@@ -139,7 +140,7 @@ class TestGetMakeTargets:
             encoding="utf-8",
         )
 
-        with mock.patch.object(driver_mod, "run") as mock_run:
+        with mock.patch.object(driver_mod, "run_bounded") as mock_run:
             enumeration = driver_mod.get_make_targets(tmp_path)
 
         targets = enumeration.available
@@ -201,12 +202,45 @@ class TestGetMakeTargets:
 # ---------------------------------------------------------------------------
 
 
+#: Targets a generated manifest in the streaming test declares.
+_MANIFEST_TARGET_COUNT = 20000
+
+
 class TestGetNetsukeTargets:
     """Tests for get_netsuke_targets()."""
 
+    def test_a_large_manifest_is_parsed_while_the_window_stays_bounded(
+        self, tmp_path: Path
+    ) -> None:
+        """Streaming discovery sees every line of a manifest over the budget.
+
+        The retained window is far smaller than this manifest. Parsing the
+        window alone would lose targets; the line callback must see them all.
+        """
+        script = tmp_path / "netsuke"
+        script.write_text(
+            f"""\
+#!{sys.executable}
+import sys
+
+for index in range({_MANIFEST_TARGET_COUNT}):
+    sys.stdout.write(f"build target{{index}}: phony\\n")
+""",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+
+        enumeration = driver_mod.get_netsuke_targets(tmp_path, str(script))
+
+        assert isinstance(enumeration.available, frozenset)
+        assert len(enumeration.available) == _MANIFEST_TARGET_COUNT, (
+            f"expected every streamed target, got {len(enumeration.available)}"
+        )
+        assert enumeration.launched is True
+
     def test_returns_targets(self) -> None:
         """Successful netsuke generate call -> parsed target set."""
-        with mock.patch.object(driver_mod, "run") as mock_run:
+        with mock.patch.object(driver_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(
                 0,
                 stdout="\n".join([
@@ -223,12 +257,17 @@ class TestGetNetsukeTargets:
             f"expected a successful status but got {enumeration.exit_status!r}"
         )
         mock_run.assert_called_once_with(
-            ["netsuke", "generate"], REPO, environ=None, home=None
+            ["netsuke", "generate"],
+            REPO,
+            driver_mod._NETSUKE_ENUMERATION_OUTPUT_CHARS,
+            environ=None,
+            home=None,
+            on_stdout_line=mock.ANY,
         )
 
     def test_returns_error_on_failure(self) -> None:
         """Non-zero exit from netsuke -> error message."""
-        with mock.patch.object(driver_mod, "run") as mock_run:
+        with mock.patch.object(driver_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(1, stderr="netsuke: not found")
             enumeration = driver_mod.get_netsuke_targets(REPO)
         targets = enumeration.available
@@ -242,12 +281,17 @@ class TestGetNetsukeTargets:
             "the record must carry the status the child itself returned"
         )
         mock_run.assert_called_once_with(
-            ["netsuke", "generate"], REPO, environ=None, home=None
+            ["netsuke", "generate"],
+            REPO,
+            driver_mod._NETSUKE_ENUMERATION_OUTPUT_CHARS,
+            environ=None,
+            home=None,
+            on_stdout_line=mock.ANY,
         )
 
     def test_a_coloured_watch_limit_is_not_disk_exhaustion(self) -> None:
         """An escape inside the watch phrase does not hide the watch limit."""
-        with mock.patch.object(driver_mod, "run") as mock_run:
+        with mock.patch.object(driver_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(
                 1,
                 stderr=(
@@ -265,7 +309,7 @@ class TestGetNetsukeTargets:
 
     def test_a_coloured_disk_phrase_is_disk_exhaustion(self) -> None:
         """An escape inside the disk phrase is stripped before matching."""
-        with mock.patch.object(driver_mod, "run") as mock_run:
+        with mock.patch.object(driver_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(
                 1,
                 stderr=("write failed: No space left on \x1b[31mdevice\x1b[0m"),
@@ -282,7 +326,7 @@ class TestGetNetsukeTargets:
         """FileNotFoundError -> error message, no targets."""
         with mock.patch.object(
             driver_mod,
-            "run",
+            "run_bounded",
             side_effect=FileNotFoundError(2, "No such file or directory", "netsuke"),
         ):
             enumeration = driver_mod.get_netsuke_targets(REPO)
@@ -301,7 +345,7 @@ class TestGetNetsukeTargets:
         """PermissionError -> error message, no targets, launch-failure status."""
         with mock.patch.object(
             driver_mod,
-            "run",
+            "run_bounded",
             side_effect=PermissionError(13, "Permission denied", "netsuke"),
         ):
             enumeration = driver_mod.get_netsuke_targets(REPO)
@@ -328,7 +372,7 @@ class TestGetNetsukeTargets:
         result and the message names the file that failed.
         """
         launch_error = OSError(8, "Exec format error", "netsuke")
-        with mock.patch.object(driver_mod, "run", side_effect=launch_error):
+        with mock.patch.object(driver_mod, "run_bounded", side_effect=launch_error):
             enumeration = driver_mod.get_netsuke_targets(REPO)
 
         targets = enumeration.available
@@ -346,7 +390,7 @@ class TestGetNetsukeTargets:
     def test_a_working_directory_failure_names_the_directory(self) -> None:
         """A refused working directory is named instead of the executable."""
         launch_error = PermissionError(13, "Permission denied", str(REPO))
-        with mock.patch.object(driver_mod, "run", side_effect=launch_error):
+        with mock.patch.object(driver_mod, "run_bounded", side_effect=launch_error):
             enumeration = driver_mod.get_netsuke_targets(REPO)
 
         targets = enumeration.available
@@ -620,12 +664,17 @@ class TestInvocationEnvironment:
     ) -> None:
         """Enumeration passes the snapshot on, so probe and launch agree."""
         captured = {"PATH": "/captured/bin", "HOME": "/captured/home"}
-        with mock.patch.object(driver_mod, "run") as mock_run:
+        with mock.patch.object(driver_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(0, stdout="build lint: phony\n")
             driver_mod.get_netsuke_targets(REPO, environ=captured)
 
         mock_run.assert_called_once_with(
-            ["netsuke", "generate"], REPO, environ=captured, home=None
+            ["netsuke", "generate"],
+            REPO,
+            driver_mod._NETSUKE_ENUMERATION_OUTPUT_CHARS,
+            environ=captured,
+            home=None,
+            on_stdout_line=mock.ANY,
         )
 
 
