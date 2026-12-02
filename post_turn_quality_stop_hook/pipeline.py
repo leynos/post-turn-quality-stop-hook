@@ -298,15 +298,22 @@ def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals,t
     state = dataclasses.replace(state, base_commit=base_commit)
 
     operations = repository_operations_for(repo)
-    files, err = operations.changed_paths_since(base_commit)
-    if files is None:
+    paths, err = operations.changed_paths_since(base_commit)
+    if paths is None:
         return _blocked_preparation(
             state,
             err or HookError("changed_files", "changed files unavailable"),
             reason="could not list changed files",
             repo=repo,
         )
-    state = dataclasses.replace(state, changed_files=tuple(files))
+    # Keep the untracked subset with the union. The uncommitted gate may
+    # answer its untracked question from it, but only while no build recipe
+    # has had a chance to change the worktree.
+    state = dataclasses.replace(
+        state,
+        changed_files=paths.changed,
+        untracked_files=paths.untracked,
+    )
 
     return PreparationReady(state=state, repo=repo)
 
@@ -494,12 +501,13 @@ def _failed_groups(evaluation: QualityEvaluation) -> tuple[str, ...]:
     return tuple(groups)
 
 
-def run_quality_checks_if_needed(
+def run_quality_checks_if_needed(  # ruff:ignore[too-many-arguments]  # state, repository, options, observer and the command callback are distinct inputs.
     state: HookState,
     repo: Path,
     options: StopCheckOptions,
     *,
     observer: PipelineObserver,
+    on_commands: cabc.Callable[[tuple[CommandResult, ...]], None] | None = None,
 ) -> HookState | QualityStop | None:
     """Run quality checks when changed files select build targets.
 
@@ -516,6 +524,11 @@ def run_quality_checks_if_needed(
         commands the stage runs. It is required, so no caller silently drops
         the gate outcome; a caller that does not observe passes a
         ``NullObserver``.
+    on_commands
+        Receives the command results the stage settled on, including an empty
+        tuple when nothing ran. The orchestrator uses it to learn whether a
+        build recipe launched before the uncommitted gate asks about the
+        worktree. ``None`` discards the results.
 
     Returns
     -------
@@ -581,6 +594,8 @@ def run_quality_checks_if_needed(
                 observer=observer,
             )
             evaluation = evaluate_changes(stage, selection)
+            if on_commands is not None:
+                on_commands(evaluation.commands)
             if evaluation.indeterminate:
                 # Disk exhaustion is not a verdict on the change: the stop is
                 # allowed with a notice instead of re-prompting the agent,
@@ -681,6 +696,7 @@ def run_branch_state_gates(  # ruff:ignore[too-many-arguments]  # repo, state, o
     observer: PipelineObserver,
     ports: BranchGatePorts,
     repository: RepositoryOperations,
+    untracked: tuple[str, ...] | None = None,
 ) -> int:
     """Run branch-state gates in precedence order.
 
@@ -703,6 +719,11 @@ def run_branch_state_gates(  # ruff:ignore[too-many-arguments]  # repo, state, o
     repository
         Repository operations bound to ``repo``, which the uncommitted gate
         asks its branch and dirtiness questions.
+    untracked
+        Untracked paths discovered during preparation. They are supplied only
+        when no build recipe has run since, so the uncommitted gate can answer
+        its untracked question without another Git query. ``None`` asks the
+        live worktree.
 
     Returns
     -------
@@ -719,7 +740,9 @@ def run_branch_state_gates(  # ruff:ignore[too-many-arguments]  # repo, state, o
 
     """
     with observation.record_stage_start(observer, "gate_uncommitted_changes"):
-        uncommitted_decision = uncommitted_changes_gate(repository, options)
+        uncommitted_decision = uncommitted_changes_gate(
+            repository, options, untracked=untracked
+        )
     observation.record_gate_decision(observer, uncommitted_decision)
     if uncommitted_decision.should_block:
         formatting.emit_decision_payload(uncommitted_decision)
@@ -771,7 +794,7 @@ def _allow_stop(
     return 0
 
 
-def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, base ref, options, adapters and recorder are distinct inputs.
+def run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals]  # working directory, base ref, options, adapters and recorder are distinct inputs; the build-command flag is local to one run.
     start_cwd: Path,
     base_ref: str,
     options: StopCheckOptions,
@@ -869,9 +892,20 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
         observer, repository_facts_source, repo, base_ref, state.git_facts
     )
 
+    build_commands_launched = False
+
+    def _note_quality_commands(commands: tuple[CommandResult, ...]) -> None:
+        """Record whether a build recipe launched and may have changed the tree."""
+        nonlocal build_commands_launched
+        build_commands_launched = any(command.launched for command in commands)
+
     with observation.record_stage_start(observer, "quality_checks"):
         quality_report = run_quality_checks_if_needed(
-            state, repo, options, observer=observer
+            state,
+            repo,
+            options,
+            observer=observer,
+            on_commands=_note_quality_commands,
         )
     match quality_report:
         case QualityStop(notice=notice):
@@ -886,6 +920,10 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
 
     repository = repository_operations_for(repo)
     upstream_source = upstream_source_for(repo, state.git_facts, observer)
+    # The preparation snapshot answers the untracked question only while no
+    # build recipe has run. A launched command may have created or removed a
+    # file, so the gate asks the live worktree instead.
+    untracked = None if build_commands_launched else state.untracked_files
     with observation.record_stage_start(observer, "branch_state_gates"):
         return run_branch_state_gates(
             repo,
@@ -895,4 +933,5 @@ def run_stop_checks(  # ruff:ignore[too-many-arguments]  # working directory, ba
             observer=observer,
             ports=branch_gate_ports_for(repo),
             repository=repository,
+            untracked=untracked,
         )

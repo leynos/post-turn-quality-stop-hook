@@ -28,6 +28,10 @@ def _completed(
 
 
 REPO = Path("/fake/repo")
+
+#: Queries the two quiet diffs make before a supplied untracked snapshot decides.
+_EXPECTED_QUERIES_WITHOUT_UNTRACKED = 2
+
 URL_REMOTE = "https://example.invalid/hub.git"
 
 
@@ -193,6 +197,53 @@ class TestHasUncommittedChanges:
         assert mock_run.call_args_list[2] == mock.call(
             ["git", "ls-files", "--others", "--exclude-standard"], REPO
         )
+
+    def test_a_supplied_empty_untracked_list_answers_clean_without_a_query(
+        self,
+    ) -> None:
+        """A discovery snapshot with no untracked paths replaces ls-files."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.side_effect = [_completed(0), _completed(0)]
+            dirty, err = git_mod.has_uncommitted_changes(REPO, untracked=())
+
+        assert (dirty, err) == (False, None)
+        assert mock_run.call_count == _EXPECTED_QUERIES_WITHOUT_UNTRACKED, (
+            "the supplied snapshot must replace the untracked query, got "
+            f"{mock_run.call_args_list!r}"
+        )
+
+    def test_a_supplied_non_empty_untracked_list_answers_dirty_without_a_query(
+        self,
+    ) -> None:
+        """A discovered untracked path is enough to report the tree dirty."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.side_effect = [_completed(0), _completed(0)]
+            dirty, err = git_mod.has_uncommitted_changes(REPO, untracked=("new.py",))
+
+        assert (dirty, err) == (True, None)
+        assert mock_run.call_count == _EXPECTED_QUERIES_WITHOUT_UNTRACKED, (
+            "the supplied snapshot must replace the untracked query, got "
+            f"{mock_run.call_args_list!r}"
+        )
+
+    def test_a_dirty_diff_short_circuits_before_the_supplied_list(self) -> None:
+        """An unstaged change is definite, so the snapshot is never consulted."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(1)
+            dirty, err = git_mod.has_uncommitted_changes(REPO, untracked=())
+
+        assert (dirty, err) == (True, None)
+        mock_run.assert_called_once_with(["git", "diff", "--quiet"], REPO)
+
+    def test_a_failing_diff_stays_an_error_with_a_supplied_list(self) -> None:
+        """An unreadable diff is unknown even when untracked paths are known."""
+        with mock.patch.object(git_mod, "run") as mock_run:
+            mock_run.return_value = _completed(128, stderr="fatal: bad index")
+            dirty, err = git_mod.has_uncommitted_changes(REPO, untracked=("new.py",))
+
+        assert dirty is None
+        assert err is not None
+        mock_run.assert_called_once_with(["git", "diff", "--quiet"], REPO)
 
 
 # ---------------------------------------------------------------------------

@@ -121,6 +121,10 @@ class HookState:
         Resolved merge-base commit.
     changed_files
         Files changed relative to the base commit.
+    untracked_files
+        Non-ignored untracked files observed with ``changed_files``, or
+        ``None`` when the snapshot is unavailable. The uncommitted gate may
+        reuse it while no build recipe has run.
     categories
         Detected change categories.
     build_driver
@@ -144,6 +148,7 @@ class HookState:
     base_ref: str = "origin/main"
     base_commit: str | None = None
     changed_files: tuple[str, ...] = ()
+    untracked_files: tuple[str, ...] | None = None
     categories: frozenset[str] = frozenset()
     build_driver: str | None = None
     targets_requested: tuple[str, ...] = ()
@@ -321,12 +326,23 @@ class CategorySelection:
     categories
         Category names detected in the changed-file list.
     targets_requested
-        Build targets requested by those categories.
+        Every build target requested by those categories, deduplicated in
+        code-then-Markdown order.
+    code_targets
+        Targets the code category requests, expanded once when the selection
+        was built. Empty when the caller constructed the selection directly
+        without them, in which case the consumer expands the count from
+        ``categories``.
+    markdown_targets
+        Targets the Markdown category requests, expanded once when the
+        selection was built.
 
     """
 
     categories: frozenset[str] = frozenset()
     targets_requested: tuple[str, ...] = ()
+    code_targets: tuple[str, ...] = ()
+    markdown_targets: tuple[str, ...] = ()
 
 
 @dataclasses.dataclass(slots=True, frozen=True)

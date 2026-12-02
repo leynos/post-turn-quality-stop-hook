@@ -22,6 +22,7 @@ from post_turn_quality_stop_hook.errors import HookError
 from post_turn_quality_stop_hook.quality_policy import (
     CODE_CATS,
     MD_CATS,
+    dedup_preserve_order,
     detect_categories,
     select_targets,
     targets_for_categories,
@@ -50,9 +51,18 @@ def select_categories(changed_files: cabc.Iterable[str]) -> CategorySelection:
 
     """
     categories = frozenset(detect_categories(changed_files))
+    # Expand each group once here, rather than once per consumer. The combined
+    # list is the order-preserving deduplication of code then Markdown, which
+    # is the order ``targets_for_categories`` produced.
+    code_targets = tuple(targets_for_categories(categories, include=CODE_CATS))
+    markdown_targets = tuple(targets_for_categories(categories, include=MD_CATS))
     return CategorySelection(
         categories=categories,
-        targets_requested=tuple(targets_for_categories(categories)),
+        targets_requested=tuple(
+            dedup_preserve_order([*code_targets, *markdown_targets])
+        ),
+        code_targets=code_targets,
+        markdown_targets=markdown_targets,
     )
 
 
@@ -80,6 +90,26 @@ def _enumerate_targets(stage: QualityStage) -> TargetEnumeration:
     return enumeration
 
 
+def _group_targets(
+    selection: CategorySelection,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return the code and Markdown targets the selection requests.
+
+    A selection built by :func:`select_categories` already carries both groups,
+    expanded once. A caller that constructs ``CategorySelection`` directly
+    keeps the previous behaviour: the groups are expanded here, once for each
+    group, from the categories. That fallback deliberately treats an empty
+    pair as "not provided"; a selection that requests nothing needs no targets
+    from either group.
+    """
+    if selection.code_targets or selection.markdown_targets:
+        return selection.code_targets, selection.markdown_targets
+    return (
+        tuple(targets_for_categories(selection.categories, include=CODE_CATS)),
+        tuple(targets_for_categories(selection.categories, include=MD_CATS)),
+    )
+
+
 def enumerate_quality_targets(
     stage: QualityStage, selection: CategorySelection
 ) -> TargetSelection | HookError:
@@ -103,6 +133,7 @@ def enumerate_quality_targets(
             return error
         case available:
             present = select_targets(selection.categories, available)
+            code_requested, markdown_requested = _group_targets(selection)
             return TargetSelection(
                 targets_requested=selection.targets_requested,
                 targets_present=tuple(present),
@@ -112,18 +143,10 @@ def enumerate_quality_targets(
                     if target not in available
                 ),
                 code_targets=tuple(
-                    target
-                    for target in targets_for_categories(
-                        selection.categories, include=CODE_CATS
-                    )
-                    if target in available
+                    target for target in code_requested if target in available
                 ),
                 markdown_targets=tuple(
-                    target
-                    for target in targets_for_categories(
-                        selection.categories, include=MD_CATS
-                    )
-                    if target in available
+                    target for target in markdown_requested if target in available
                 ),
                 # Keep the whole enumeration for the record. ``targets_present``
                 # stays the requested subset the run selects and executes; a

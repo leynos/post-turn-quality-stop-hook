@@ -532,6 +532,46 @@ class TestRunStopChecksBranchStateGates:
             f" {preparation.remote_names!r}"
         )
 
+    def test_the_uncommitted_gate_reuses_the_preparation_snapshot_on_a_skip(
+        self,
+    ) -> None:
+        """No build recipe ran, so the discovered untracked paths stay current.
+
+        Preparation already asked Git for the changed and untracked paths.
+        When the quality gate skips before running any command, the
+        uncommitted gate can answer its untracked question from that snapshot
+        instead of spawning ``ls-files`` again.
+        """
+        operations = FakeRepositoryOperations(
+            changed=("src/foo.py",), untracked=("new.py",)
+        )
+
+        rc, _factory, mocks = self._run(operations, no_driver=True)
+
+        assert rc == 0, f"expected run_stop_checks rc 0 but got {rc!r}"
+        assert mocks["uncommitted"].call_args.kwargs == {"untracked": ("new.py",)}, (
+            "the gate must receive the preparation snapshot, got "
+            f"{mocks['uncommitted'].call_args!r}"
+        )
+
+    def test_the_uncommitted_gate_asks_live_after_a_build_recipe(self) -> None:
+        """A launched build command may have changed the worktree.
+
+        The discovery snapshot is therefore withheld, and the gate receives
+        ``None`` so it asks the live worktree instead of trusting stale paths.
+        """
+        operations = FakeRepositoryOperations(
+            changed=("src/foo.py",), untracked=("new.py",)
+        )
+
+        rc, _factory, mocks = self._run(operations)
+
+        assert rc == 0, f"expected run_stop_checks rc 0 but got {rc!r}"
+        assert mocks["uncommitted"].call_args.kwargs == {"untracked": None}, (
+            "a launched build must force a live query, got "
+            f"{mocks['uncommitted'].call_args!r}"
+        )
+
     def test_the_uncommitted_gate_receives_the_injected_port(self) -> None:
         """The gate is handed the port, not a repository path or exclusion list."""
         operations = FakeRepositoryOperations(branch="feature", dirty=True)
@@ -543,8 +583,9 @@ class TestRunStopChecksBranchStateGates:
         assert gate_args[0] is operations, (
             f"the gate must receive the injected port, got {gate_args!r}"
         )
-        assert gate_kwargs == {}, (
-            f"the gate takes no branch-state keyword any more, got {gate_kwargs!r}"
+        assert gate_kwargs == {"untracked": ()}, (
+            "the gate must receive the preparation snapshot and no other "
+            f"keyword, got {gate_kwargs!r}"
         )
 
     def test_unpushed_gate_runs_after_clean_worktree(self) -> None:
@@ -716,6 +757,22 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
         assert repository.calls == ["current_branch", "has_uncommitted_work"], (
             "the gate must ask the port for the branch, then for dirtiness,"
             f" but asked {repository.calls!r}"
+        )
+
+    def test_uncommitted_changes_gate_forwards_the_untracked_snapshot(self) -> None:
+        """A supplied discovery snapshot reaches the repository port verbatim."""
+        repository = FakeRepositoryOperations(dirty=False)
+
+        decision = branch_gates_mod.uncommitted_changes_gate(
+            repository,
+            state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
+            untracked=("new.py",),
+        )
+
+        assert decision.outcome == "pass"
+        assert repository.untracked_arguments == [("new.py",)], (
+            "the gate must pass the snapshot through, got "
+            f"{repository.untracked_arguments!r}"
         )
 
     def test_uncommitted_changes_gate_passes_a_clean_tree(

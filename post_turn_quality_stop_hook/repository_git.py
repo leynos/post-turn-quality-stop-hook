@@ -17,6 +17,7 @@ import dataclasses
 import typing as typ
 
 from post_turn_quality_stop_hook import git
+from post_turn_quality_stop_hook.repository_port import ChangedPaths
 
 if typ.TYPE_CHECKING:
     from pathlib import Path
@@ -39,16 +40,20 @@ class GitRepositoryOperations:
 
     def changed_paths_since(
         self, base_commit: str
-    ) -> tuple[tuple[str, ...] | None, HookError | None]:
-        """Return the sorted, deduplicated paths changed since ``base_commit``."""
-        paths, error = git.changed_files(self.repo, base_commit)
-        if paths is None:
+    ) -> tuple[ChangedPaths | None, HookError | None]:
+        """Return the sorted changed paths and their untracked subset."""
+        discovered, error = git.discover_changed_files(self.repo, base_commit)
+        if discovered is None:
             return None, error
-        return tuple(paths), error
+        return ChangedPaths(
+            changed=discovered.changed, untracked=discovered.untracked
+        ), error
 
-    def has_uncommitted_work(self) -> tuple[bool | None, HookError | None]:
+    def has_uncommitted_work(
+        self, *, untracked: tuple[str, ...] | None = None
+    ) -> tuple[bool | None, HookError | None]:
         """Return whether the worktree holds uncommitted or untracked work."""
-        return git.has_uncommitted_changes(self.repo)
+        return git.has_uncommitted_changes(self.repo, untracked=untracked)
 
     def current_branch(self) -> tuple[str | None, HookError | None]:
         """Return the checked-out branch, or ``None`` for a detached ``HEAD``."""

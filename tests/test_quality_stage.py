@@ -37,7 +37,9 @@ from post_turn_quality_stop_hook import execution as exec_mod
 from post_turn_quality_stop_hook import observation as observation_mod
 from post_turn_quality_stop_hook import pipeline as pipeline_mod
 from post_turn_quality_stop_hook import quality as quality_mod
+from post_turn_quality_stop_hook import quality_policy as policy_mod
 from post_turn_quality_stop_hook import quality_stage as quality_stage_mod
+from post_turn_quality_stop_hook import quality_targets as quality_targets_mod
 from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook import upstream as upstream_mod
 from post_turn_quality_stop_hook.config import Config
@@ -74,6 +76,9 @@ def _unused_upstream_source(
         on_warning=lambda _message: None,
     )
 
+
+#: One expansion for each of the two category groups.
+_EXPECTED_GROUP_EXPANSIONS = 2
 
 _DRIVER = driver_mod.BuildDriver("make", "make", "Makefile")
 
@@ -131,6 +136,97 @@ class TestQualityUnits:
             "markdownlint",
             "nixie",
         ), f"expected both target groups but got {selection.targets_requested!r}"
+        assert selection.code_targets == ("check-fmt", "lint", "typecheck"), (
+            f"expected the code group but got {selection.code_targets!r}"
+        )
+        assert selection.markdown_targets == ("markdownlint", "nixie"), (
+            f"expected the Markdown group but got {selection.markdown_targets!r}"
+        )
+
+    def test_select_categories_expands_each_group_once(self) -> None:
+        """One selection expands its code and Markdown groups exactly once.
+
+        Later consumers read the stored groups instead of expanding the
+        category lists again, so enumeration adds no repetitions of work the
+        selection already did.
+        """
+        with mock.patch.object(
+            quality_targets_mod,
+            "targets_for_categories",
+            wraps=policy_mod.targets_for_categories,
+        ) as expand:
+            selection = quality_mod.select_categories((
+                "src/app.py",
+                "docs/users-guide.md",
+            ))
+
+        assert expand.call_count == _EXPECTED_GROUP_EXPANSIONS, (
+            f"expected one expansion per group, got {expand.call_count}"
+        )
+        stage = _stage(
+            enumerate_targets=lambda _repo, _driver: enumerated({
+                "check-fmt",
+                "lint",
+                "typecheck",
+                "markdownlint",
+                "nixie",
+            })
+        )
+
+        with mock.patch.object(
+            quality_targets_mod,
+            "targets_for_categories",
+            wraps=policy_mod.targets_for_categories,
+        ) as enum_expand:
+            targets = quality_mod.enumerate_quality_targets(stage, selection)
+
+        assert enum_expand.call_count == 0, (
+            "enumeration must reuse the selection's groups, but expanded "
+            f"{enum_expand.call_count} more time(s)"
+        )
+        assert isinstance(targets, state_mod.TargetSelection)
+        assert targets.code_targets == ("check-fmt", "lint", "typecheck")
+        assert targets.markdown_targets == ("markdownlint", "nixie")
+
+    def test_overlapping_category_mappings_keep_group_membership(self) -> None:
+        """A target declared by both categories stays in both groups.
+
+        The combined request list is deduplicated, but each group describes
+        what its own category requested. Deriving the groups back from the
+        combined list would lose that distinction for an overlapping mapping.
+        """
+        mapping = {
+            "code": ["shared", "code-only"],
+            "markdown": ["shared", "md-only"],
+        }
+        with mock.patch.dict(policy_mod.TARGETS_BY_CATEGORY, mapping):
+            selection = quality_mod.select_categories(("app.py", "guide.md"))
+            stage = _stage(
+                enumerate_targets=lambda _repo, _driver: enumerated({
+                    "shared",
+                    "code-only",
+                    "md-only",
+                })
+            )
+            targets = quality_mod.enumerate_quality_targets(stage, selection)
+
+        assert selection.code_targets == ("shared", "code-only"), (
+            f"expected the code mapping, got {selection.code_targets!r}"
+        )
+        assert selection.markdown_targets == ("shared", "md-only"), (
+            f"expected the Markdown mapping, got {selection.markdown_targets!r}"
+        )
+        assert selection.targets_requested == ("shared", "code-only", "md-only"), (
+            f"expected one deduplicated request, got {selection.targets_requested!r}"
+        )
+        match targets:
+            case state_mod.TargetSelection():
+                pass
+            case _:
+                pytest.fail(f"expected a target selection but got {targets!r}")
+        assert isinstance(targets, state_mod.TargetSelection)
+        assert targets.code_targets == ("shared", "code-only")
+        assert targets.markdown_targets == ("shared", "md-only")
 
     def test_select_categories_ignores_unrecognized_files(self) -> None:
         """Files without a recognized extension request no targets."""

@@ -293,3 +293,35 @@ class TestRunStopChecksQualityIntegration:
         result.uncommitted.assert_not_called()
         result.unpushed.assert_not_called()
         result.rebase.assert_not_called()
+
+    def test_the_quality_gate_reports_the_commands_it_settled_on(self) -> None:
+        """The orchestrator receives the exact command results that ran.
+
+        The callback carries an empty tuple when nothing ran, so the caller can
+        distinguish a skip from a build recipe that launched and may have
+        changed the worktree.
+        """
+        observer = NullObserver(warn=no_warnings)
+        state = state_mod.HookState(changed_files=("src/app.py",))
+        options = state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
+        driver = driver_mod.BuildDriver("make", "make", "Makefile")
+        evaluation = state_mod.QualityEvaluation(commands=(_command(kind="code"),))
+        received: list[tuple[exec_mod.CommandResult, ...]] = []
+        with (
+            mock.patch.object(pipeline_mod, "select_build_driver", return_value=driver),
+            mock.patch.object(
+                pipeline_mod, "evaluate_changes", return_value=evaluation
+            ),
+        ):
+            result = pipeline_mod.run_quality_checks_if_needed(
+                state,
+                REPO,
+                options,
+                observer=observer,
+                on_commands=received.append,
+            )
+
+        assert result is None, f"expected a passing gate but got {result!r}"
+        assert received == [evaluation.commands], (
+            f"the callback must receive the evaluation's commands, got {received!r}"
+        )
