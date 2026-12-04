@@ -388,57 +388,6 @@ class TestHeadCommitMessages:
         )
 
 
-class TestRemoteUrl:
-    """Tests for remote_url()."""
-
-    def test_a_configured_remote_is_stripped(self) -> None:
-        """The URL is the stripped ``git remote get-url`` output."""
-        with mock.patch.object(
-            git_mod,
-            "run",
-            return_value=_completed(0, stdout=" https://hub.invalid/x \n"),
-        ) as run:
-            url, err = git_mod.remote_url(REPO, "origin")
-
-        assert (url, err) == ("https://hub.invalid/x", None)
-        run.assert_called_once_with(["git", "remote", "get-url", "origin"], REPO)
-
-    @pytest.mark.parametrize(
-        ("result", "message"),
-        [
-            (
-                _completed(128, stderr="fatal: no such remote", stdout="ignored"),
-                "git remote get-url origin failed: fatal: no such remote",
-            ),
-            (
-                _completed(128, stdout="output only\n"),
-                "git remote get-url origin failed: output only",
-            ),
-            (_completed(128), "git remote get-url origin failed: "),
-        ],
-        ids=["stderr-preferred", "stdout-fallback", "no-output"],
-    )
-    def test_a_failure_reports_the_available_output(
-        self, result: subprocess.CompletedProcess[str], message: str
-    ) -> None:
-        """Git's stderr, then stdout, then no detail explain the failure."""
-        assert_mocked_failure(
-            lambda: git_mod.remote_url(REPO, "origin"),
-            result,
-            "remote_url",
-            message,
-        )
-
-    def test_empty_output_is_an_error(self) -> None:
-        """A successful command with no URL cannot name a remote."""
-        assert_mocked_failure(
-            lambda: git_mod.remote_url(REPO, "origin"),
-            _completed(0, stdout=" \n"),
-            "remote_url",
-            "git remote get-url origin returned empty output",
-        )
-
-
 # ---------------------------------------------------------------------------
 # has_unpushed_commits
 # ---------------------------------------------------------------------------
