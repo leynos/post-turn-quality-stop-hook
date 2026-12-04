@@ -11,6 +11,7 @@ import pytest
 from git_assertions import assert_mocked_failure
 
 from post_turn_quality_stop_hook import git as git_mod
+from post_turn_quality_stop_hook import process as process_mod
 
 if typ.TYPE_CHECKING:
     from post_turn_quality_stop_hook.observer import CommandToken
@@ -328,6 +329,28 @@ class TestFetchRemoteBranch:
         assert str(err) == "git fetch upstream feature/x failed: ", (
             "the failure must name the command and empty diagnostic"
         )
+
+    def test_a_synthetic_launch_failure_reports_the_sentinel_status(self) -> None:
+        """A launched=False result is a launch failure, not a failed fetch."""
+        observer = _TokenFetchObserver()
+        synthetic = process_mod.LaunchedProcess(
+            args=["git", "fetch", "--quiet", "upstream", "feature/x"],
+            returncode=1,
+            stderr="cannot enter the repository",
+            launched=False,
+        )
+        with mock.patch.object(git_mod, "run", return_value=synthetic):
+            ok, err = git_mod.fetch_remote_branch(
+                REPO, "upstream", "feature/x", observer=observer
+            )
+        assert ok is False, "a synthetic launch failure must report failure"
+        assert err is not None, "a synthetic launch failure must explain itself"
+        assert str(err) == (
+            "git fetch upstream feature/x failed: cannot enter the repository"
+        ), "the failure must keep the captured diagnostic"
+        assert observer.finishes == [
+            (observer.token, git_mod.FETCH_LAUNCH_FAILURE_STATUS)
+        ], "a synthetic result must report the sentinel status"
 
     def test_a_launch_error_without_an_observer_is_reported(self) -> None:
         """A transport that cannot start is a failed fetch, not an escape."""
