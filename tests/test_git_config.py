@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
+import typing as typ
 from pathlib import Path
 from unittest import mock
 
+import pytest
+from git_assertions import assert_mocked_failure
 from git_support import _git_output, _real_repository
 
 from post_turn_quality_stop_hook import git as git_mod
@@ -59,16 +62,6 @@ class TestGitConfigGet:
         assert value is None, f"expected no value but got {value!r}"
         assert err is None, f"expected no error but got {err!r}"
 
-    def test_read_failure_returns_error(self) -> None:
-        """A config read failure is surfaced, not swallowed."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = _completed(128, stderr="fatal: bad config")
-            value, err = git_mod.git_config_get(REPO, "branch.feature.remote")
-        assert value is None, f"expected no value but got {value!r}"
-        assert "fatal: bad config" in str(err or ""), (
-            f"expected fatal error in message but got {err!r}"
-        )
-
 
 class TestGitConfigGetFirst:
     """Tests for git_config_get_first()."""
@@ -104,15 +97,64 @@ class TestGitConfigGetFirst:
         assert value is None, f"expected no value but got {value!r}"
         assert err is None, f"expected no error but got {err!r}"
 
-    def test_read_failure_returns_error(self) -> None:
-        """A multi-valued config read failure is surfaced."""
-        with mock.patch.object(git_mod, "run") as mock_run:
-            mock_run.return_value = _completed(128, stderr="fatal: bad config")
-            value, err = git_mod.git_config_get_first(REPO, "branch.feature.merge")
-        assert value is None, f"expected no value but got {value!r}"
-        assert "fatal: bad config" in str(err or ""), (
-            f"expected fatal error in message but got {err!r}"
-        )
+
+@pytest.mark.parametrize(
+    ("call", "operation", "result", "message"),
+    [
+        (
+            lambda: git_mod.git_config_get(REPO, "branch.feature.remote"),
+            "git_config_get",
+            _completed(128, stderr="fatal: bad config"),
+            "fatal: bad config",
+        ),
+        (
+            lambda: git_mod.git_config_get(REPO, "branch.feature.remote"),
+            "git_config_get",
+            _completed(128, stdout="output only\n"),
+            "output only",
+        ),
+        (
+            lambda: git_mod.git_config_get(REPO, "branch.feature.remote"),
+            "git_config_get",
+            _completed(128),
+            "git config --get branch.feature.remote failed",
+        ),
+        (
+            lambda: git_mod.git_config_get_first(REPO, "branch.feature.merge"),
+            "git_config_get_first",
+            _completed(128, stderr="fatal: bad config"),
+            "fatal: bad config",
+        ),
+        (
+            lambda: git_mod.git_config_get_first(REPO, "branch.feature.merge"),
+            "git_config_get_first",
+            _completed(128, stdout="output only\n"),
+            "output only",
+        ),
+        (
+            lambda: git_mod.git_config_get_first(REPO, "branch.feature.merge"),
+            "git_config_get_first",
+            _completed(128),
+            "git config --get-all branch.feature.merge failed",
+        ),
+    ],
+    ids=[
+        "config-get-stderr",
+        "config-get-stdout",
+        "config-get-default-message",
+        "config-get-first-stderr",
+        "config-get-first-stdout",
+        "config-get-first-default-message",
+    ],
+)
+def test_read_failure_reports_the_exact_message(
+    call: typ.Callable[[], tuple[object, object]],
+    operation: str,
+    result: subprocess.CompletedProcess[str],
+    message: str,
+) -> None:
+    """Every config read failure is surfaced with its exact message."""
+    assert_mocked_failure(call, result, operation, message)
 
 
 # ---------------------------------------------------------------------------
@@ -157,15 +199,28 @@ class TestResolveUpstream:
             remote, branch, err = git_mod.resolve_upstream(REPO)
         assert (remote, branch, err) == (URL_REMOTE, "refs/heads/feature", None)
 
-    def test_returns_none_without_configured_upstream(self) -> None:
-        """An unset branch.remote and branch.merge yield no upstream."""
+    @pytest.mark.parametrize(
+        ("remote_value", "merge_value"),
+        [
+            (None, None),
+            ("origin", None),
+            (None, "refs/heads/feature"),
+        ],
+        ids=["both-unset", "only-remote", "only-merge-ref"],
+    )
+    def test_returns_none_for_an_incomplete_upstream(
+        self, remote_value: str | None, merge_value: str | None
+    ) -> None:
+        """Both halves of an upstream are required."""
         with (
             mock.patch.object(
                 git_mod, "current_branch", return_value=("feature", None)
             ),
-            mock.patch.object(git_mod, "git_config_get", return_value=(None, None)),
             mock.patch.object(
-                git_mod, "git_config_get_first", return_value=(None, None)
+                git_mod, "git_config_get", return_value=(remote_value, None)
+            ),
+            mock.patch.object(
+                git_mod, "git_config_get_first", return_value=(merge_value, None)
             ),
         ):
             remote, branch, err = git_mod.resolve_upstream(REPO)
@@ -275,6 +330,61 @@ class TestHeadCommit:
         assert isinstance(err, HookError), f"expected a HookError but got {err!r}"
         assert err.operation == "head_commit", (
             f"expected the head_commit stage but got {err.operation!r}"
+        )
+
+
+class TestHeadCommitMessages:
+    """Tests for head_commit()'s subprocess construction and messages."""
+
+    def test_success_is_stripped_and_uses_the_exact_command(self) -> None:
+        """The commit hash is the stripped rev-parse output."""
+        with mock.patch.object(
+            git_mod, "run", return_value=_completed(0, stdout=" abc123 \n")
+        ) as run:
+            head, err = git_mod.head_commit(REPO)
+
+        assert (head, err) == ("abc123", None)
+        run.assert_called_once_with(
+            ["git", "rev-parse", "--verify", "HEAD^{commit}"], REPO
+        )
+
+    def test_a_failure_prefers_stderr_and_names_the_command(self) -> None:
+        """Git's diagnostic wins over stdout and the message is exact."""
+        assert_mocked_failure(
+            lambda: git_mod.head_commit(REPO),
+            _completed(128, stderr="fatal: bad", stdout="ignored"),
+            "head_commit",
+            "git rev-parse HEAD failed: fatal: bad",
+        )
+
+    def test_a_failure_falls_back_to_stdout(self) -> None:
+        """A silent failure still reports whatever stdout captured."""
+        assert_mocked_failure(
+            lambda: git_mod.head_commit(REPO),
+            _completed(128, stdout="output only\n"),
+            "head_commit",
+            "git rev-parse HEAD failed: output only",
+        )
+
+    def test_empty_output_is_reported_exactly(self) -> None:
+        """A successful command with no hash cannot name a commit."""
+        assert_mocked_failure(
+            lambda: git_mod.head_commit(REPO),
+            _completed(0, stdout=" \n"),
+            "head_commit",
+            "git rev-parse HEAD returned empty output",
+        )
+
+    def test_a_launch_failure_is_reported_exactly(self) -> None:
+        """An executable that cannot start is named with its OS reason."""
+        assert_mocked_failure(
+            lambda: git_mod.head_commit(REPO),
+            PermissionError(13, "Permission denied"),
+            "head_commit",
+            (
+                "git rev-parse --verify HEAD^{commit} could not be started:"
+                " Permission denied"
+            ),
         )
 
 

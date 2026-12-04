@@ -1635,6 +1635,13 @@ the command-result builder and the Git facts used by the quality tests.
 pipeline-integration tests that exercise the orchestrator's use of those
 records.
 
+`tests/git_assertions.py` holds the shared exact-failure assertion used by the
+Git plumbing tests: it mocks `git_mod.run`, invokes the query callable, and
+checks the reported `HookError` operation and message.
+`tests/process_support.py` holds the environment-replacement helper used by the
+subprocess tests; it keeps `MUTANT_UNDER_TEST` visible so mutation runs still
+associate the exercised function with its test.
+
 Add tests at the same behavioural level as the change. For example, target
 selection changes should exercise the relevant quality unit and
 `evaluate_changes`; environment changes should exercise `parse_env` with an
