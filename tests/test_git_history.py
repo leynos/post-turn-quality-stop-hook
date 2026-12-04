@@ -188,7 +188,7 @@ class TestDiscoverChangedFiles:
             discovered, err = git_mod.discover_changed_files(REPO, "abc123")
 
         assert err is None, f"expected no error but got {err!r}"
-        assert discovered is not None
+        assert discovered is not None, "the discovery must return a result"
         assert discovered.changed == (
             "b.py",
             "c.py",
@@ -212,8 +212,8 @@ class TestDiscoverChangedFiles:
             ]
             discovered, err = git_mod.discover_changed_files(REPO, "abc123")
 
-        assert err is None
-        assert discovered is not None
+        assert err is None, "deduplication must not report an error"
+        assert discovered is not None, "the discovery must return a result"
         assert discovered.changed == ("x.py",), (
             f"expected one union entry but got {discovered.changed!r}"
         )
@@ -227,9 +227,11 @@ class TestDiscoverChangedFiles:
             mock_run.return_value = _completed(128, stderr="fatal: bad revision")
             discovered, err = git_mod.discover_changed_files(REPO, "missing")
 
-        assert discovered is None
-        assert err is not None
-        assert "fatal: bad revision" in str(err)
+        assert discovered is None, "a failed diff must return no discovery"
+        assert err is not None, "a failed diff must explain itself"
+        assert "fatal: bad revision" in str(err), (
+            "the failure must carry Git's diagnostic"
+        )
         mock_run.assert_called_once_with(
             ["git", "diff", "--name-only", "missing"], REPO
         )
@@ -244,10 +246,14 @@ class TestDiscoverChangedFiles:
             ]
             discovered, err = git_mod.discover_changed_files(REPO, "abc123")
 
-        assert discovered is None
-        assert err is not None
-        assert "git ls-files failed" in str(err)
-        assert "fatal: index unreadable" in str(err)
+        assert discovered is None, "a failed ls-files must return no discovery"
+        assert err is not None, "a failed ls-files must explain itself"
+        assert "git ls-files failed" in str(err), (
+            "the failure must name the ls-files query"
+        )
+        assert "fatal: index unreadable" in str(err), (
+            "the failure must carry Git's diagnostic"
+        )
 
     def test_changed_files_is_a_compatible_union_wrapper(self) -> None:
         """The wrapper returns the same union the discovery observed."""
@@ -258,7 +264,7 @@ class TestDiscoverChangedFiles:
             files, err = git_mod.changed_files(REPO, "abc123")
 
         discover.assert_called_once_with(REPO, "abc123")
-        assert err is None
+        assert err is None, "the wrapper must not invent an error"
         assert files == ["a.py", "b.py"], f"expected the union but got {files!r}"
 
 
@@ -342,7 +348,9 @@ class TestIsAncestor:
         with mock.patch.object(git_mod, "run") as mock_run:
             mock_run.return_value = _completed(1, stderr="fatal: not an ancestor")
             ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
-        assert (ancestor, err) == (False, None)
+        assert (ancestor, err) == (False, None), (
+            "status 1 must stay a negative answer despite its diagnostics"
+        )
 
     def test_a_launch_failure_is_undetermined(self) -> None:
         """A command Git never started cannot answer the comparison."""
@@ -366,12 +374,12 @@ class TestIsAncestor:
             git_mod, "run", side_effect=PermissionError(13, "Permission denied")
         ):
             ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
-        assert ancestor is None
-        assert err is not None
+        assert ancestor is None, "a launch error must be undetermined"
+        assert err is not None, "a launch error must explain itself"
         assert (
             str(err) == "git merge-base --is-ancestor could not be started: "
             "Permission denied"
-        )
+        ), "the launch error must name the command and cause"
 
     def test_another_status_is_reported_as_the_git_failure(self) -> None:
         """Any other status keeps Git's diagnostic as the failure."""
@@ -389,28 +397,34 @@ class TestIsAncestor:
                 2, stdout="stdout noise", stderr=" fatal: bad object \n"
             )
             ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
-        assert ancestor is None
-        assert err is not None
-        assert err.operation == "is_ancestor"
-        assert str(err) == "git merge-base --is-ancestor failed: fatal: bad object"
+        assert ancestor is None, "a Git failure must be undetermined"
+        assert err is not None, "a Git failure must explain itself"
+        assert err.operation == "is_ancestor", "the failure must name is_ancestor"
+        assert str(err) == "git merge-base --is-ancestor failed: fatal: bad object", (
+            "the failure must prefer stderr"
+        )
 
     def test_a_failure_falls_back_to_stdout(self) -> None:
         """A Git failure with no standard error reports standard output."""
         with mock.patch.object(git_mod, "run") as mock_run:
             mock_run.return_value = _completed(2, stdout=" fatal: bad object \n")
             ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
-        assert ancestor is None
-        assert err is not None
-        assert str(err) == "git merge-base --is-ancestor failed: fatal: bad object"
+        assert ancestor is None, "a Git failure must be undetermined"
+        assert err is not None, "a Git failure must explain itself"
+        assert str(err) == "git merge-base --is-ancestor failed: fatal: bad object", (
+            "the failure must fall back to stdout"
+        )
 
     def test_a_failure_without_output_still_names_the_comparison(self) -> None:
         """A silent failure ends at the command and an empty diagnostic."""
         with mock.patch.object(git_mod, "run") as mock_run:
             mock_run.return_value = _completed(2)
             ancestor, err = git_mod.is_ancestor(REPO, "base", "HEAD")
-        assert ancestor is None
-        assert err is not None
-        assert str(err) == "git merge-base --is-ancestor failed: "
+        assert ancestor is None, "a silent failure must be undetermined"
+        assert err is not None, "a silent failure must explain itself"
+        assert str(err) == "git merge-base --is-ancestor failed: ", (
+            "the failure must name the command and empty diagnostic"
+        )
 
 
 class TestLaunchFailures:
@@ -477,7 +491,9 @@ class TestEnsureRemoteBranchRef:
             ok, err, fetched = git_mod.ensure_remote_branch_ref(
                 REPO, "origin", "main", always_fetch=True
             )
-        assert (ok, err, fetched) == (True, None, True)
+        assert (ok, err, fetched) == (True, None, True), (
+            "a completed forced fetch must report success"
+        )
 
     def test_a_forced_fetch_that_fails_reports_false(self) -> None:
         """A requested fetch that failed is not reported as completed."""
@@ -485,8 +501,8 @@ class TestEnsureRemoteBranchRef:
             ok, err, fetched = git_mod.ensure_remote_branch_ref(
                 REPO, "origin", "main", always_fetch=True
             )
-        assert ok is False
-        assert err is not None
+        assert ok is False, "a failed forced fetch must report failure"
+        assert err is not None, "a failed forced fetch must explain itself"
         assert fetched is False, (
             "the request was not a completed fetch, so it must not be reported"
         )
@@ -497,7 +513,9 @@ class TestEnsureRemoteBranchRef:
             ok, _err, fetched = git_mod.ensure_remote_branch_ref(
                 REPO, "origin", "main", always_fetch=False
             )
-        assert (ok, fetched) == (True, False)
+        assert (ok, fetched) == (True, False), (
+            "an existing ref must not report a completed fetch"
+        )
 
     def test_a_missing_ref_is_fetched_on_demand(self) -> None:
         """Without ``always_fetch`` a missing ref triggers exactly one fetch."""
@@ -513,11 +531,13 @@ class TestEnsureRemoteBranchRef:
             ok, err, fetched = git_mod.ensure_remote_branch_ref(
                 REPO, "upstream", "feature/x", always_fetch=False
             )
-        assert (ok, err, fetched) == (True, None, True)
+        assert (ok, err, fetched) == (True, None, True), (
+            "an on-demand fetch must report completion"
+        )
         assert ref_check.call_args_list == [
             mock.call(REPO, ref),
             mock.call(REPO, ref),
-        ]
+        ], "the ref must be checked before and after the fetch"
         fetch.assert_called_once_with(REPO, "upstream", "feature/x", observer=None)
 
     def test_always_fetch_skips_the_pre_fetch_check(self) -> None:
@@ -534,7 +554,9 @@ class TestEnsureRemoteBranchRef:
             ok, err, fetched = git_mod.ensure_remote_branch_ref(
                 REPO, "upstream", "feature/x", always_fetch=True
             )
-        assert (ok, err, fetched) == (True, None, True)
+        assert (ok, err, fetched) == (True, None, True), (
+            "a forced fetch must report completion"
+        )
         ref_check.assert_called_once_with(REPO, ref)
         fetch.assert_called_once_with(REPO, "upstream", "feature/x", observer=None)
 
@@ -550,8 +572,10 @@ class TestEnsureRemoteBranchRef:
             ok, err, fetched = git_mod.ensure_remote_branch_ref(
                 REPO, "upstream", "feature/x", always_fetch=False
             )
-        assert (ok, err, fetched) == (False, failure, False)
-        assert err is failure
+        assert (ok, err, fetched) == (False, failure, False), (
+            "a failed ref check must stop before fetching"
+        )
+        assert err is failure, "the original check failure must be returned"
         ref_check.assert_called_once_with(REPO, "refs/remotes/upstream/feature/x")
         fetch.assert_not_called()
 
@@ -569,8 +593,10 @@ class TestEnsureRemoteBranchRef:
             ok, err, fetched = git_mod.ensure_remote_branch_ref(
                 REPO, "upstream", "feature/x", always_fetch=False
             )
-        assert (ok, err, fetched) == (False, failure, False)
-        assert err is failure
+        assert (ok, err, fetched) == (False, failure, False), (
+            "a failed on-demand fetch must not claim completion"
+        )
+        assert err is failure, "the original fetch failure must be returned"
         ref_check.assert_called_once_with(REPO, "refs/remotes/upstream/feature/x")
         fetch.assert_called_once_with(REPO, "upstream", "feature/x", observer=None)
 
@@ -587,11 +613,15 @@ class TestEnsureRemoteBranchRef:
             ok, err, fetched = git_mod.ensure_remote_branch_ref(
                 REPO, "upstream", "feature/x", always_fetch=False
             )
-        assert ok is False
-        assert err is not None
-        assert err.operation == "ensure_remote_branch_ref"
-        assert str(err) == "upstream/feature/x still missing after fetch"
-        assert fetched is True
+        assert ok is False, "a still-missing ref must report failure"
+        assert err is not None, "a still-missing ref must explain itself"
+        assert err.operation == "ensure_remote_branch_ref", (
+            "the failure must name the ensure helper"
+        )
+        assert str(err) == "upstream/feature/x still missing after fetch", (
+            "the failure must say the ref is still missing"
+        )
+        assert fetched is True, "the completed fetch must still be reported"
 
     def test_a_post_fetch_check_error_keeps_the_fetched_flag(self) -> None:
         """A failed check after a successful fetch reports the fetch."""
@@ -607,8 +637,10 @@ class TestEnsureRemoteBranchRef:
             ok, err, fetched = git_mod.ensure_remote_branch_ref(
                 REPO, "upstream", "feature/x", always_fetch=False
             )
-        assert (ok, err, fetched) == (False, failure, True)
-        assert err is failure
+        assert (ok, err, fetched) == (False, failure, True), (
+            "a post-fetch check failure must keep the completed-fetch flag"
+        )
+        assert err is failure, "the original check failure must be returned"
 
     def test_the_observer_is_forwarded_to_the_fetch(self) -> None:
         """The observer reaches the fetch instead of being dropped."""
@@ -624,7 +656,9 @@ class TestEnsureRemoteBranchRef:
             ok, err, fetched = git_mod.ensure_remote_branch_ref(
                 REPO, "upstream", "feature/x", always_fetch=False, observer=observer
             )
-        assert (ok, err, fetched) == (True, None, True)
+        assert (ok, err, fetched) == (True, None, True), (
+            "an observed fetch must report completion"
+        )
         fetch.assert_called_once_with(REPO, "upstream", "feature/x", observer=observer)
 
     def test_the_check_fetch_check_order_is_pinned(self) -> None:
@@ -649,8 +683,12 @@ class TestEnsureRemoteBranchRef:
             ok, err, fetched = git_mod.ensure_remote_branch_ref(
                 REPO, "upstream", "feature/x", always_fetch=False
             )
-        assert (ok, err, fetched) == (True, None, True)
-        assert events == ["check", "fetch", "check"]
+        assert (ok, err, fetched) == (True, None, True), (
+            "the ordered on-demand fetch must report completion"
+        )
+        assert events == ["check", "fetch", "check"], (
+            "the helper must check, fetch, then check again"
+        )
 
 
 class TestEnsureBaseRef:
@@ -669,7 +707,9 @@ class TestEnsureBaseRef:
             ok, err, fetched = git_mod.ensure_base_ref(
                 REPO, "origin/main", always_fetch=True
             )
-        assert (ok, err, fetched) == (True, None, True)
+        assert (ok, err, fetched) == (True, None, True), (
+            "the primary-remote path must report the fetched state"
+        )
         ensure.assert_called_once_with(
             REPO, "origin", "main", always_fetch=True, observer=None
         )
@@ -693,7 +733,9 @@ class TestEnsureBaseRef:
                 primary_remote="upstream",
                 observer=observer,
             )
-        assert (ok, err, fetched) == (True, None, False)
+        assert (ok, err, fetched) == (True, None, False), (
+            "the custom remote and slashed branch must resolve"
+        )
         ensure.assert_called_once_with(
             REPO,
             "upstream",
@@ -716,7 +758,9 @@ class TestEnsureBaseRef:
             ok, err, fetched = git_mod.ensure_base_ref(
                 REPO, "origin/origin/main", always_fetch=False
             )
-        assert (ok, err, fetched) == (True, None, False)
+        assert (ok, err, fetched) == (True, None, False), (
+            "the repeated prefix must be removed only once"
+        )
         ensure.assert_called_once_with(
             REPO, "origin", "origin/main", always_fetch=False, observer=None
         )
@@ -736,8 +780,10 @@ class TestEnsureBaseRef:
             ok, err, fetched = git_mod.ensure_base_ref(
                 REPO, "origin/main", always_fetch=True
             )
-        assert (ok, err, fetched) == (False, failure, True)
-        assert err is failure
+        assert (ok, err, fetched) == (False, failure, True), (
+            "an ensure failure must return before verification"
+        )
+        assert err is failure, "the original ensure failure must be returned"
         verify.assert_not_called()
 
     def test_a_failed_verification_keeps_the_fetched_flag(self) -> None:
@@ -754,8 +800,10 @@ class TestEnsureBaseRef:
             ok, err, fetched = git_mod.ensure_base_ref(
                 REPO, "origin/main", always_fetch=True
             )
-        assert (ok, err, fetched) == (False, failure, True)
-        assert err is failure
+        assert (ok, err, fetched) == (False, failure, True), (
+            "a failed verification must keep the fetched flag"
+        )
+        assert err is failure, "the original verification failure must be returned"
         verify.assert_called_once_with(REPO, "origin/main")
 
     @pytest.mark.parametrize(
@@ -776,7 +824,9 @@ class TestEnsureBaseRef:
             ok, err, fetched = git_mod.ensure_base_ref(
                 REPO, base_ref, always_fetch=True
             )
-        assert (ok, err, fetched) == (True, None, False)
+        assert (ok, err, fetched) == (True, None, False), (
+            "a near-prefix base must verify without fetching"
+        )
         verify.assert_called_once_with(REPO, base_ref)
         ensure.assert_not_called()
 
@@ -794,7 +844,9 @@ class TestEnsureBaseRef:
                 always_fetch=True,
                 primary_remote="upstream",
             )
-        assert (ok, err, fetched) == (True, None, False)
+        assert (ok, err, fetched) == (True, None, False), (
+            "a base for another remote must verify without fetching"
+        )
         verify.assert_called_once_with(REPO, "origin/main")
         ensure.assert_not_called()
 
@@ -803,8 +855,10 @@ class TestEnsureBaseRef:
         failure = HookError("verify_ref", "Cannot resolve main")
         with mock.patch.object(git_mod, "verify_ref", return_value=(False, failure)):
             ok, err, fetched = git_mod.ensure_base_ref(REPO, "main", always_fetch=False)
-        assert (ok, err, fetched) == (False, failure, False)
-        assert err is failure
+        assert (ok, err, fetched) == (False, failure, False), (
+            "a direct verification failure must not fetch"
+        )
+        assert err is failure, "the original verification failure must be returned"
 
     def test_a_silent_direct_verification_failure_gets_the_base_fallback(
         self,
@@ -812,11 +866,15 @@ class TestEnsureBaseRef:
         """A checker that reports no error still names the unresolved base."""
         with mock.patch.object(git_mod, "verify_ref", return_value=(False, None)):
             ok, err, fetched = git_mod.ensure_base_ref(REPO, "main", always_fetch=False)
-        assert ok is False
-        assert err is not None
-        assert err.operation == "ensure_base_ref"
-        assert str(err) == "Cannot resolve base ref 'main'"
-        assert fetched is False
+        assert ok is False, "an unresolved base must report failure"
+        assert err is not None, "an unresolved base must explain itself"
+        assert err.operation == "ensure_base_ref", (
+            "the fallback must name ensure_base_ref"
+        )
+        assert str(err) == "Cannot resolve base ref 'main'", (
+            "the fallback must name the unresolved base"
+        )
+        assert fetched is False, "the direct path must not report a fetch"
 
     def test_a_silent_primary_verification_failure_adds_no_fallback(self) -> None:
         """The remote-prefix path returns verify_ref's silent failure as-is."""
@@ -829,7 +887,9 @@ class TestEnsureBaseRef:
             ok, err, fetched = git_mod.ensure_base_ref(
                 REPO, "origin/main", always_fetch=True
             )
-        assert (ok, err, fetched) == (False, None, True)
+        assert (ok, err, fetched) == (False, None, True), (
+            "a silent primary verification failure must add no fallback"
+        )
 
     def test_the_ensure_verify_order_is_pinned(self) -> None:
         """The remote-prefix path ensures the branch before verifying it."""
@@ -854,8 +914,12 @@ class TestEnsureBaseRef:
             ok, err, fetched = git_mod.ensure_base_ref(
                 REPO, "origin/main", always_fetch=False
             )
-        assert (ok, err, fetched) == (True, None, False)
-        assert events == ["ensure", "verify"]
+        assert (ok, err, fetched) == (True, None, False), (
+            "the ordered ensure path must succeed"
+        )
+        assert events == ["ensure", "verify"], (
+            "the helper must ensure before it verifies"
+        )
 
     def test_the_observer_is_forwarded_to_the_ensure(self) -> None:
         """The observer reaches the remote-branch helper unchanged."""
@@ -872,7 +936,9 @@ class TestEnsureBaseRef:
                 always_fetch=False,
                 observer=observer,
             )
-        assert (ok, err, fetched) == (True, None, False)
+        assert (ok, err, fetched) == (True, None, False), (
+            "the forwarded observer must not change the result"
+        )
         ensure.assert_called_once_with(
             REPO, "origin", "main", always_fetch=False, observer=observer
         )
