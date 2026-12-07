@@ -1673,6 +1673,35 @@ passed. Ordinary test runs may still use `-n auto`.
 Review an `.ambr` diff as a user-facing output change, not as incidental test
 churn. Commit `tests/__snapshots__/` with the test change that produced it.
 
+### Mutation-testing harness
+
+`make` does not run mutation testing. The scheduled
+`.github/workflows/mutation-testing.yml` dispatches the shared-actions mutmut
+workflow, and the same run can be started locally with:
+
+```bash
+uv run --with mutmut==3.6.0 mutmut run --max-children 3
+```
+
+The run copies the package into `mutants/` and instruments every mutated call
+with mutmut's trampoline. Tests that cannot hold under that instrumentation
+skip themselves through `tests/mutmut_support.py`, which detects the trampoline
+import in the copied package. Those tests measure a fresh interpreter's
+imports, measure `tracemalloc` allocation, or flood tens of thousands of lines
+and become far too slow once every call is trampolined. The normal suite still
+runs them; only a mutation run skips them, so their coverage is not part of the
+mutation result.
+
+`[tool.mutmut]` in `pyproject.toml` records the harness adjustments: `scripts/`
+is copied as a directory because mutmut 3.6 copies a listed file without
+creating its parent, `pytest_add_cli_args` raises the per-test timeout for the
+instrumented suite, and `testpaths` keeps `make test` from collecting the
+generated sandbox. `tests/conftest.py` pins mutmut's source paths to absolute
+paths because the trampoline re-resolves them on every stats call, which a test
+that changes the working directory would otherwise break.
+
+The run is informational: a surviving mutant is a test gap, not a failing gate.
+
 ### Workflow pins and Dependabot
 
 Dependabot owns the upgrade of GitHub Actions and reusable workflows, including
