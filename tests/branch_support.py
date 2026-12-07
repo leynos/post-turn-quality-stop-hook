@@ -77,6 +77,13 @@ class FakeBranchState:
         #: ``calls`` log records the pinned commit, so this list is what proves
         #: which ref was compared.
         self.merge_base_refs: list[str] = []
+        #: Every fetch request, so a test can pin the remote, branch, fetch
+        #: policy and observer the gate supplied.
+        self.fetch_requests: list[tuple[str, str, bool, FetchReporter | None]] = []
+        #: Every ancestry question, so a test can pin both compared OIDs.
+        self.is_ancestor_requests: list[tuple[str, str]] = []
+        #: Every remote whose URL was requested, so a test can pin the name.
+        self.remote_url_requests: list[str] = []
 
     def current_branch(self) -> tuple[str | None, HookError | None]:
         """Return the prepared branch answer, or the next scripted one."""
@@ -101,8 +108,8 @@ class FakeBranchState:
         observer: FetchReporter | None = None,
     ) -> tuple[bool, HookError | None, bool]:
         """Return the prepared fetch answer and record the request."""
-        del remote, branch, observer
         self.calls.append("ensure_remote_branch_ref")
+        self.fetch_requests.append((remote, branch, always_fetch, observer))
         error = None if self.fetch_ok else HookError("fetch", "offline")
         return self.fetch_ok, error, always_fetch
 
@@ -117,15 +124,15 @@ class FakeBranchState:
     def is_ancestor(
         self, ancestor: str, descendant: str
     ) -> tuple[bool | None, HookError | None]:
-        """Return the prepared ancestry answer."""
-        del ancestor, descendant
+        """Return the prepared ancestry answer and record both OIDs."""
         self.calls.append("is_ancestor")
+        self.is_ancestor_requests.append((ancestor, descendant))
         return self.ancestor, self.ancestor_error
 
     def remote_url(self, remote: str) -> tuple[str | None, HookError | None]:
-        """Return the prepared remote URL."""
-        del remote
+        """Return the prepared remote URL and record the remote name."""
         self.calls.append("remote_url")
+        self.remote_url_requests.append(remote)
         return self.remote, self.remote_error
 
     def upstream_ref(self) -> tuple[str | None, HookError | None]:
@@ -152,14 +159,17 @@ class FakeTargetEnumerator:
     """Return a prepared target availability and record every read."""
 
     def __init__(self, available: frozenset[str] | HookError) -> None:
-        """Serve ``available`` and start the call counter at zero."""
+        """Serve ``available`` and start the call log empty."""
         self._available = available
         self.calls = 0
+        #: The repository and driver each read named, so a test can pin the
+        #: binding the gate received.
+        self.requests: list[tuple[Path, object]] = []
 
     def __call__(self, repo: Path, driver: object) -> frozenset[str] | HookError:
-        """Count the read and return the prepared availability."""
-        del repo, driver
+        """Record the read and return the prepared availability."""
         self.calls += 1
+        self.requests.append((repo, driver))
         return self._available
 
 
