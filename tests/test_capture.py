@@ -753,6 +753,7 @@ class TestCapturedRun:  # ruff:ignore[too-many-public-methods]  # one fixture co
             "a line containing an expectation marker is excluded as a whole"
         )
 
+    @pytest.mark.timeout(180)
     @pytest.mark.skipif(
         MUTMUT_INSTRUMENTED,
         reason="mutmut's trampoline allocation dominates the measured window",
@@ -1113,6 +1114,7 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
 
         assert result.stdout == "a\nb\nc\n", f"got {result.stdout!r}"
 
+    @pytest.mark.timeout(180)
     @pytest.mark.skipif(
         MUTMUT_INSTRUMENTED,
         reason="mutmut's trampoline allocation dominates the measured window",

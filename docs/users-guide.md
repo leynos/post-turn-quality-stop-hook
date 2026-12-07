@@ -371,10 +371,11 @@ The primary remote is selected in this order:
 3. The lexicographically first configured remote.
 4. No primary remote.
 
-The hook fetches the configured base ref only when the ref is missing. Set
-`POST_TURN_ALWAYS_FETCH=1` to fetch every time before checking quality gates.
-PR-base checks fetch their base branch when they have enough GitHub information
-to evaluate the gate.
+The hook fetches the tracking ref of the configured base ref only when it is
+missing. Set `POST_TURN_ALWAYS_FETCH=1` to fetch a matching tracking ref on
+every run. A base ref outside the primary remote is only verified, never
+fetched. PR-base checks fetch their base branch when they have enough GitHub
+information to evaluate the gate.
 
 Changed files are collected from three sources:
 
@@ -771,7 +772,7 @@ protected_branches = ["main", "stable"]
 
 | Variable                       | Default       | Effect                                                            |
 | ------------------------------ | ------------- | ----------------------------------------------------------------- |
-| `POST_TURN_ALWAYS_FETCH`       | unset         | Fetch the base ref before every quality check when truthy.        |
+| `POST_TURN_ALWAYS_FETCH`       | unset         | Refresh the base ref's tracking branch before every check.        |
 | `POST_TURN_BASE_REF`           | `origin/main` | Base ref used for merge-base and changed-file detection.          |
 | `POST_TURN_BUILD_DRIVER`       | `auto`        | Select `auto`, `netsuke`, or `make`.                              |
 | `POST_TURN_COMPUSH`            | ignored       | Legacy no-op; use configuration gate toggles.                     |
