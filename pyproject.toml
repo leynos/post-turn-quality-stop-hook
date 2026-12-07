@@ -154,12 +154,22 @@ pytest_add_cli_args_test_selection = ["tests/"]
 # the instrumentation rather than the capture code.
 # The trampoline also adds a Python call to every function, so a tight loop
 # that finishes well inside the suite's 30-second default can exceed it here.
+# The hook end-to-end suites spawn full hook subprocesses that inherit the
+# instrumented package and MUTANT_UNDER_TEST; they map orchestration, not the
+# unit gate functions this mutation scope covers, and make stats collection
+# recursively slow. They are ignored for mutation runs only.
 pytest_add_cli_args = [
   "--deselect=tests/test_branch_gate_boundaries.py::test_the_gate_module_imports_without_adapters",
   "--deselect=tests/test_quality_boundaries.py::test_the_quality_domain_imports_without_a_renderer",
   "--deselect=tests/test_pipeline.py::TestUpstreamPortBoundary::test_only_the_refresh_command_reads_the_port",
   "--deselect=tests/test_capture.py::TestCapturedRun::test_repeated_strong_evidence_stays_bounded",
   "--deselect=tests/test_capture.py::TestCapturedRun::test_peak_allocation_stays_far_below_the_streamed_output",
+  "--ignore=tests/test_hook_cli_integration.py",
+  "--ignore=tests/test_hook_end_to_end.py",
+  "--ignore=tests/test_hook_failure_limit.py",
+  "--ignore=tests/test_hook_log_commands.py",
+  "--ignore=tests/test_hook_log_interruptions.py",
+  "--ignore=tests/test_hook_log_parity.py",
   "--timeout=600",
 ]
 # tests/test_templates.py reads the canonical template copy relative to
