@@ -377,6 +377,10 @@ for index in range({_MANIFEST_TARGET_COUNT}):
         )
         assert enumeration.launched is True
 
+    @pytest.mark.skipif(
+        MUTMUT_INSTRUMENTED,
+        reason="mutmut's trampoline stalls the 150,000-token streamed edge",
+    )
     def test_a_target_after_a_megabyte_of_outputs_is_still_found(
         self, tmp_path: Path
     ) -> None:
