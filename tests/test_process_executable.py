@@ -147,3 +147,32 @@ class TestIsExecutableAvailable:
             ),
         ):
             assert process_mod.is_executable_available("git") is True
+
+
+class TestResolveExecutable:
+    """The resolved path is the one a launch must use."""
+
+    def test_resolution_returns_the_absolute_found_path(self) -> None:
+        """A found executable is returned as its absolute path, not a marker."""
+        with (
+            mock.patch.object(
+                process_mod, "_subprocess_env", return_value={"PATH": "/tools/bin"}
+            ),
+            mock.patch.object(
+                process_mod.shutil, "which", return_value="/tools/bin/git"
+            ),
+        ):
+            resolved = process_mod.resolve_executable("git")
+
+        assert resolved == "/tools/bin/git", (
+            f"expected the resolved path but got {resolved!r}"
+        )
+
+    def test_the_lookup_receives_the_resolved_environment(self) -> None:
+        """The platform lookup reads the environment the probe resolved."""
+        environ = {"PATH": "/tools/bin", "HOME": "/captured/home"}
+        with mock.patch.object(process_mod, "_which_in", return_value=None) as which:
+            resolved = process_mod.resolve_executable("make", environ=environ)
+
+        assert resolved is None
+        which.assert_called_once_with("make", "/tools/bin", environ)

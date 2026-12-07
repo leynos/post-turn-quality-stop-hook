@@ -91,6 +91,12 @@ REPO = Path("/fake/repo")
 #: answer from the host.
 CONTROLLED_PATH = "/controlled/bin"
 
+#: Environment snapshot and home the controlled selection supplies. They are
+#: deliberately unlike the live process so a probe that drops either argument
+#: is observable rather than accidentally equivalent.
+CAPTURED_ENVIRON = {"PATH": "/captured/bin", "HOME": "/captured/home"}
+CAPTURED_HOME = Path("/captured/home")
+
 #: Executable names the controlled scenarios configure. They do not exist on
 #: any host, so only the fake lookup can report them available.
 NETSUKE_BIN = "t-netsuke"
@@ -115,13 +121,16 @@ class _ExecutableProbe:
     ----------
     calls
         Every ``(name, path)`` pair the production code searched.
+    environment_calls
+        Every ``(environ, home)`` pair handed to the environment builder.
 
     """
 
     def __init__(self, available: cabc.Iterable[str]) -> None:
-        """Remember the available names and start an empty search log."""
+        """Remember the available names and start empty search logs."""
         self._available = frozenset(available)
         self.calls: list[tuple[str, str | None]] = []
+        self.environment_calls: list[tuple[cabc.Mapping[str, str], Path | None]] = []
 
     def __call__(self, executable: str, *, path: str | None = None) -> str | None:
         """Record one lookup and answer from the controlled PATH."""
@@ -138,8 +147,14 @@ def _controlled_probe(
     """Pin executable lookup to a sentinel PATH for the duration of a test."""
     probe = _ExecutableProbe(available)
 
-    def fixed_environment(*_args: object, **_kwargs: object) -> dict[str, str]:
-        """Return the sentinel environment every child would receive."""
+    def fixed_environment(
+        *_args: object,
+        environ: cabc.Mapping[str, str],
+        home: Path | None = None,
+        **_kwargs: object,
+    ) -> dict[str, str]:
+        """Record the environment inputs and return the sentinel PATH."""
+        probe.environment_calls.append((environ, home))
         return {"PATH": CONTROLLED_PATH}
 
     with (
@@ -162,6 +177,8 @@ def _options(
         build_driver=build_driver,
         netsuke_bin=netsuke_bin,
         make_bin=make_bin,
+        environ=CAPTURED_ENVIRON,
+        environment_home=CAPTURED_HOME,
     )
 
 
@@ -174,6 +191,13 @@ def _assert_probe_used_controlled_path(
         assert name in names, f"unexpected executable probe {name!r}"
         assert path == CONTROLLED_PATH, (
             f"the probe for {name!r} searched {path!r}, not the supplied PATH"
+        )
+    for environment, home in probe.environment_calls:
+        assert environment == CAPTURED_ENVIRON, (
+            f"the probe used {environment!r}, not the supplied environment"
+        )
+        assert home == CAPTURED_HOME, (
+            f"the probe used home {home!r}, not the supplied home"
         )
 
 
@@ -466,16 +490,162 @@ class TestGetMakeTargets:
         makefile.write_text("lint:\n", encoding="utf-8")
 
         with mock.patch.object(driver_mod, "parse_makefile", side_effect=exc):
-            targets = driver_mod.get_make_targets(tmp_path).available
+            enumeration = driver_mod.get_make_targets(tmp_path)
 
-        assert isinstance(targets, HookError), (
-            f"expected a HookError but got {targets!r}"
+        assert enumeration == driver_mod.TargetEnumeration(
+            available=HookError(
+                "get_make_targets", f"could not read {makefile}: {exc}"
+            ),
+            launched=False,
+        ), f"expected the exact read failure but got {enumeration!r}"
+
+    def test_a_variable_expanded_target_line_does_not_abort_parsing(
+        self, tmp_path: Path
+    ) -> None:
+        """A target line containing a make reference is scanned without raising."""
+        makefile = tmp_path / "Makefile"
+        makefile.write_text("$(TARGETS): dep\nlint:\n", encoding="utf-8")
+
+        targets = driver_mod.parse_makefile(makefile)
+
+        assert "lint" in targets, (
+            f"expected the ordinary rule to survive the reference line but got "
+            f"{targets!r}"
         )
-        assert targets.operation == "get_make_targets", (
-            f"expected the get_make_targets operation but got {targets.operation!r}"
+
+    def test_missing_makefile_reports_an_unlaunched_enumeration(
+        self, tmp_path: Path
+    ) -> None:
+        """A repository without a Makefile reports the exact launched sentinel."""
+        enumeration = driver_mod.get_make_targets(tmp_path)
+
+        assert enumeration == driver_mod.TargetEnumeration(
+            available=frozenset(), exit_status=0, launched=False
+        ), f"expected the unlaunched empty enumeration but got {enumeration!r}"
+
+    def test_makefile_directory_reports_an_unlaunched_enumeration(
+        self, tmp_path: Path
+    ) -> None:
+        """A directory named Makefile is not read, so it reports no launch."""
+        (tmp_path / "Makefile").mkdir()
+
+        enumeration = driver_mod.get_make_targets(tmp_path)
+
+        assert enumeration == driver_mod.TargetEnumeration(
+            available=frozenset(), exit_status=0, launched=False
+        ), f"expected the unlaunched empty enumeration but got {enumeration!r}"
+
+
+class TestMakefileHelpers:
+    """Direct tests for the Makefile line and word parsing helpers."""
+
+    def test_a_trailing_continuation_is_emitted(self) -> None:
+        """A final continued line is kept even without a terminating line."""
+        result = driver_mod._logical_makefile_lines("tail \\")
+
+        assert result == ["tail  "], f"expected the continued line but got {result!r}"
+
+    def test_a_continuation_joins_the_indented_following_line(self) -> None:
+        """The continuation strips the following line's indentation."""
+        result = driver_mod._logical_makefile_lines("first \\\n   second")
+
+        assert result == ["first  second"], (
+            f"expected the joined logical line but got {result!r}"
         )
-        assert str(targets).startswith(f"could not read {makefile}: "), (
-            f"expected the read failure to name {makefile} but got {str(targets)!r}"
+
+    def test_an_even_trailing_backslash_count_is_literal(self) -> None:
+        """Two trailing backslashes are literal, so the line does not continue."""
+        result = driver_mod._logical_makefile_lines("even \\\\\nnext")
+
+        assert result == ["even \\\\", "next"], (
+            f"expected two literal lines but got {result!r}"
+        )
+
+    def test_recipe_and_comment_lines_declare_no_targets(self) -> None:
+        """Tabs mark recipes and hashes mark comments, so neither names targets."""
+        assert driver_mod._make_rule_target_names("\tfoo: bar") == set()
+        assert driver_mod._make_rule_target_names("# docs: build") == set()
+
+    def test_an_indented_rule_line_keeps_its_target_words(self) -> None:
+        """Indentation before a rule does not change its target words."""
+        result = driver_mod._make_rule_target_names("  lint check-fmt: build")
+
+        assert result == {"lint", "check-fmt"}, (
+            f"expected both targets but got {result!r}"
+        )
+
+    def test_an_uppercase_target_survives_the_separator_scan(self) -> None:
+        """A target name containing X is not mistaken for a comment or assignment."""
+        line = "Xtarget: dep"
+
+        result = driver_mod._make_rule_separator_index(line)
+
+        assert result == line.index(":"), f"expected the rule colon but got {result!r}"
+
+    def test_a_leading_assignment_operator_stops_the_scan(self) -> None:
+        """A line beginning with an assignment operator has no rule colon."""
+        result = driver_mod._make_rule_separator_index("= value: x")
+
+        assert result is None, f"expected no separator but got {result!r}"
+
+    @pytest.mark.parametrize(
+        "assignment",
+        ["VAR := value", "VAR ::= value"],
+        ids=["simple", "immediate"],
+    )
+    def test_an_assignment_is_not_a_rule_separator(self, assignment: str) -> None:
+        """Both assignment spellings contain a colon but declare no target."""
+        assert driver_mod._make_rule_target_names(assignment) == set()
+
+    @pytest.mark.parametrize(
+        ("line", "index", "expected"),
+        [
+            ("$(x)", 0, True),
+            ("${x}", 0, True),
+            ("$", 0, False),
+            ("$x", 0, False),
+            ("$X(", 0, False),
+            ("a(b", 0, False),
+            ("x$(", 1, True),
+            ("$(x", 0, True),
+            ("$(", 0, True),
+        ],
+        ids=[
+            "parenthesised",
+            "braced",
+            "bare-dollar",
+            "dollar-letter",
+            "dollar-uppercase",
+            "non-dollar-open",
+            "qualified-dollar",
+            "unclosed-reference",
+            "reference-at-end",
+        ],
+    )
+    def test_reference_detection_requires_a_dollar_and_an_opener(
+        self, line: str, index: int, *, expected: bool
+    ) -> None:
+        """Only ``$(`` and ``${`` begin a make reference."""
+        assert driver_mod._starts_make_reference(line, index) is expected
+
+    def test_escaped_whitespace_stays_inside_one_target(self) -> None:
+        """An escaped space does not split the target word."""
+        result = driver_mod._split_make_target_words("target\\ with\\ spaces")
+
+        assert result == {"target with spaces"}, (
+            f"expected one escaped target but got {result!r}"
+        )
+
+    def test_a_leading_space_is_not_part_of_a_target(self) -> None:
+        """A leading separator splits before any word, leaving no empty target."""
+        assert driver_mod._split_make_target_words(" leading") == {"leading"}
+
+    def test_a_trailing_escape_is_kept_in_the_target(self) -> None:
+        """A final backslash is literal because it escapes no character."""
+        result = driver_mod._split_make_target_words("trailing\\")
+
+        assert result == {"trailing\\"}, (
+            f"expected the literal backslash but got {result!r}"
         )
 
 
@@ -718,28 +888,52 @@ sys.exit(1)
             ),
         )
 
-        assert enumeration.available == {"check-fmt", "lint"}, (
-            f"expected target set but got {enumeration.available!r}"
-        )
-        assert enumeration.exit_status == 0, (
-            f"expected a successful status but got {enumeration.exit_status!r}"
-        )
+        assert enumeration == driver_mod.TargetEnumeration(
+            available=frozenset({"check-fmt", "lint"}),
+            exit_status=0,
+            launched=True,
+        ), f"expected the exact successful enumeration but got {enumeration!r}"
+
+    def test_a_synthetic_launch_failure_keeps_the_enumeration_unlaunched(
+        self,
+    ) -> None:
+        """A synthetic unlaunched result is carried into the enumeration."""
+
+        def runner(
+            _cmd: list[str],
+            _cwd: Path,
+            _max_chars: int,
+            *,
+            on_stdout_chunk: object = None,
+            **_kwargs: object,
+        ) -> process_mod.LaunchedProcess:
+            """Stream one edge and report a synthetic launch failure."""
+            if callable(on_stdout_chunk):
+                on_stdout_chunk("build lint: phony\n")
+            return process_mod.LaunchedProcess(
+                args=["netsuke", "generate"],
+                returncode=0,
+                stdout="build lint: phony\n",
+                stderr="",
+                launched=False,
+            )
+
+        enumeration = driver_mod.get_netsuke_targets(REPO, runner=runner)
+
+        assert enumeration == driver_mod.TargetEnumeration(
+            available=frozenset({"lint"}), exit_status=0, launched=False
+        ), f"expected the unlaunched enumeration but got {enumeration!r}"
 
     def test_returns_error_on_failure(self) -> None:
         """Non-zero exit from netsuke -> error message."""
         with mock.patch.object(driver_mod, "run_bounded") as mock_run:
             mock_run.return_value = _completed(1, stderr="netsuke: not found")
             enumeration = driver_mod.get_netsuke_targets(REPO)
-        targets = enumeration.available
-        assert isinstance(targets, HookError), (
-            f"expected an enumeration error but got {targets!r}"
-        )
-        assert "netsuke: not found" in str(targets), (
-            f"expected error message but got {targets!r}"
-        )
-        assert enumeration.exit_status == 1, (
-            "the record must carry the status the child itself returned"
-        )
+        assert enumeration == driver_mod.TargetEnumeration(
+            available=HookError("get_netsuke_targets", "netsuke: not found"),
+            exit_status=1,
+            launched=True,
+        ), f"expected the exact failed enumeration but got {enumeration!r}"
         mock_run.assert_called_once_with(
             ["netsuke", "generate"],
             REPO,
@@ -790,35 +984,27 @@ sys.exit(1)
             side_effect=FileNotFoundError(2, "No such file or directory", "netsuke"),
         ):
             enumeration = driver_mod.get_netsuke_targets(REPO)
-        targets = enumeration.available
-        assert isinstance(targets, HookError), (
-            f"expected an enumeration error when netsuke is missing but got {targets!r}"
-        )
-        assert "netsuke not found on PATH" in str(targets), (
-            f"expected missing-executable error but got {targets!r}"
-        )
+        assert enumeration == driver_mod.TargetEnumeration(
+            available=HookError("get_netsuke_targets", "netsuke not found on PATH"),
+            launched=False,
+        ), f"expected the exact missing-executable result but got {enumeration!r}"
         assert (
             enumeration.recorded_exit_status == launch_status_mod.LAUNCH_FAILURE_STATUS
         ), "a command that never started has no child status to record"
 
     def test_returns_a_launch_failure_when_the_executable_cannot_run(self) -> None:
-        """PermissionError -> error message, no targets, launch-failure status."""
-        with mock.patch.object(
-            driver_mod,
-            "run_bounded",
-            side_effect=PermissionError(13, "Permission denied", "netsuke"),
-        ):
+        """PermissionError -> exact launch failure with the shared status."""
+        launch_error = PermissionError(13, "Permission denied", "netsuke")
+        with mock.patch.object(driver_mod, "run_bounded", side_effect=launch_error):
             enumeration = driver_mod.get_netsuke_targets(REPO)
-        targets = enumeration.available
-        assert isinstance(targets, HookError), (
-            f"expected an enumeration error but got {targets!r}"
-        )
-        assert "cannot be executed" in str(targets), (
-            f"expected the execution failure to be named but got {targets!r}"
-        )
-        assert enumeration.launched is False, (
-            "an executable that never ran must not be reported as launched"
-        )
+
+        assert enumeration == driver_mod.TargetEnumeration(
+            available=HookError(
+                "get_netsuke_targets",
+                f"netsuke cannot be executed: {launch_error}",
+            ),
+            launched=False,
+        ), f"expected the exact launch failure but got {enumeration!r}"
         assert (
             enumeration.recorded_exit_status == launch_status_mod.LAUNCH_FAILURE_STATUS
         ), "a launch failure is not a child status"
@@ -835,17 +1021,30 @@ sys.exit(1)
         with mock.patch.object(driver_mod, "run_bounded", side_effect=launch_error):
             enumeration = driver_mod.get_netsuke_targets(REPO)
 
-        targets = enumeration.available
-        assert isinstance(targets, HookError), (
-            f"expected a launch failure but got an escaping error: {targets!r}"
-        )
-        assert "netsuke cannot be executed" in str(targets), (
-            f"the message must name the executable that failed: {targets!r}"
-        )
-        assert enumeration.launched is False
+        assert enumeration == driver_mod.TargetEnumeration(
+            available=HookError(
+                "get_netsuke_targets",
+                f"netsuke cannot be executed: {launch_error}",
+            ),
+            launched=False,
+        ), f"expected the exact launch failure but got {enumeration!r}"
         assert (
             enumeration.recorded_exit_status == launch_status_mod.LAUNCH_FAILURE_STATUS
         ), "a command that never started has no child status to record"
+
+    def test_a_launch_error_without_a_filename_names_the_executable(self) -> None:
+        """An error naming no file falls back to the executable's own name."""
+        launch_error = OSError(8, "Exec format error")
+        with mock.patch.object(driver_mod, "run_bounded", side_effect=launch_error):
+            enumeration = driver_mod.get_netsuke_targets(REPO)
+
+        assert enumeration == driver_mod.TargetEnumeration(
+            available=HookError(
+                "get_netsuke_targets",
+                f"netsuke could not be launched: {launch_error}",
+            ),
+            launched=False,
+        ), f"expected the executable fallback but got {enumeration!r}"
 
     def test_a_working_directory_failure_names_the_directory(self) -> None:
         """A refused working directory is named instead of the executable."""
@@ -853,17 +1052,41 @@ sys.exit(1)
         with mock.patch.object(driver_mod, "run_bounded", side_effect=launch_error):
             enumeration = driver_mod.get_netsuke_targets(REPO)
 
-        targets = enumeration.available
-        assert isinstance(targets, HookError), (
-            f"expected a launch failure but got an escaping error: {targets!r}"
-        )
-        assert str(REPO) in str(targets), (
-            f"the message must name the directory that failed: {targets!r}"
-        )
-        assert "netsuke cannot be executed" not in str(targets), (
-            f"the executable did not fail, so it must not be blamed: {targets!r}"
-        )
-        assert enumeration.launched is False
+        assert enumeration == driver_mod.TargetEnumeration(
+            available=HookError(
+                "get_netsuke_targets",
+                f"{REPO} could not be used as the working directory: {launch_error}",
+            ),
+            launched=False,
+        ), f"expected the working-directory message but got {enumeration!r}"
+
+    def test_a_synthetic_failure_keeps_the_child_status_and_flags(
+        self,
+    ) -> None:
+        """A synthetic unlaunched failure keeps its status and remains unlaunched."""
+
+        def runner(
+            _cmd: list[str],
+            _cwd: Path,
+            _max_chars: int,
+            **_kwargs: object,
+        ) -> process_mod.LaunchedProcess:
+            """Report a synthetic nonzero launch failure."""
+            return process_mod.LaunchedProcess(
+                args=["netsuke", "generate"],
+                returncode=3,
+                stdout="",
+                stderr="generate failed",
+                launched=False,
+            )
+
+        enumeration = driver_mod.get_netsuke_targets(REPO, runner=runner)
+
+        assert enumeration == driver_mod.TargetEnumeration(
+            available=HookError("get_netsuke_targets", "generate failed"),
+            exit_status=3,
+            launched=False,
+        ), f"expected the synthetic failure result but got {enumeration!r}"
 
 
 # ---------------------------------------------------------------------------
@@ -1371,6 +1594,12 @@ class TestNetsukeManifestParsing:
             "second",
             "last",
         }
+
+    def test_an_overlong_output_token_is_discarded(self) -> None:
+        """A token past the retention limit is dropped, not truncated and kept."""
+        oversize = "x" * (driver_mod._NETSUKE_TARGET_LIMIT + 1)
+
+        assert _parse_whole(f"build {oversize} lint: phony") == {"lint"}
 
 
 class TestNetsukeTargets:

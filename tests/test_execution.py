@@ -100,7 +100,9 @@ class TestRunBuildTargets:
         request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt", "lint"])
 
         with (
-            mock.patch.object(exec_mod, "resolve_executable", return_value="make"),
+            mock.patch.object(
+                exec_mod, "resolve_executable", return_value="/resolved/make"
+            ),
             mock.patch.object(
                 exec_mod,
                 "run_bounded",
@@ -110,7 +112,7 @@ class TestRunBuildTargets:
             result = exec_mod.run_build_targets(REPO, request, 12000)
 
         mock_run.assert_called_once_with(
-            ["make", "--no-print-directory", "check-fmt", "lint"],
+            ["/resolved/make", "--no-print-directory", "check-fmt", "lint"],
             REPO,
             12000,
             environ=None,
@@ -118,7 +120,7 @@ class TestRunBuildTargets:
         )
         assert result == policy_mod.CommandResult(
             kind="code",
-            cmd="make --no-print-directory check-fmt lint",
+            cmd="/resolved/make --no-print-directory check-fmt lint",
             exit_code=0,
             stdout="ok\n",
             stderr="warn\n",
@@ -160,7 +162,9 @@ class TestRunBuildTargets:
 
         with (
             mock.patch.object(
-                exec_mod, "resolve_executable", return_value="custom-netsuke"
+                exec_mod,
+                "resolve_executable",
+                return_value="/resolved/custom-netsuke",
             ),
             mock.patch.object(exec_mod, "run_bounded") as mock_run,
         ):
@@ -168,7 +172,7 @@ class TestRunBuildTargets:
             result = exec_mod.run_build_targets(REPO, request, 12000)
 
         mock_run.assert_called_once_with(
-            ["custom-netsuke", "build", "lint"],
+            ["/resolved/custom-netsuke", "build", "lint"],
             REPO,
             12000,
             environ=None,
@@ -176,7 +180,7 @@ class TestRunBuildTargets:
         )
         assert result == policy_mod.CommandResult(
             kind="code",
-            cmd="custom-netsuke build lint",
+            cmd="/resolved/custom-netsuke build lint",
             exit_code=0,
             stdout="built\n",
             stderr="",
@@ -184,6 +188,31 @@ class TestRunBuildTargets:
             launched=True,
             targets=("lint",),
         ), f"expected the exact netsuke result but got {result!r}"
+
+    def test_the_supplied_environment_and_home_reach_probe_and_runner(self) -> None:
+        """Resolution and the launch both use the invocation's environment."""
+        driver = driver_mod.BuildDriver("make", "make", "Makefile")
+        request = exec_mod.BuildTargetRequest(driver, "code", ["lint"])
+        environ = {"PATH": "/captured/bin", "HOME": "/captured/home"}
+        home = Path("/captured/home")
+
+        with (
+            mock.patch.object(
+                exec_mod, "resolve_executable", return_value="make"
+            ) as resolve,
+            mock.patch.object(exec_mod, "run_bounded") as bounded,
+        ):
+            bounded.return_value = _completed(0)
+            exec_mod.run_build_targets(REPO, request, 12000, environ=environ, home=home)
+
+        resolve.assert_called_once_with("make", environ=environ, home=home)
+        bounded.assert_called_once_with(
+            ["make", "--no-print-directory", "lint"],
+            REPO,
+            12000,
+            environ=environ,
+            home=home,
+        )
 
     def test_a_launch_failure_returns_the_exact_result(self) -> None:
         """A command that never started names its executable and keeps no output."""
@@ -1248,6 +1277,7 @@ class TestTruncate:
         [
             (-1, ""),
             (0, ""),
+            (1, "a"),
             (27, "abcdefghijklmnopqrstuvwxyzA"),
             (28, "abcdefghijklmnopqrstuvwxyzAB"),
             (29, "\n... (output truncated) ...\n9"),
@@ -1259,6 +1289,7 @@ class TestTruncate:
         ids=[
             "negative",
             "zero",
+            "one",
             "marker-minus-one",
             "marker-length",
             "marker-plus-one",

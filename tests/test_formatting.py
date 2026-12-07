@@ -217,8 +217,8 @@ class TestFormatTargetSummary:
             build_driver="make",
             targets_requested=("check-fmt", "lint"),
             targets_present=("check-fmt", "lint"),
-            targets_run=("check-fmt",),
-            targets_skipped=("lint",),
+            targets_run=("check-fmt", "lint", "typecheck"),
+            targets_skipped=("markdownlint", "nixie"),
         )
 
         result = formatting_mod._format_target_summary(report)
@@ -229,8 +229,8 @@ class TestFormatTargetSummary:
             "",
             "Requested build targets: check-fmt lint",
             "Targets present: check-fmt lint",
-            "Targets run: check-fmt",
-            "Targets skipped (missing): lint",
+            "Targets run: check-fmt lint typecheck",
+            "Targets skipped (missing): markdownlint nixie",
         ], f"expected the full target summary but got {result!r}"
 
     def test_an_empty_report_renders_nothing(self) -> None:
@@ -494,20 +494,10 @@ class TestLowSpaceNotice:
             LowSpace(path=Path("/scratch"), free_bytes=1024),
         ))
 
-        assert notice.startswith("quality gates skipped: "), (
-            f"expected the skip prefix but got {notice!r}"
-        )
-        data = str(Path("/data"))
-        scratch = str(Path("/scratch"))
-        assert f"{data} has 0 B free" in notice, (
-            f"expected {data}'s measured space but got {notice!r}"
-        )
-        assert f"{scratch} has 1.0 KiB free" in notice, (
-            f"expected {scratch}'s measured space but got {notice!r}"
-        )
-        assert "free disk space and re-run" in notice, (
-            f"expected the operator instruction but got {notice!r}"
-        )
+        assert notice == (
+            "quality gates skipped: /data has 0 B free, "
+            "/scratch has 1.0 KiB free; free disk space and re-run"
+        ), f"expected the exact notice but got {notice!r}"
 
     def test_a_path_with_a_newline_stays_on_one_line(self) -> None:
         """A legal newline in a path is escaped rather than splitting the notice."""
@@ -519,6 +509,18 @@ class TestLowSpaceNotice:
         assert "\n" not in notice, f"expected one line but got {notice!r}"
         assert expected in notice, (
             f"expected the escaped path in the notice but got {notice!r}"
+        )
+
+    def test_a_path_with_a_carriage_return_is_escaped(self) -> None:
+        """A carriage return in a path is escaped like the other line breaks."""
+        notice = formatting_mod.low_space_notice((
+            LowSpace(path=Path("/a\rb"), free_bytes=0),
+        ))
+
+        expected = str(Path("/a\rb")).replace("\r", "\\r")
+        assert "\r" not in notice, f"expected one line but got {notice!r}"
+        assert expected in notice, (
+            f"expected the escaped carriage return but got {notice!r}"
         )
 
     def test_a_repo_with_a_newline_stays_on_one_line(self) -> None:
@@ -552,20 +554,21 @@ class TestDiskExhaustionNotice:
             groups=("code", "markdown"),
         )
 
-        assert notice.startswith("quality gates skipped: "), (
-            f"expected the skip prefix but got {notice!r}"
-        )
-        assert "code, markdown" in notice, (
-            f"expected both affected groups but got {notice!r}"
-        )
-        assert "/repo" in notice, f"expected the repository but got {notice!r}"
-        assert "No space left on device" in notice, (
-            f"expected the cause but got {notice!r}"
-        )
-        assert "free disk space and re-run" in notice, (
-            f"expected the operator instruction but got {notice!r}"
-        )
-        assert "\n" not in notice, f"expected one line but got {notice!r}"
+        assert notice == (
+            "quality gates skipped: /repo reported disk exhaustion while "
+            "running code, markdown targets (No space left on device); "
+            "free disk space and re-run"
+        ), f"expected the exact notice but got {notice!r}"
+
+    def test_notice_without_groups_names_the_enumeration(self) -> None:
+        """No affected group means the failure happened while reading targets."""
+        notice = formatting_mod.disk_exhaustion_notice(repo=Path("/repo"), groups=())
+
+        assert notice == (
+            "quality gates skipped: /repo reported disk exhaustion while "
+            "reading build targets (No space left on device); "
+            "free disk space and re-run"
+        ), f"expected the enumeration notice but got {notice!r}"
 
 
 class TestPreparationFailureDecision:
