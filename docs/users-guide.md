@@ -772,7 +772,7 @@ protected_branches = ["main", "stable"]
 
 | Variable                       | Default       | Effect                                                            |
 | ------------------------------ | ------------- | ----------------------------------------------------------------- |
-| `POST_TURN_ALWAYS_FETCH`       | unset         | Refresh the base ref's tracking branch before every check.        |
+| `POST_TURN_ALWAYS_FETCH`       | unset         | Refresh matching `<primary_remote>/` refs; verify others.         |
 | `POST_TURN_BASE_REF`           | `origin/main` | Base ref used for merge-base and changed-file detection.          |
 | `POST_TURN_BUILD_DRIVER`       | `auto`        | Select `auto`, `netsuke`, or `make`.                              |
 | `POST_TURN_COMPUSH`            | ignored       | Legacy no-op; use configuration gate toggles.                     |
