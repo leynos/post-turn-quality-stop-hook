@@ -255,17 +255,25 @@ class TestCompushCheckCompatibility:
         """A dirty tree retains the legacy commit-and-push reminder payload."""
         with (
             mock.patch.object(
-                compush_mod, "get_upstream_ref", return_value=("origin/feature", None)
-            ),
+                compush_mod,
+                "get_upstream_ref",
+                return_value=("origin/feature", None),
+            ) as get_upstream,
             mock.patch.object(
-                compush_mod, "has_uncommitted_changes", return_value=(True, None)
-            ),
+                compush_mod,
+                "has_uncommitted_changes",
+                return_value=(True, None),
+            ) as dirty,
+            mock.patch.object(compush_mod, "has_unpushed_commits") as ahead,
         ):
             result = pipeline_mod.compush_check(REPO)
 
         assert result == 0, (
             "Legacy compush_check must always return the hook pass code."
         )
+        get_upstream.assert_called_once_with(REPO)
+        dirty.assert_called_once_with(REPO)
+        ahead.assert_not_called()
         assert json.loads(capsys.readouterr().out) == {
             "decision": "block",
             "reason": "Please commit and push to origin/feature",
@@ -277,15 +285,23 @@ class TestCompushCheckCompatibility:
         """Dirty work still receives the old fallback reminder without an upstream."""
         with (
             mock.patch.object(
-                compush_mod, "get_upstream_ref", return_value=(None, "no upstream")
-            ),
+                compush_mod,
+                "get_upstream_ref",
+                return_value=(None, "no upstream"),
+            ) as get_upstream,
             mock.patch.object(
-                compush_mod, "has_uncommitted_changes", return_value=(True, None)
-            ),
+                compush_mod,
+                "has_uncommitted_changes",
+                return_value=(True, None),
+            ) as dirty,
+            mock.patch.object(compush_mod, "has_unpushed_commits") as ahead,
         ):
             result = pipeline_mod.compush_check(REPO)
 
         assert result == 0, "Legacy compush_check must pass on dirty-tree reminders."
+        get_upstream.assert_called_once_with(REPO)
+        dirty.assert_called_once_with(REPO)
+        ahead.assert_not_called()
         assert json.loads(capsys.readouterr().out) == {
             "decision": "block",
             "reason": "Please commit and push to origin (upstream not configured)",
@@ -297,22 +313,60 @@ class TestCompushCheckCompatibility:
         """A clean but ahead branch retains the legacy push-only payload."""
         with (
             mock.patch.object(
-                compush_mod, "get_upstream_ref", return_value=("origin/feature", None)
-            ),
+                compush_mod,
+                "get_upstream_ref",
+                return_value=("origin/feature", None),
+            ) as get_upstream,
             mock.patch.object(
-                compush_mod, "has_uncommitted_changes", return_value=(False, None)
-            ),
+                compush_mod,
+                "has_uncommitted_changes",
+                return_value=(False, None),
+            ) as dirty,
             mock.patch.object(
-                compush_mod, "has_unpushed_commits", return_value=(True, None)
-            ),
+                compush_mod,
+                "has_unpushed_commits",
+                return_value=(True, None),
+            ) as ahead,
         ):
             result = pipeline_mod.compush_check(REPO)
 
         assert result == 0, "Legacy compush_check must pass on ahead-branch reminders."
+        get_upstream.assert_called_once_with(REPO)
+        dirty.assert_called_once_with(REPO)
+        ahead.assert_called_once_with(REPO, "origin/feature")
         assert json.loads(capsys.readouterr().out) == {
             "decision": "block",
             "reason": "Please push committed changes to origin/feature",
         }, "Ahead-branch compatibility payload must preserve its legacy wording."
+
+    def test_a_clean_tree_with_nothing_to_push_is_silent(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A clean tree that is not ahead has no push status to report."""
+        with (
+            mock.patch.object(
+                compush_mod,
+                "get_upstream_ref",
+                return_value=("origin/feature", None),
+            ),
+            mock.patch.object(
+                compush_mod,
+                "has_uncommitted_changes",
+                return_value=(False, None),
+            ),
+            mock.patch.object(
+                compush_mod,
+                "has_unpushed_commits",
+                return_value=(False, None),
+            ) as ahead,
+        ):
+            result = pipeline_mod.compush_check(REPO)
+
+        ahead.assert_called_once_with(REPO, "origin/feature")
+        assert result == 0, "Nothing to push must not fail the compatibility helper."
+        assert capsys.readouterr().out == "", (
+            "A clean, pushed tree must not emit a compatibility block."
+        )
 
     def test_missing_upstream_on_clean_tree_is_silent(
         self, capsys: pytest.CaptureFixture[str]
@@ -320,16 +374,22 @@ class TestCompushCheckCompatibility:
         """Without a clean-tree upstream there is no push status to report."""
         with (
             mock.patch.object(
-                compush_mod, "get_upstream_ref", return_value=(None, "no upstream")
-            ),
+                compush_mod,
+                "get_upstream_ref",
+                return_value=(None, "no upstream"),
+            ) as get_upstream,
             mock.patch.object(
-                compush_mod, "has_uncommitted_changes", return_value=(False, None)
-            ),
+                compush_mod,
+                "has_uncommitted_changes",
+                return_value=(False, None),
+            ) as dirty,
             mock.patch.object(compush_mod, "has_unpushed_commits") as mock_ahead,
         ):
             result = pipeline_mod.compush_check(REPO)
 
         assert result == 0, "Missing upstream must not fail the compatibility helper."
+        get_upstream.assert_called_once_with(REPO)
+        dirty.assert_called_once_with(REPO)
         mock_ahead.assert_not_called()
         assert capsys.readouterr().out == "", (
             "A clean tree without an upstream must not emit a compatibility block."
@@ -740,6 +800,221 @@ class TestProtectionFromAnswer:
         )
 
 
+class TestBranchProtectionHelpers:
+    """The protection helpers return complete values for every answer shape."""
+
+    @pytest.mark.parametrize(
+        ("branch_state", "expected"),
+        [
+            (
+                FakeBranchState(branch="main"),
+                branch_gates_mod.BranchProtectionCheck(
+                    is_protected=True, branch="main"
+                ),
+            ),
+            (
+                FakeBranchState(branch="feature"),
+                branch_gates_mod.BranchProtectionCheck(
+                    is_protected=False, branch="feature"
+                ),
+            ),
+            (
+                FakeBranchState(branch=None),
+                branch_gates_mod.BranchProtectionCheck(is_protected=False),
+            ),
+        ],
+        ids=("protected", "unprotected", "detached"),
+    )
+    def test_current_branch_protection_answers_the_whole_check(
+        self,
+        branch_state: FakeBranchState,
+        expected: branch_gates_mod.BranchProtectionCheck,
+    ) -> None:
+        """A live branch answer becomes the complete protection check."""
+        assert (
+            branch_gates_mod._current_branch_protection(branch_state, ("main",))
+            == expected
+        )
+
+    def test_current_branch_protection_carries_a_read_error(self) -> None:
+        """A failed branch read is not mistaken for a detached or unprotected head."""
+        error = HookError("current_branch", "git branch failed")
+        check = branch_gates_mod._current_branch_protection(
+            FakeBranchState(branch="main", branch_error=error), ("main",)
+        )
+
+        assert check == branch_gates_mod.BranchProtectionCheck(
+            is_protected=False, error=error
+        )
+
+    @pytest.mark.parametrize(
+        ("repository", "expected"),
+        [
+            (
+                FakeRepositoryOperations(branch="main"),
+                branch_gates_mod.BranchProtectionCheck(
+                    is_protected=True, branch="main"
+                ),
+            ),
+            (
+                FakeRepositoryOperations(branch="feature"),
+                branch_gates_mod.BranchProtectionCheck(
+                    is_protected=False, branch="feature"
+                ),
+            ),
+            (
+                FakeRepositoryOperations(branch=None),
+                branch_gates_mod.BranchProtectionCheck(is_protected=False),
+            ),
+        ],
+        ids=("protected", "unprotected", "detached"),
+    )
+    def test_repository_branch_protection_answers_the_whole_check(
+        self,
+        repository: FakeRepositoryOperations,
+        expected: branch_gates_mod.BranchProtectionCheck,
+    ) -> None:
+        """The repository port's answer becomes the same complete check."""
+        assert (
+            branch_gates_mod._repository_branch_protection(repository, ("main",))
+            == expected
+        )
+
+    def test_repository_branch_protection_carries_a_read_error(self) -> None:
+        """The repository port's failed read keeps its error."""
+        error = HookError("current_branch", "git branch failed")
+        check = branch_gates_mod._repository_branch_protection(
+            FakeRepositoryOperations(branch="main", branch_error=error), ("main",)
+        )
+
+        assert check == branch_gates_mod.BranchProtectionCheck(
+            is_protected=False, error=error
+        )
+
+    def test_a_read_error_returns_a_git_error_pass(self) -> None:
+        """A protection read error settles the gate as a fail-open pass."""
+        error = HookError("current_branch", "git branch failed")
+
+        decision = branch_gates_mod._protected_branch_skip_decision(
+            "uncommitted_changes",
+            branch_gates_mod.BranchProtectionCheck(is_protected=False, error=error),
+            "local",
+        )
+
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="uncommitted_changes",
+            outcome="pass",
+            error=error,
+            reason="git error",
+        )
+
+    def test_an_unprotected_branch_returns_no_decision(self) -> None:
+        """An unprotected branch leaves the gate to decide normally."""
+        decision = branch_gates_mod._protected_branch_skip_decision(
+            "unpushed_commits",
+            branch_gates_mod.BranchProtectionCheck(
+                is_protected=False, branch="feature"
+            ),
+            "local",
+        )
+
+        assert decision is None
+
+    @pytest.mark.parametrize("match_kind", ["local", "upstream"])
+    def test_a_protected_branch_returns_the_skip_metadata(
+        self, match_kind: typ.Literal["local", "upstream"]
+    ) -> None:
+        """A protected branch skips with the branch and match kind recorded."""
+        decision = branch_gates_mod._protected_branch_skip_decision(
+            "unpushed_commits",
+            branch_gates_mod.BranchProtectionCheck(is_protected=True, branch="main"),
+            match_kind,
+        )
+
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="skip",
+            matched_branch="main",
+            match_kind=match_kind,
+            reason=f"protected branch main ({match_kind})",
+        )
+
+
+def _facts_with_upstream_ref(upstream_ref: str | None) -> GitFacts:
+    """Return facts carrying only the upstream ref the snapshot guard reads."""
+    return GitFacts(
+        primary_remote="origin",
+        upstream_ref=upstream_ref,
+        pr_base_local_ref=None,
+        local_base_commit=None,
+        three_way_merge_is_configured=False,
+    )
+
+
+class TestUpstreamSnapshotGuards:
+    """The protected-upstream skip applies only to the snapshot's checkout."""
+
+    @pytest.mark.parametrize(
+        ("live_ref", "snapshot_ref", "expected"),
+        [
+            ("origin/main", "origin/main", True),
+            ("origin/topic", "origin/main", False),
+            (None, None, True),
+            (None, "origin/main", False),
+            ("origin/main", None, False),
+        ],
+        ids=("same", "repointed", "both-absent", "lost", "gained"),
+    )
+    def test_upstream_ref_must_still_match_the_snapshot(
+        self, live_ref: str | None, snapshot_ref: str | None, expected: bool
+    ) -> None:
+        """A live upstream answer matches only the snapshot it repeats."""
+        branch_state = FakeBranchState(live_upstream_ref=live_ref)
+
+        assert (
+            branch_gates_mod._upstream_matches_snapshot(
+                branch_state, _facts_with_upstream_ref(snapshot_ref)
+            )
+            is expected
+        )
+
+    def test_an_unreadable_live_upstream_is_not_a_match(self) -> None:
+        """A failed live read cannot prove the snapshot describes the checkout."""
+        error = HookError("upstream_ref", "git rev-parse failed")
+        branch_state = FakeBranchState(
+            live_upstream_ref="origin/main", upstream_ref_error=error
+        )
+
+        assert not branch_gates_mod._upstream_matches_snapshot(
+            branch_state, _facts_with_upstream_ref("origin/main")
+        )
+
+    @pytest.mark.parametrize(
+        ("snapshot_branch", "live_branch", "expected"),
+        [
+            ("feature", "feature", True),
+            ("feature", "other", False),
+            (None, "feature", False),
+            ("feature", None, False),
+        ],
+        ids=("same", "moved", "unattributed", "detached"),
+    )
+    def test_snapshot_describes_checkout(
+        self, snapshot_branch: str | None, live_branch: str | None, expected: bool
+    ) -> None:
+        """Only a snapshot naming the live branch describes the checkout."""
+        facts = dataclasses.replace(
+            _facts_with_upstream_ref("origin/main"), branch=snapshot_branch
+        )
+        protection = branch_gates_mod.BranchProtectionCheck(
+            is_protected=False, branch=live_branch
+        )
+
+        assert (
+            branch_gates_mod._snapshot_describes_checkout(facts, protection) is expected
+        )
+
+
 class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test per gate path is the point of the class.
     """Tests for uncommitted and unpushed gate decisions.
 
@@ -800,7 +1075,12 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
         _emit_gate(decision)
 
         payload = json.loads(capsys.readouterr().out)
-        assert decision.should_block is True
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="uncommitted_changes",
+            outcome="block",
+            payload=state_mod.BlockPayload(template="uncommitted_required.j2"),
+            reason="uncommitted changes present",
+        )
         assert payload["decision"] == "block"
         assert "Please commit outstanding changes" in payload["reason"]
         assert repository.calls == ["current_branch", "has_uncommitted_work"], (
@@ -835,9 +1115,11 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
         )
 
-        assert decision.outcome == "pass"
-        assert decision.reason == "working tree clean"
-        assert decision.error is None
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="uncommitted_changes",
+            outcome="pass",
+            reason="working tree clean",
+        )
         assert capsys.readouterr().out == ""
 
     def test_uncommitted_changes_gate_blocks_on_detached_head(
@@ -851,7 +1133,12 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
         _emit_gate(decision)
 
         payload = json.loads(capsys.readouterr().out)
-        assert decision.should_block is True
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="uncommitted_changes",
+            outcome="block",
+            payload=state_mod.BlockPayload(template="uncommitted_required.j2"),
+            reason="uncommitted changes present",
+        )
         assert payload["decision"] == "block"
 
     def test_uncommitted_changes_gate_skips_protected_branch(
@@ -865,9 +1152,13 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
         )
 
-        assert blocked.should_block is False
-        assert blocked.outcome == "skip"
-        assert blocked.matched_branch == "main"
+        assert blocked == state_mod.BranchStateGateDecision(
+            gate="uncommitted_changes",
+            outcome="skip",
+            matched_branch="main",
+            match_kind="local",
+            reason="protected branch main (local)",
+        )
         assert "has_uncommitted_work" not in repository.calls, (
             "a protected branch must not be asked about dirtiness"
         )
@@ -886,8 +1177,11 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
 
         decision = branch_gates_mod.uncommitted_changes_gate(repository, options)
 
-        assert decision.outcome == "skip"
-        assert decision.reason == "gate disabled by configuration"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="uncommitted_changes",
+            outcome="skip",
+            reason="gate disabled by configuration",
+        )
         assert repository.calls == [], (
             f"a disabled gate must ask no question, but asked {repository.calls!r}"
         )
@@ -905,9 +1199,12 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
         )
 
-        assert decision.outcome == "pass"
-        assert decision.error is error
-        assert decision.reason == "git error"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="uncommitted_changes",
+            outcome="pass",
+            error=error,
+            reason="git error",
+        )
         assert "has_uncommitted_work" not in repository.calls, (
             "an unreadable branch must settle the gate before the dirty query"
         )
@@ -925,9 +1222,12 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
         )
 
-        assert decision.outcome == "pass"
-        assert decision.error is error
-        assert decision.reason == "git error"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="uncommitted_changes",
+            outcome="pass",
+            error=error,
+            reason="git error",
+        )
         assert capsys.readouterr().out == ""
 
     def test_unpushed_commits_gate_blocks(
@@ -957,7 +1257,11 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             )
             _emit_unpushed(refresh)
         payload = json.loads(capsys.readouterr().out)
-        assert decision.should_block is True
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="block",
+            reason="unpushed commits present",
+        )
         assert payload["decision"] == "block"
         assert "origin/feature" in payload["reason"]
 
@@ -973,10 +1277,13 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
                 branch_state=FakeBranchState(branch="main"),
             )
 
-        assert blocked.should_block is False
-        assert blocked.outcome == "skip"
-        assert blocked.matched_branch == "main"
-        assert blocked.match_kind == "local"
+        assert blocked == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="skip",
+            matched_branch="main",
+            match_kind="local",
+            reason="protected branch main (local)",
+        )
         unpushed.assert_not_called()
         assert capsys.readouterr().out == ""
 
@@ -992,10 +1299,13 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
                 branch_state=FakeBranchState(branch="main"),
             )
 
-        assert decision.should_block is False
-        assert decision.outcome == "skip"
-        assert decision.matched_branch == "main"
-        assert decision.match_kind == "local"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="skip",
+            matched_branch="main",
+            match_kind="local",
+            reason="protected branch main (local)",
+        )
         unpushed.assert_not_called()
         assert capsys.readouterr().out == ""
 
@@ -1009,10 +1319,13 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
                 state, state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
             )
 
-        assert blocked.should_block is False
-        assert blocked.outcome == "skip"
-        assert blocked.matched_branch == "main"
-        assert blocked.match_kind == "upstream"
+        assert blocked == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="skip",
+            matched_branch="main",
+            match_kind="upstream",
+            reason="protected branch main (upstream)",
+        )
         unpushed.assert_not_called()
         assert capsys.readouterr().out == ""
 
@@ -1028,10 +1341,13 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
                 state, state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
             )
 
-        assert decision.should_block is False
-        assert decision.outcome == "skip"
-        assert decision.matched_branch == "main"
-        assert decision.match_kind == "upstream"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="skip",
+            matched_branch="main",
+            match_kind="upstream",
+            reason="protected branch main (upstream)",
+        )
         unpushed.assert_not_called()
         assert capsys.readouterr().out == ""
 
@@ -1059,9 +1375,11 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             decision = _decide_unpushed(state, options, branch_state=moved)
 
         ahead.assert_called_once()
-        assert decision.outcome == "pass", (
-            f"the gate must decide normally, got {decision.outcome!r}"
-        )
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="pass",
+            reason="no unpushed commits",
+        ), f"the gate must decide normally, got {decision!r}"
 
     def test_unpushed_commits_gate_blocks_unprotected_branch(
         self, capsys: pytest.CaptureFixture[str]
@@ -1091,7 +1409,11 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             _emit_unpushed(refresh)
 
         payload = json.loads(capsys.readouterr().out)
-        assert blocked.should_block is True
+        assert blocked == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="block",
+            reason="unpushed commits present",
+        )
         assert payload["decision"] == "block"
         assert "origin/feature" in payload["reason"]
 
@@ -1132,7 +1454,11 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             options=upstream_mod.FetchOptions(on_warning=_no_warnings, timeout=10.0),
         )
         payload = json.loads(capsys.readouterr().out)
-        assert decision.should_block is True
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="block",
+            reason="unpushed commits present",
+        )
         assert f"feature on {URL_UPSTREAM}" in payload["reason"]
 
     def test_unpushed_commits_gate_redacts_url_credentials(
@@ -1164,7 +1490,11 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             _emit_unpushed(refresh)
 
         payload = json.loads(capsys.readouterr().out)
-        assert decision.should_block is True
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="block",
+            reason="unpushed commits present",
+        )
         assert "secret" not in payload["reason"]
         assert "feature on https://example.invalid/hub.git" in payload["reason"]
 
@@ -1186,26 +1516,29 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             )
 
         ahead.assert_called_once_with(REPO, "remote-head")
-        assert decision.should_block is False
-        assert decision.outcome == "pass"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="pass",
+            reason="no unpushed commits",
+        )
 
     def test_unpushed_commits_gate_fails_open_when_remote_unverifiable(
         self,
     ) -> None:
         """An unreachable remote passes with a warning, not a block."""
         observer = _RecordingObserver()
+        error = HookError(
+            "fetch_upstream_head", "git fetch origin feature failed: offline"
+        )
         state = self._state_with_upstream("origin/feature")
         with (
             mock.patch.object(
+                upstream_mod, "remote_names", return_value=(["origin"], None)
+            ),
+            mock.patch.object(
                 upstream_mod,
                 "fetch_upstream_head",
-                return_value=(
-                    None,
-                    HookError(
-                        "fetch_upstream_head",
-                        "git fetch origin feature failed: offline",
-                    ),
-                ),
+                return_value=(None, error),
             ),
             mock.patch.object(upstream_mod, "has_unpushed_commits") as ahead,
         ):
@@ -1215,15 +1548,18 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
         observation_mod.record_gate_decision(observer, decision)
 
         ahead.assert_not_called()
-        assert decision.should_block is False
-        assert decision.outcome == "pass"
-        assert decision.error is not None
-        assert decision.error.message == "git fetch origin feature failed: offline"
-        assert any(
-            "could not verify the upstream" in warning for warning in observer.warnings
-        ), f"expected the gate warning, got {observer.warnings!r}"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="pass",
+            error=error,
+            reason="git error",
+            warning="unpushed gate could not verify the upstream origin/feature",
+        )
+        assert observer.warnings == [
+            "unpushed gate could not verify the upstream origin/feature"
+        ], f"expected the gate warning, got {observer.warnings!r}"
         assert observer.decisions == [
-            ("unpushed_commits", "pass", "git error", str(decision.error))
+            ("unpushed_commits", "pass", "git error", str(error))
         ]
 
     def test_unpushed_commits_gate_uses_local_ref_when_refresh_disabled(
@@ -1246,20 +1582,22 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
 
         fetch.assert_not_called()
         ahead.assert_called_once_with(REPO, "origin/feature")
-        assert decision.should_block is True
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="block",
+            reason="unpushed commits present",
+        )
 
     def test_unpushed_commits_gate_reports_upstream_resolution_error(
         self,
     ) -> None:
         """An unreadable upstream config passes with a warning."""
         observer = _RecordingObserver()
-        state = self._state_with_upstream(
-            None,
-            upstream_error=HookError(
-                "resolve_upstream",
-                "git config --get branch.feature.remote failed",
-            ),
+        error = HookError(
+            "resolve_upstream",
+            "git config --get branch.feature.remote failed",
         )
+        state = self._state_with_upstream(None, upstream_error=error)
         with mock.patch.object(upstream_mod, "fetch_upstream_head") as fetch:
             decision = _decide_unpushed(
                 state, state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
@@ -1267,13 +1605,19 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
         observation_mod.record_gate_decision(observer, decision)
 
         fetch.assert_not_called()
-        assert decision.should_block is False
-        assert decision.outcome == "pass"
-        assert decision.error is not None
-        assert decision.error.message == "git config --get branch.feature.remote failed"
-        assert any(
-            "could not resolve the upstream" in warning for warning in observer.warnings
-        ), f"expected the gate warning, got {observer.warnings!r}"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="pass",
+            error=error,
+            reason="git error",
+            warning="unpushed gate could not resolve the upstream",
+        )
+        assert observer.warnings == ["unpushed gate could not resolve the upstream"], (
+            f"expected the gate warning, got {observer.warnings!r}"
+        )
+        assert observer.decisions == [
+            ("unpushed_commits", "pass", "git error", str(error))
+        ]
 
     def test_unpushed_commits_gate_skips_without_upstream(self) -> None:
         """A branch with no configured upstream skips the check.
@@ -1288,11 +1632,11 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             )
 
         fetch.assert_not_called()
-        assert decision.should_block is False
-        assert decision.outcome == "skip", (
-            f"an unconfigured upstream must be a skipped check, got {decision!r}"
-        )
-        assert decision.reason == "no upstream configured"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="skip",
+            reason="no upstream configured",
+        ), f"an unconfigured upstream must be a skipped check, got {decision!r}"
 
     @pytest.mark.parametrize(
         "upstream",
@@ -1302,17 +1646,24 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
     def test_unpushed_commits_gate_skips_a_partial_upstream(
         self, upstream: tuple[str | None, str | None]
     ) -> None:
-        """A remote or branch missing from the facts skips without a block."""
+        """A remote or branch missing from the facts skips before the port."""
         state = self._state_with_upstream("origin/feature", upstream=upstream)
-        with mock.patch.object(upstream_mod, "fetch_upstream_head") as fetch:
-            decision = _decide_unpushed(
-                state, state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
-            )
+        source = _FakeUpstreamSource(
+            _comparison("origin", "feature", names=("origin",), ahead=True)
+        )
 
-        fetch.assert_not_called()
-        assert decision.should_block is False
-        assert decision.outcome == "skip"
-        assert decision.reason == "no upstream configured"
+        decision = _decide_unpushed(
+            state,
+            state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
+            source,
+        )
+
+        assert source.calls == 0, "a partial upstream must settle before the port"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="skip",
+            reason="no upstream configured",
+        )
 
     def test_unpushed_commits_gate_skips_when_facts_are_missing(self) -> None:
         """A failed fact collection leaves the gate skipped, never blocked."""
@@ -1323,9 +1674,11 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             )
 
         fetch.assert_not_called()
-        assert decision.should_block is False
-        assert decision.outcome == "skip"
-        assert decision.reason == "no upstream configured"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="skip",
+            reason="no upstream configured",
+        )
 
     def test_unpushed_commits_gate_skips_when_the_refresh_has_no_comparison(
         self,
@@ -1345,9 +1698,11 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             source=typ.cast("upstream_port_mod.UpstreamHeadSource", _NoUpstream()),
         )
 
-        assert decision.should_block is False
-        assert decision.outcome == "skip"
-        assert decision.reason == "no upstream configured"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="skip",
+            reason="no upstream configured",
+        )
 
     def test_unpushed_commits_gate_uses_local_upstream_branch(
         self, capsys: pytest.CaptureFixture[str]
@@ -1372,7 +1727,11 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
         payload = json.loads(capsys.readouterr().out)
         fetch.assert_not_called()
         ahead.assert_called_once_with(REPO, "refs/heads/integration")
-        assert decision.should_block is True
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="block",
+            reason="unpushed commits present",
+        )
         assert "integration" in payload["reason"]
 
     def test_protected_branch_skips_are_recorded(self) -> None:
@@ -1395,6 +1754,111 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             "match_kind": "upstream",
         }
 
+    def test_a_local_protected_skip_is_recorded(self) -> None:
+        """A protected local branch reports its skip metadata."""
+        observer = _RecordingObserver()
+        repository = FakeRepositoryOperations(branch="main")
+        decision = branch_gates_mod.uncommitted_changes_gate(
+            repository, state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
+        )
+
+        observation_mod.record_gate_decision(observer, decision)
+
+        assert observer.telemetry == [
+            (
+                "branch_state_gate_skip",
+                {
+                    "gate": "uncommitted_changes",
+                    "outcome": "skip",
+                    "matched_branch": "main",
+                    "match_kind": "local",
+                },
+            )
+        ]
+        assert observer.blocks == [], "a skip must not mark the run blocked"
+
+    def test_a_block_reports_no_matched_branch(self) -> None:
+        """A block is reported once with both match fields unset."""
+        observer = _RecordingObserver()
+        repository = FakeRepositoryOperations(dirty=True)
+        decision = branch_gates_mod.uncommitted_changes_gate(
+            repository, state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
+        )
+
+        observation_mod.record_gate_decision(observer, decision)
+
+        assert observer.telemetry == [
+            (
+                "branch_state_gate_block",
+                {
+                    "gate": "uncommitted_changes",
+                    "outcome": "block",
+                    "matched_branch": None,
+                    "match_kind": None,
+                },
+            )
+        ]
+        assert observer.blocks == ["uncommitted changes present"]
+
+    def test_a_reasonless_block_names_the_gate(self) -> None:
+        """A block without a recorded reason still gets a block marker."""
+        observer = _RecordingObserver()
+        decision = state_mod.BranchStateGateDecision(
+            gate="unpushed_commits", outcome="block"
+        )
+
+        observation_mod.record_gate_decision(observer, decision)
+
+        assert observer.blocks == ["unpushed_commits"]
+        assert observer.telemetry == [
+            (
+                "branch_state_gate_block",
+                {
+                    "gate": "unpushed_commits",
+                    "outcome": "block",
+                    "matched_branch": None,
+                    "match_kind": None,
+                },
+            )
+        ]
+
+    def test_a_clean_pass_reports_no_gate_telemetry(self) -> None:
+        """A pass is recorded as a decision but is not operator telemetry."""
+        observer = _RecordingObserver()
+        repository = FakeRepositoryOperations(dirty=False)
+        decision = branch_gates_mod.uncommitted_changes_gate(
+            repository, state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
+        )
+
+        observation_mod.record_gate_decision(observer, decision)
+
+        assert observer.telemetry == []
+        assert observer.decisions == [
+            ("uncommitted_changes", "pass", "working tree clean", None)
+        ]
+
+    def test_an_error_pass_reports_a_fixed_warning_without_telemetry(self) -> None:
+        """A failed query warns with fixed text and reports no outcome telemetry."""
+        observer = _RecordingObserver()
+        error = HookError("has_uncommitted_work", "git status failed: secret")
+        repository = FakeRepositoryOperations(dirty=None, dirty_error=error)
+        decision = branch_gates_mod.uncommitted_changes_gate(
+            repository, state_mod.StopCheckOptions(always_fetch=False, max_out=12000)
+        )
+
+        observation_mod.record_gate_decision(observer, decision)
+
+        assert observer.telemetry == []
+        assert observer.decisions == [
+            ("uncommitted_changes", "pass", "git error", "git status failed: secret")
+        ]
+        assert observer.warnings == [
+            (
+                "uncommitted_changes gate could not verify its repository state;"
+                " continuing without blocking"
+            )
+        ]
+
     @given(PROTECTED_BRANCH_SET_STRATEGY)
     def test_unpushed_gate_never_checks_ahead_for_protected_local_branch(
         self, branch_case: tuple[str, tuple[str, ...]]
@@ -1412,10 +1876,13 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
                 state, options, branch_state=FakeBranchState(branch=protected_branch)
             )
 
-        assert decision.should_block is False
-        assert decision.outcome == "skip"
-        assert decision.matched_branch == protected_branch
-        assert decision.match_kind == "local"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="skip",
+            matched_branch=protected_branch,
+            match_kind="local",
+            reason=f"protected branch {protected_branch} (local)",
+        )
         unpushed.assert_not_called()
 
     @given(PROTECTED_BRANCH_SET_STRATEGY, REMOTE_NAME_STRATEGY)
@@ -1448,10 +1915,13 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
                 ),
             )
 
-        assert decision.should_block is False
-        assert decision.outcome == "skip"
-        assert decision.matched_branch == protected_branch
-        assert decision.match_kind == "upstream"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="skip",
+            matched_branch=protected_branch,
+            match_kind="upstream",
+            reason=f"protected branch {protected_branch} (upstream)",
+        )
         unpushed.assert_not_called()
 
 
@@ -1503,7 +1973,11 @@ class TestUnpushedSnapshotBinding:
         assert decision.match_kind is None, (
             f"the stale upstream protection must not be applied: {decision!r}"
         )
-        assert decision.outcome == "block"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="block",
+            reason="unpushed commits present",
+        )
 
     def test_a_snapshot_without_a_branch_is_not_applied(self) -> None:
         """An unattributed upstream cannot protect the checked-out branch."""
@@ -1513,16 +1987,24 @@ class TestUnpushedSnapshotBinding:
         assert decision.match_kind is None, (
             f"an unattributed upstream must not protect the branch: {decision!r}"
         )
-        assert decision.outcome == "block"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="block",
+            reason="unpushed commits present",
+        )
 
     def test_a_snapshot_for_the_checked_out_branch_still_skips(self) -> None:
         """A snapshot that names ``topic`` still applies its protection."""
         decision, source = self._decide_while_checked_out("topic")
 
         assert source.calls == 0, "a bound protected upstream must skip the gate"
-        assert decision.outcome == "skip"
-        assert decision.matched_branch == "main"
-        assert decision.match_kind == "upstream"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="skip",
+            matched_branch="main",
+            match_kind="upstream",
+            reason="protected branch main (upstream)",
+        )
 
 
 class TestUnpushedUpstreamOptOut:
@@ -1549,6 +2031,9 @@ class TestUnpushedUpstreamOptOut:
             config=Config(unpushed_commits_refresh_upstream=False),
         )
         with (
+            mock.patch.object(
+                upstream_mod, "remote_names", return_value=(["origin"], None)
+            ),
             mock.patch.object(upstream_mod, "fetch_upstream_head") as fetch,
             mock.patch.object(upstream_mod, "has_unpushed_commits") as ahead,
         ):
@@ -1557,15 +2042,21 @@ class TestUnpushedUpstreamOptOut:
 
         fetch.assert_not_called()
         ahead.assert_not_called()
-        assert decision.should_block is False
-        assert decision.outcome == "pass"
-        assert decision.error is not None
-        assert decision.error.message == (
-            "upstream refresh is disabled and the upstream is not a local ref"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="pass",
+            error=HookError(
+                "refresh_comparison",
+                "upstream refresh is disabled and the upstream is not a local ref",
+            ),
+            reason="git error",
+            warning=(
+                f"unpushed gate could not verify the upstream feature on {URL_UPSTREAM}"
+            ),
         )
-        assert any(
-            "could not verify the upstream" in warning for warning in observer.warnings
-        ), f"expected the gate warning, got {observer.warnings!r}"
+        assert observer.warnings == [
+            f"unpushed gate could not verify the upstream feature on {URL_UPSTREAM}"
+        ], f"expected the gate warning, got {observer.warnings!r}"
 
 
 def _comparison(  # noqa: PLR0913 - mirrors the value object it builds
@@ -1659,9 +2150,12 @@ class TestUnpushedDecisionSeam:
 
         fetch.assert_not_called()
         ahead.assert_not_called()
-        assert decision.should_block is True
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="block",
+            reason="unpushed commits present",
+        )
         assert decision.payload is None, "the decision must not render a payload"
-        assert decision.error is None
 
     def test_prepared_comparison_passes_without_collecting_again(self) -> None:
         """A prepared comparison with no unpushed commits passes."""
@@ -1674,8 +2168,11 @@ class TestUnpushedDecisionSeam:
 
         fetch.assert_not_called()
         ahead.assert_not_called()
-        assert decision.should_block is False
-        assert decision.outcome == "pass"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="pass",
+            reason="no unpushed commits",
+        )
 
     def test_the_gate_never_calls_the_port(self) -> None:
         """The decision takes a value, so it cannot trigger transport work."""
@@ -1687,7 +2184,11 @@ class TestUnpushedDecisionSeam:
         )
 
         assert source.calls == 0, "constructing the decision must not read the port"
-        assert decision.should_block is False
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="pass",
+            reason="no unpushed commits",
+        )
 
     def test_emits_the_block_from_the_prepared_comparison(
         self, capsys: pytest.CaptureFixture[str]
@@ -1785,16 +2286,16 @@ class TestUnpushedUpstreamPort:
     def test_unavailable_comparison_passes_and_is_reported(self) -> None:
         """An unverifiable upstream passes with the port's error."""
         observer = _RecordingObserver()
+        error = HookError(
+            "fetch_upstream_head", "git fetch origin feature failed: offline"
+        )
         source = _FakeUpstreamSource(
             _comparison(
                 "origin",
                 "feature",
                 names=("origin",),
                 ahead=None,
-                error=HookError(
-                    "fetch_upstream_head",
-                    "git fetch origin feature failed: offline",
-                ),
+                error=error,
             )
         )
         decision = _decide_unpushed(
@@ -1804,14 +2305,16 @@ class TestUnpushedUpstreamPort:
         )
         observation_mod.record_gate_decision(observer, decision)
 
-        assert decision.should_block is False
-        assert decision.outcome == "pass"
-        assert decision.error is not None
-        assert decision.error.message == "git fetch origin feature failed: offline"
-        assert any(
-            "could not verify the upstream origin/feature" in warning
-            for warning in observer.warnings
-        ), f"expected the port error warning, got {observer.warnings!r}"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="pass",
+            error=error,
+            reason="git error",
+            warning="unpushed gate could not verify the upstream origin/feature",
+        )
+        assert observer.warnings == [
+            "unpushed gate could not verify the upstream origin/feature"
+        ], f"expected the port error warning, got {observer.warnings!r}"
 
     def test_local_upstream_comparison_passes(self) -> None:
         """A local upstream comparison passes when nothing is ahead."""
@@ -1822,8 +2325,11 @@ class TestUnpushedUpstreamPort:
             source,
         )
 
-        assert decision.should_block is False
-        assert decision.outcome == "pass"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="pass",
+            reason="no unpushed commits",
+        )
 
     def test_disabled_gate_skips_without_consulting_the_port(self) -> None:
         """The gate opt-out returns a skip and never reads the port."""
@@ -1840,7 +2346,11 @@ class TestUnpushedUpstreamPort:
         )
 
         assert source.calls == 0
-        assert decision.outcome == "skip"
+        assert decision == state_mod.BranchStateGateDecision(
+            gate="unpushed_commits",
+            outcome="skip",
+            reason="gate disabled by configuration",
+        )
 
 
 class _ModuleImportCollector(ast.NodeVisitor):
