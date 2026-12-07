@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import re
 import shutil
@@ -1159,6 +1160,50 @@ def _make_result(
     )
 
 
+@dataclasses.dataclass(slots=True)
+class _PartialRun:
+    """One partial-selection evaluation and the requests it issued."""
+
+    evaluation: quality_mod.QualityEvaluation
+    requests: list[tuple[Path, exec_mod.BuildTargetRequest, int]]
+    observer: RecordingObserver
+    selection: state_mod.CategorySelection
+
+
+def _run_partial_selection() -> _PartialRun:
+    """Evaluate a code-and-Markdown change with one target missing each."""
+    selection = quality_mod.select_categories(("src/app.py", "docs/guide.md"))
+    requests: list[tuple[Path, exec_mod.BuildTargetRequest, int]] = []
+
+    def run_commands(
+        repo: Path,
+        request: exec_mod.BuildTargetRequest,
+        max_out: int,
+    ) -> exec_mod.CommandResult:
+        """Record each request and return a not-launched result."""
+        requests.append((repo, request, max_out))
+        return _make_result(request, launched=False)
+
+    observer = RecordingObserver()
+    stage = quality_mod.QualityStage(
+        repo=REPO,
+        driver=_EVALUATION_DRIVER,
+        max_out=_EVALUATION_MAX_OUT,
+        enumerate_targets=lambda _repo, _driver: enumerated(
+            {"check-fmt", "markdownlint"}, launched=False
+        ),
+        run_commands=run_commands,
+        observer=observer,
+    )
+    evaluation = quality_mod.evaluate_changes(stage, selection)
+    return _PartialRun(
+        evaluation=evaluation,
+        requests=requests,
+        observer=observer,
+        selection=selection,
+    )
+
+
 class TestEvaluateChanges:
     """The evaluation retains every selected and observed value."""
 
@@ -1191,37 +1236,11 @@ class TestEvaluateChanges:
             f"a targetless selection reports nothing, got {observer.events!r}"
         )
 
-    def test_a_partial_selection_runs_present_targets_and_skips_missing(
-        self,
-    ) -> None:
-        """The evaluation retains requested, present, skipped and run targets."""
-        selection = quality_mod.select_categories(("src/app.py", "docs/guide.md"))
-        requests: list[tuple[Path, exec_mod.BuildTargetRequest, int]] = []
+    def test_a_partial_selection_returns_the_complete_evaluation(self) -> None:
+        """The evaluation retains requested, present, skipped and commands."""
+        run = _run_partial_selection()
 
-        def run_commands(
-            repo: Path,
-            request: exec_mod.BuildTargetRequest,
-            max_out: int,
-        ) -> exec_mod.CommandResult:
-            """Record each request and return a not-launched result."""
-            requests.append((repo, request, max_out))
-            return _make_result(request, launched=False)
-
-        observer = RecordingObserver()
-        stage = quality_mod.QualityStage(
-            repo=REPO,
-            driver=_EVALUATION_DRIVER,
-            max_out=_EVALUATION_MAX_OUT,
-            enumerate_targets=lambda _repo, _driver: enumerated(
-                {"check-fmt", "markdownlint"}, launched=False
-            ),
-            run_commands=run_commands,
-            observer=observer,
-        )
-
-        evaluation = quality_mod.evaluate_changes(stage, selection)
-
-        assert evaluation == state_mod.QualityEvaluation(
+        assert run.evaluation == state_mod.QualityEvaluation(
             categories=frozenset({"code", "markdown"}),
             build_driver=_EVALUATION_DRIVER.name,
             targets_requested=(
@@ -1248,8 +1267,13 @@ class TestEvaluateChanges:
                 ),
             ),
             worktree_may_have_changed=False,
-        ), f"expected the complete partial evaluation, got {evaluation!r}"
-        assert requests == [
+        ), f"expected the complete partial evaluation, got {run.evaluation!r}"
+
+    def test_a_partial_selection_requests_one_invocation_per_target(self) -> None:
+        """Present targets run once each, in code-then-Markdown order."""
+        run = _run_partial_selection()
+
+        assert run.requests == [
             (
                 REPO,
                 exec_mod.BuildTargetRequest(_EVALUATION_DRIVER, "code", ["check-fmt"]),
@@ -1262,18 +1286,17 @@ class TestEvaluateChanges:
                 ),
                 _EVALUATION_MAX_OUT,
             ),
-        ], f"expected one request per present target, got {requests!r}"
-        assert observer.selections == [
+        ], f"expected one request per present target, got {run.requests!r}"
+
+    def test_a_partial_selection_publishes_three_record_snapshots(self) -> None:
+        """The pre-enumeration, enumerated and final facts are published."""
+        run = _run_partial_selection()
+
+        assert run.observer.selections == [
             {
                 "build_driver": "make",
                 "build_driver_reason": "selected by the test",
-                "targets_requested": [
-                    "check-fmt",
-                    "lint",
-                    "typecheck",
-                    "markdownlint",
-                    "nixie",
-                ],
+                "targets_requested": list(run.selection.targets_requested),
                 "targets_available": [],
                 "targets_available_count": 0,
                 "targets_skipped": [],
@@ -1282,13 +1305,7 @@ class TestEvaluateChanges:
             {
                 "build_driver": "make",
                 "build_driver_reason": "selected by the test",
-                "targets_requested": [
-                    "check-fmt",
-                    "lint",
-                    "typecheck",
-                    "markdownlint",
-                    "nixie",
-                ],
+                "targets_requested": list(run.selection.targets_requested),
                 "targets_available": ["check-fmt", "markdownlint"],
                 "targets_available_count": 2,
                 "targets_skipped": ["lint", "typecheck", "nixie"],
@@ -1297,13 +1314,7 @@ class TestEvaluateChanges:
             {
                 "build_driver": "make",
                 "build_driver_reason": "selected by the test",
-                "targets_requested": [
-                    "check-fmt",
-                    "lint",
-                    "typecheck",
-                    "markdownlint",
-                    "nixie",
-                ],
+                "targets_requested": list(run.selection.targets_requested),
                 "targets_available": ["check-fmt", "markdownlint"],
                 "targets_available_count": 2,
                 "targets_skipped": ["lint", "typecheck", "nixie"],
@@ -1311,7 +1322,7 @@ class TestEvaluateChanges:
             },
         ], (
             "expected the pre-, post-enumeration and final snapshots, got "
-            f"{observer.selections!r}"
+            f"{run.observer.selections!r}"
         )
 
     @pytest.mark.parametrize(
