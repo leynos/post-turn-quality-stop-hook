@@ -1363,6 +1363,46 @@ class TestEvaluateChanges:
             ),
         ), f"expected the one command, got {evaluation.commands!r}"
 
+    def test_the_worktree_flag_accumulates_across_commands(self) -> None:
+        """An earlier launch keeps the flag true after a later quiet target."""
+        selection = quality_mod.select_categories(("src/app.py",))
+        available = {"check-fmt", "lint"}
+        launch_by_target = {"check-fmt": True, "lint": False}
+
+        def run_commands(
+            _repo: Path,
+            request: exec_mod.BuildTargetRequest,
+            _max_out: int,
+        ) -> exec_mod.CommandResult:
+            """Launch only the first target of the pair."""
+            target = request.targets[0]
+            return _make_result(request, launched=launch_by_target[target])
+
+        stage = quality_mod.QualityStage(
+            repo=REPO,
+            driver=_EVALUATION_DRIVER,
+            max_out=_EVALUATION_MAX_OUT,
+            enumerate_targets=lambda _repo, _driver: enumerated(
+                available, launched=False
+            ),
+            run_commands=run_commands,
+        )
+
+        evaluation = quality_mod.evaluate_changes(stage, selection)
+
+        assert evaluation.worktree_may_have_changed is True, (
+            "an earlier launched command must keep the flag true even when the "
+            f"last command did not launch, got {evaluation!r}"
+        )
+        assert [command.launched for command in evaluation.commands] == [
+            True,
+            False,
+        ], f"expected one launched and one quiet command, got {evaluation.commands!r}"
+        assert [command.targets for command in evaluation.commands] == [
+            ("check-fmt",),
+            ("lint",),
+        ], f"expected the code targets in order, got {evaluation.commands!r}"
+
     def test_a_failed_code_target_does_not_stop_the_markdown_group(
         self,
     ) -> None:
