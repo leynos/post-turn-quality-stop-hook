@@ -1594,6 +1594,8 @@ The tests cover:
 - category-to-target mapping,
 - blocking output, branch-state gates, and PR-rebase integration,
 - protected-branch skip behaviour for uncommitted changes and unpushed commits,
+- whole-decision, protection-helper, telemetry, compush and Git-facts
+  contracts, including the exact Git query arguments and the fail-open paths,
 - property tests proving protected local or upstream branches never reach the
   unpushed ahead check,
 - property tests for the truncation budget and ordered deduplication in
@@ -1640,7 +1642,28 @@ Git plumbing tests: it mocks `git_mod.run`, invokes the query callable, and
 checks the reported `HookError` operation and message.
 `tests/process_support.py` holds the environment-replacement helper used by the
 subprocess tests; it keeps `MUTANT_UNDER_TEST` visible so mutation runs still
-associate the exercised function with its test.
+associate the exercised function with its test. `tests/branch_gate_support.py`
+holds the expected branch-gate decisions, telemetry records and compush query
+patches used by the gate tests, so each test states only the path it exercises.
+
+### Mutation testing
+
+Mutation testing is a scheduled informational gate, not part of `make test`.
+The workflow runs mutmut 3.6.0 with Python 3.14. `[tool.mutmut]` in
+`pyproject.toml` names the mutable source, the test selection, and the files
+mutmut copies into its sandbox. The sandbox needs `docs/templates/`, `scripts/`
+and `Makefile`; naming the `scripts/` directory rather than a file inside it is
+required because mutmut copies a file without creating its parent directory.
+
+Mutation runs start pytest with extra arguments. Tests that instrumentation
+invalidates are deselected or ignored for those runs only: fresh-interpreter
+import boundary tests, one source-inspection test, allocation measurements with
+fixed child timeouts, and the hook end-to-end suites that spawn instrumented
+hook subprocesses. The run also gets a 600-second timeout because the stats
+trampoline resolves source paths and records a hit on every call.
+
+`testpaths = ["tests"]` keeps a generated `mutants/` sandbox out of an ordinary
+pytest collection, so a completed mutation run cannot poison `make test`.
 
 Add tests at the same behavioural level as the change. For example, target
 selection changes should exercise the relevant quality unit and
