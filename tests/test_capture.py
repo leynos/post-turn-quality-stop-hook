@@ -12,6 +12,7 @@ from unittest import mock
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from mutmut_support import MUTMUT_INSTRUMENTED
 
 from post_turn_quality_stop_hook import capture as capture_mod
 from post_turn_quality_stop_hook import execution as exec_mod
@@ -543,6 +544,10 @@ class TestCapturedRun:  # ruff:ignore[too-many-public-methods]  # one fixture co
             "a report after the first evidence segment must still classify"
         )
 
+    @pytest.mark.skipif(
+        MUTMUT_INSTRUMENTED,
+        reason="mutmut's per-call trampoline makes a 60,000-line flood too slow",
+    )
     def test_an_early_report_survives_a_later_candidate_flood(
         self, tmp_path: Path
     ) -> None:
@@ -571,6 +576,10 @@ class TestCapturedRun:  # ruff:ignore[too-many-public-methods]  # one fixture co
             "the early write failure must survive the later expectation flood"
         )
 
+    @pytest.mark.skipif(
+        MUTMUT_INSTRUMENTED,
+        reason="mutmut's per-call trampoline makes a 60,000-line flood too slow",
+    )
     def test_an_indented_watch_limit_survives_a_candidate_flood(
         self, tmp_path: Path
     ) -> None:
@@ -603,6 +612,10 @@ class TestCapturedRun:  # ruff:ignore[too-many-public-methods]  # one fixture co
             "the indented watch limit must suppress the bare disk phrase"
         )
 
+    @pytest.mark.skipif(
+        MUTMUT_INSTRUMENTED,
+        reason="mutmut's per-call trampoline makes a 60,000-line flood too slow",
+    )
     def test_an_indented_genuine_report_survives_a_candidate_flood(
         self, tmp_path: Path
     ) -> None:
@@ -911,6 +924,10 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
             "the whitespace keeps the assertion marker visible"
         )
 
+    @pytest.mark.skipif(
+        MUTMUT_INSTRUMENTED,
+        reason="mutmut's per-call trampoline makes a 50,000-line flood too slow",
+    )
     def test_a_watch_flood_does_not_evict_a_write_report(self) -> None:
         """Watch-limit evidence has its own window, separate from writes."""
         sink = capture_mod._StreamSink(100)

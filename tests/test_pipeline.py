@@ -36,6 +36,7 @@ from branch_support import (
 from decision_log_support import _make_log, _read_records, _settings
 from hypothesis import given
 from hypothesis import strategies as st
+from mutmut_support import MUTMUT_INSTRUMENTED
 from observer_support import RecordingObserver as _RecordingObserver
 from observer_support import no_warnings as _no_warnings
 from preparation_support import FakePreparation, preparation_factory
@@ -2423,6 +2424,10 @@ class TestUpstreamPortBoundary:
             f" {imported & banned!r}"
         )
 
+    @pytest.mark.skipif(
+        MUTMUT_INSTRUMENTED,
+        reason="mutmut adds top-level mutant functions to the parsed source",
+    )
     def test_only_the_refresh_command_reads_the_port(self) -> None:
         """The decision never calls the port; only the refresh step does."""
         assert self._functions_calling(branch_gates_mod, "refresh_comparison") == {
