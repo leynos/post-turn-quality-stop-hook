@@ -501,7 +501,8 @@ class StopCheckOptions:
     Attributes
     ----------
     always_fetch
-        Whether to always fetch origin/main.
+        Whether to always fetch the base ref's tracking branch under the
+        primary remote before checking it.
     max_out
         Maximum number of output characters to capture.
     compush
