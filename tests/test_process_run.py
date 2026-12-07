@@ -394,6 +394,10 @@ class TestRunOSError:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A missing filename names the cwd ``.`` rather than a phantom path."""
+        # mutmut's stats trampoline resolves its source paths against the live
+        # working directory, so the directory this test switches to needs a
+        # stand-in package entry.
+        (tmp_path / "post_turn_quality_stop_hook").mkdir()
         monkeypatch.chdir(tmp_path)
         missing = FileNotFoundError(2, "No such file or directory")
 

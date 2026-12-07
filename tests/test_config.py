@@ -489,6 +489,10 @@ def test_an_unresolvable_home_reads_no_user_configuration(tmp_path: Path) -> Non
     """
     repository = tmp_path / "repo"
     repository.mkdir()
+    # mutmut's stats trampoline resolves its source paths against the live
+    # working directory, so the directory this test switches to needs a
+    # stand-in package entry.
+    (repository / "post_turn_quality_stop_hook").mkdir()
     (repository / ".config" / "post-turn-quality-stop-hook").mkdir(parents=True)
     (repository / ".config" / "post-turn-quality-stop-hook" / "config.toml").write_text(
         "log_enabled = false\n", encoding="utf-8"
