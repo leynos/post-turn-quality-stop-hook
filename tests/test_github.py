@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import threading
 import types
 from unittest import mock
 
@@ -274,6 +275,38 @@ class TestLookupPr:
 
         assert summary is None
         assert future.timeouts == [0.25]
+
+    def test_a_real_slow_lookup_times_out(self) -> None:
+        """A real worker that outlives the budget is reported as no summary.
+
+        The worker is released only after the lookup returns, so the thread
+        pool's shutdown waits for it. The wait is bounded so the test cannot
+        hang, but it is not a deadline assertion: the caller's timeout only
+        decides the lookup's result.
+        """
+        release = threading.Event()
+        sentinel = PullRequestSummary(
+            number=9, base_branch="develop", base_oid="reported-oid"
+        )
+
+        def slow_lookup(*args: object) -> PullRequestSummary:
+            """Wait for the test's release, then return a summary."""
+            del args
+            release.wait(timeout=1.0)
+            return sentinel
+
+        try:
+            with (
+                mock.patch.object(github_mod, "github_token", return_value="tok-123"),
+                mock.patch.object(github_mod, "_lookup_pr", slow_lookup),
+            ):
+                summary = github_mod.lookup_pr(
+                    "git@github.com:owner/repo.git", "feature-x", timeout=0.05
+                )
+        finally:
+            release.set()
+
+        assert summary is None, "the caller's timeout must win over the worker"
 
 
 class TestLookupPrClient:

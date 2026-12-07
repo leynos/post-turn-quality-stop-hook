@@ -283,9 +283,13 @@ class TestPrBaseIsAhead:
         )
 
     def test_a_failed_fetch_is_a_skip(self, tmp_path: Path) -> None:
-        """A base fetch that cannot run leaves the gate undetermined."""
+        """A failed refresh of an already fetched advanced base is a skip."""
         repos = _make_repositories(tmp_path)
-        base_oid = _git(repos.work, "rev-parse", "origin/main")
+        base_oid = _advance_remote_main(repos)
+        _git(repos.work, "fetch", "-q", "origin", "main")
+        assert _git(repos.work, "rev-parse", "origin/main") == base_oid, (
+            "the advanced base must be fetched before the remote is broken"
+        )
         missing = tmp_path / "missing.git"
         _git(repos.work, "remote", "set-url", "origin", str(missing))
         reporter = _RecordingFetchReporter()

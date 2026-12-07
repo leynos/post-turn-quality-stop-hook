@@ -36,6 +36,13 @@ from post_turn_quality_stop_hook.state import GitFacts
 REPO = Path("/fake/repo")
 
 
+def _read_targets(
+    repo: Path, driver: driver_mod.BuildDriver
+) -> frozenset[str] | HookError:
+    """Read the declared build targets with the production reader."""
+    return driver_mod.get_build_targets(repo, driver).available
+
+
 class TestPrRebaseCheck:  # ruff:ignore[too-many-public-methods]  # one test per gate path is the point of the class.
     """Tests for the pull-request rebase gate.
 
@@ -45,12 +52,14 @@ class TestPrRebaseCheck:  # ruff:ignore[too-many-public-methods]  # one test per
     """
 
     @staticmethod
-    def _state(*, three_way: bool = False) -> state_mod.HookState:
+    def _state(
+        *, three_way: bool = False, primary_remote: str = "origin"
+    ) -> state_mod.HookState:
         """Return hook state whose facts name the primary remote."""
         return state_mod.HookState(
             git_facts=GitFacts(
-                primary_remote="origin",
-                upstream_ref="origin/feature",
+                primary_remote=primary_remote,
+                upstream_ref=f"{primary_remote}/feature",
                 pr_base_local_ref=None,
                 local_base_commit="base",
                 three_way_merge_is_configured=three_way,
@@ -583,6 +592,7 @@ class TestPrRebaseCheck:  # ruff:ignore[too-many-public-methods]  # one test per
             branch="feature-x",
             commit="captured",
             remote="https://github.com/upstream/repo.git",
+            merged="local-base",
         )
         lookup = FakePullRequestLookup(
             dataclasses.replace(
@@ -597,7 +607,7 @@ class TestPrRebaseCheck:  # ruff:ignore[too-many-public-methods]  # one test per
 
         decision = pipeline_mod.pr_rebase_gate(
             REPO,
-            self._state(),
+            self._state(primary_remote="upstream"),
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
             observer=observer,
             ports=ports,
@@ -607,13 +617,20 @@ class TestPrRebaseCheck:  # ruff:ignore[too-many-public-methods]  # one test per
         assert lookup.calls == [
             ("https://github.com/upstream/repo.git", "feature-x")
         ], f"the lookup must receive the URL and branch, got {lookup.calls!r}"
+        assert branch_state.remote_url_requests == ["upstream"], (
+            "the gate must read the URL of the primary remote"
+        )
         assert len(branch_state.fetch_requests) == 1, (
             f"one base fetch must run, got {branch_state.fetch_requests!r}"
         )
         remote, base_branch, always_fetch, fetch_observer = branch_state.fetch_requests[
             0
         ]
-        assert (remote, base_branch, always_fetch) == ("origin", "develop", True), (
+        assert (remote, base_branch, always_fetch) == (
+            "upstream",
+            "develop",
+            True,
+        ), (
             "the fetch must name the primary remote and pull request base, and"
             " always request the fetch"
         )
@@ -622,6 +639,9 @@ class TestPrRebaseCheck:  # ruff:ignore[too-many-public-methods]  # one test per
         )
         assert "merge_base:captured" in branch_state.calls, (
             "the comparison must pin the captured commit"
+        )
+        assert branch_state.is_ancestor_requests == [("local-base", "reported-oid")], (
+            "the ancestry question must compare the merge base with the reported OID"
         )
         assert fetch_observer is not None, (
             "the gate must report the base fetch to its observer"
@@ -888,3 +908,40 @@ class TestPrRebaseCheck:  # ruff:ignore[too-many-public-methods]  # one test per
 
         assert isinstance(context, branch_gates_mod._PrRebaseSkip)
         assert context.reason == "no primary remote"
+
+    @pytest.mark.parametrize(
+        "case",
+        [(True, True), (False, False)],
+        ids=["typecheck-target", "no-typecheck-target"],
+    )
+    def test_a_real_makefile_reaches_the_rendered_reason(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        case: tuple[bool, bool],
+    ) -> None:
+        """The production target reader and real template agree on the hint."""
+        has_typecheck, expects_hint = case
+        rules = "check-fmt:\n\ttrue\n\ntest:\n\ttrue\n\nlint:\n\ttrue\n"
+        if has_typecheck:
+            rules += "\ntypecheck: check-fmt\n\ttrue\n"
+        (tmp_path / "Makefile").write_text(rules, encoding="utf-8")
+        ports = branch_state_mod.BranchGatePorts(
+            branch_state=FakeBranchState(ancestor=True),
+            lookup_pull_request=FakePullRequestLookup(pull_request()),
+            enumerate_build_targets=_read_targets,
+        )
+
+        decision = pipeline_mod.pr_rebase_gate(
+            tmp_path,
+            self._state(),
+            state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
+            observer=_RecordingObserver(),
+            ports=ports,
+        )
+
+        assert decision is not None, "the ahead base must block"
+        assert decision.decision == "block"
+        assert ("`make typecheck`" in decision.reason) is expects_hint
+        assert "`make check-fmt`" in decision.reason
+        assert capsys.readouterr().out == ""

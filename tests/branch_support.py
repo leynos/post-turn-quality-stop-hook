@@ -80,6 +80,10 @@ class FakeBranchState:
         #: Every fetch request, so a test can pin the remote, branch, fetch
         #: policy and observer the gate supplied.
         self.fetch_requests: list[tuple[str, str, bool, FetchReporter | None]] = []
+        #: Every ancestry question, so a test can pin both compared OIDs.
+        self.is_ancestor_requests: list[tuple[str, str]] = []
+        #: Every remote whose URL was requested, so a test can pin the name.
+        self.remote_url_requests: list[str] = []
 
     def current_branch(self) -> tuple[str | None, HookError | None]:
         """Return the prepared branch answer, or the next scripted one."""
@@ -120,15 +124,15 @@ class FakeBranchState:
     def is_ancestor(
         self, ancestor: str, descendant: str
     ) -> tuple[bool | None, HookError | None]:
-        """Return the prepared ancestry answer."""
-        del ancestor, descendant
+        """Return the prepared ancestry answer and record both OIDs."""
         self.calls.append("is_ancestor")
+        self.is_ancestor_requests.append((ancestor, descendant))
         return self.ancestor, self.ancestor_error
 
     def remote_url(self, remote: str) -> tuple[str | None, HookError | None]:
-        """Return the prepared remote URL."""
-        del remote
+        """Return the prepared remote URL and record the remote name."""
         self.calls.append("remote_url")
+        self.remote_url_requests.append(remote)
         return self.remote, self.remote_error
 
     def upstream_ref(self) -> tuple[str | None, HookError | None]:
