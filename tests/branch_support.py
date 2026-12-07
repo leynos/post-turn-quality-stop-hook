@@ -77,6 +77,9 @@ class FakeBranchState:
         #: ``calls`` log records the pinned commit, so this list is what proves
         #: which ref was compared.
         self.merge_base_refs: list[str] = []
+        #: Every fetch request, so a test can pin the remote, branch, fetch
+        #: policy and observer the gate supplied.
+        self.fetch_requests: list[tuple[str, str, bool, FetchReporter | None]] = []
 
     def current_branch(self) -> tuple[str | None, HookError | None]:
         """Return the prepared branch answer, or the next scripted one."""
@@ -101,8 +104,8 @@ class FakeBranchState:
         observer: FetchReporter | None = None,
     ) -> tuple[bool, HookError | None, bool]:
         """Return the prepared fetch answer and record the request."""
-        del remote, branch, observer
         self.calls.append("ensure_remote_branch_ref")
+        self.fetch_requests.append((remote, branch, always_fetch, observer))
         error = None if self.fetch_ok else HookError("fetch", "offline")
         return self.fetch_ok, error, always_fetch
 
@@ -152,14 +155,17 @@ class FakeTargetEnumerator:
     """Return a prepared target availability and record every read."""
 
     def __init__(self, available: frozenset[str] | HookError) -> None:
-        """Serve ``available`` and start the call counter at zero."""
+        """Serve ``available`` and start the call log empty."""
         self._available = available
         self.calls = 0
+        #: The repository and driver each read named, so a test can pin the
+        #: binding the gate received.
+        self.requests: list[tuple[Path, object]] = []
 
     def __call__(self, repo: Path, driver: object) -> frozenset[str] | HookError:
-        """Count the read and return the prepared availability."""
-        del repo, driver
+        """Record the read and return the prepared availability."""
         self.calls += 1
+        self.requests.append((repo, driver))
         return self._available
 
 
