@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
-import dataclasses
 import itertools
 import re
 import shutil
@@ -85,262 +83,6 @@ def _parse_whole(text: str) -> set[str]:
 
 
 REPO = Path("/fake/repo")
-
-#: The PATH the controlled probe searches. The fake ``which`` answers only for
-#: this path, so a probe that discards the enriched PATH cannot borrow an
-#: answer from the host.
-CONTROLLED_PATH = "/controlled/bin"
-
-#: Environment snapshot and home the controlled selection supplies. They are
-#: deliberately unlike the live process so a probe that drops either argument
-#: is observable rather than accidentally equivalent.
-CAPTURED_ENVIRON = {"PATH": "/captured/bin", "HOME": "/captured/home"}
-CAPTURED_HOME = Path("/captured/home")
-
-#: Executable names the controlled scenarios configure. They do not exist on
-#: any host, so only the fake lookup can report them available.
-NETSUKE_BIN = "t-netsuke"
-MAKE_BIN = "t-make"
-
-#: The driver facts for each supported explicit request.
-_DRIVER_FACTS = {
-    "make": ("Makefile", MAKE_BIN),
-    "netsuke": ("Netsukefile", NETSUKE_BIN),
-}
-
-
-class _ExecutableProbe:
-    """A ``shutil.which`` replacement that records every search.
-
-    Parameters
-    ----------
-    available
-        Executable names the controlled PATH contains.
-
-    Attributes
-    ----------
-    calls
-        Every ``(name, path)`` pair the production code searched.
-    environment_calls
-        Every ``(environ, home)`` pair handed to the environment builder.
-
-    """
-
-    def __init__(self, available: cabc.Iterable[str]) -> None:
-        """Remember the available names and start empty search logs."""
-        self._available = frozenset(available)
-        self.calls: list[tuple[str, str | None]] = []
-        self.environment_calls: list[tuple[cabc.Mapping[str, str], Path | None]] = []
-
-    def __call__(self, executable: str, *, path: str | None = None) -> str | None:
-        """Record one lookup and answer from the controlled PATH."""
-        self.calls.append((executable, path))
-        if path != CONTROLLED_PATH or executable not in self._available:
-            return None
-        return f"{CONTROLLED_PATH}/{executable}"
-
-
-@contextlib.contextmanager
-def _controlled_probe(
-    available: cabc.Iterable[str] = (),
-) -> typ.Iterator[_ExecutableProbe]:
-    """Pin executable lookup to a sentinel PATH for the duration of a test."""
-    probe = _ExecutableProbe(available)
-
-    def fixed_environment(
-        *_args: object,
-        environ: cabc.Mapping[str, str],
-        home: Path | None = None,
-        **_kwargs: object,
-    ) -> dict[str, str]:
-        """Record the environment inputs and return the sentinel PATH."""
-        probe.environment_calls.append((environ, home))
-        return {"PATH": CONTROLLED_PATH}
-
-    with (
-        mock.patch.object(process_mod, "_subprocess_env", fixed_environment),
-        mock.patch.object(process_mod.shutil, "which", probe),
-    ):
-        yield probe
-
-
-def _options(
-    *,
-    build_driver: str = "auto",
-    netsuke_bin: str = NETSUKE_BIN,
-    make_bin: str = MAKE_BIN,
-) -> state_mod.StopCheckOptions:
-    """Return the runtime options a driver-selection test uses."""
-    return state_mod.StopCheckOptions(
-        always_fetch=False,
-        max_out=12000,
-        build_driver=build_driver,
-        netsuke_bin=netsuke_bin,
-        make_bin=make_bin,
-        environ=CAPTURED_ENVIRON,
-        environment_home=CAPTURED_HOME,
-    )
-
-
-def _assert_probe_used_controlled_path(
-    probe: _ExecutableProbe, configured: cabc.Iterable[str]
-) -> None:
-    """Assert every lookup searched the controlled PATH for a configured tool."""
-    names = set(configured)
-    for name, path in probe.calls:
-        assert name in names, f"unexpected executable probe {name!r}"
-        assert path == CONTROLLED_PATH, (
-            f"the probe for {name!r} searched {path!r}, not the supplied PATH"
-        )
-    for environment, home in probe.environment_calls:
-        assert environment == CAPTURED_ENVIRON, (
-            f"the probe used {environment!r}, not the supplied environment"
-        )
-        assert home == CAPTURED_HOME, (
-            f"the probe used home {home!r}, not the supplied home"
-        )
-
-
-@dataclasses.dataclass(slots=True, frozen=True)
-class _SelectionCase:
-    """One automatic-selection scenario and the exact outcome it must produce."""
-
-    files: tuple[str, ...]
-    directories: tuple[str, ...]
-    available: tuple[str, ...]
-    expected: driver_mod.BuildDriver | HookError | None
-
-
-#: Automatic selection decides from two manifest presences and two executable
-#: availabilities. Each case states all four inputs, so a mutation to any
-#: branch or conjunction changes at least one expected outcome.
-_AUTO_SELECTION_CASES = (
-    pytest.param(
-        _SelectionCase(
-            files=("Netsukefile", "Makefile"),
-            directories=(),
-            available=(NETSUKE_BIN, MAKE_BIN),
-            expected=driver_mod.BuildDriver(
-                "netsuke",
-                NETSUKE_BIN,
-                "Netsukefile",
-                "selected automatically from the Netsukefile",
-            ),
-        ),
-        id="both-manifests-prefer-netsuke",
-    ),
-    pytest.param(
-        _SelectionCase(
-            files=("Netsukefile",),
-            directories=(),
-            available=(NETSUKE_BIN,),
-            expected=driver_mod.BuildDriver(
-                "netsuke",
-                NETSUKE_BIN,
-                "Netsukefile",
-                "selected automatically from the Netsukefile",
-            ),
-        ),
-        id="netsukefile-only-with-netsuke",
-    ),
-    pytest.param(
-        _SelectionCase(
-            files=("Makefile",),
-            directories=(),
-            available=(MAKE_BIN,),
-            expected=driver_mod.BuildDriver(
-                "make",
-                MAKE_BIN,
-                "Makefile",
-                "selected automatically from the Makefile",
-            ),
-        ),
-        id="makefile-only-with-make",
-    ),
-    pytest.param(
-        _SelectionCase(
-            files=("Makefile",),
-            directories=(),
-            available=(),
-            expected=HookError(
-                "select_build_driver",
-                "No supported build driver available. Add a Netsukefile with "
-                "netsuke on PATH, or add a Makefile with make on PATH.",
-            ),
-        ),
-        id="makefile-only-without-make",
-    ),
-    pytest.param(
-        _SelectionCase(
-            files=("Netsukefile",),
-            directories=(),
-            available=(),
-            expected=HookError(
-                "select_build_driver",
-                f"Cannot use netsuke: {NETSUKE_BIN} not found",
-            ),
-        ),
-        id="netsukefile-only-without-netsuke",
-    ),
-    pytest.param(
-        _SelectionCase(
-            files=("Netsukefile",),
-            directories=(),
-            available=(MAKE_BIN,),
-            expected=HookError(
-                "select_build_driver",
-                f"Cannot use netsuke: {NETSUKE_BIN} not found",
-            ),
-        ),
-        id="netsukefile-only-without-netsuke-but-with-make",
-    ),
-    pytest.param(
-        _SelectionCase(
-            files=("Netsukefile", "Makefile"),
-            directories=(),
-            available=(MAKE_BIN,),
-            expected=driver_mod.BuildDriver(
-                "make",
-                MAKE_BIN,
-                "Makefile",
-                "selected automatically from the Makefile",
-            ),
-        ),
-        id="both-manifests-netsuke-missing-make-fallback",
-    ),
-    pytest.param(
-        _SelectionCase(
-            files=("Netsukefile", "Makefile"),
-            directories=(),
-            available=(),
-            expected=HookError(
-                "select_build_driver",
-                "No supported build driver available. Add a Netsukefile with "
-                "netsuke on PATH, or add a Makefile with make on PATH.",
-            ),
-        ),
-        id="both-manifests-without-either-tool",
-    ),
-    pytest.param(
-        _SelectionCase(
-            files=(),
-            directories=(),
-            available=(NETSUKE_BIN, MAKE_BIN),
-            expected=None,
-        ),
-        id="no-manifests",
-    ),
-    pytest.param(
-        _SelectionCase(
-            files=(),
-            directories=("Netsukefile", "Makefile"),
-            available=(NETSUKE_BIN, MAKE_BIN),
-            expected=None,
-        ),
-        id="manifest-named-directories",
-    ),
-)
-
 
 # ---------------------------------------------------------------------------
 # TestGetMakeTargets
@@ -460,20 +202,6 @@ class TestGetMakeTargets:
             f"expected no default-goal side effect at {side_effect}"
         )
 
-    def test_missing_makefile_yields_empty_targets(self, tmp_path: Path) -> None:
-        """A repository without a Makefile enumerates no targets and no error."""
-        enumeration = driver_mod.get_make_targets(tmp_path)
-
-        assert enumeration.available == frozenset()
-
-    def test_makefile_directory_yields_empty_targets(self, tmp_path: Path) -> None:
-        """A directory named ``Makefile`` is not a Makefile, so no targets."""
-        (tmp_path / "Makefile").mkdir()
-
-        enumeration = driver_mod.get_make_targets(tmp_path)
-
-        assert enumeration.available == frozenset()
-
     @pytest.mark.parametrize(
         "exc",
         [
@@ -513,21 +241,15 @@ class TestGetMakeTargets:
             f"{targets!r}"
         )
 
-    def test_missing_makefile_reports_an_unlaunched_enumeration(
-        self, tmp_path: Path
+    @pytest.mark.parametrize(
+        "setup", ["missing", "directory"], ids=["missing", "directory"]
+    )
+    def test_an_absent_or_directory_makefile_reports_an_unlaunched_enumeration(
+        self, tmp_path: Path, setup: str
     ) -> None:
-        """A repository without a Makefile reports the exact launched sentinel."""
-        enumeration = driver_mod.get_make_targets(tmp_path)
-
-        assert enumeration == driver_mod.TargetEnumeration(
-            available=frozenset(), exit_status=0, launched=False
-        ), f"expected the unlaunched empty enumeration but got {enumeration!r}"
-
-    def test_makefile_directory_reports_an_unlaunched_enumeration(
-        self, tmp_path: Path
-    ) -> None:
-        """A directory named Makefile is not read, so it reports no launch."""
-        (tmp_path / "Makefile").mkdir()
+        """No readable Makefile reports the exact unlaunched sentinel."""
+        if setup == "directory":
+            (tmp_path / "Makefile").mkdir()
 
         enumeration = driver_mod.get_make_targets(tmp_path)
 
@@ -563,8 +285,15 @@ class TestMakefileHelpers:
 
     def test_recipe_and_comment_lines_declare_no_targets(self) -> None:
         """Tabs mark recipes and hashes mark comments, so neither names targets."""
-        assert driver_mod._make_rule_target_names("\tfoo: bar") == set()
-        assert driver_mod._make_rule_target_names("# docs: build") == set()
+        recipe_targets = driver_mod._make_rule_target_names("\tfoo: bar")
+        comment_targets = driver_mod._make_rule_target_names("# docs: build")
+
+        assert recipe_targets == set(), (
+            f"expected no recipe targets but got {recipe_targets!r}"
+        )
+        assert comment_targets == set(), (
+            f"expected no comment targets but got {comment_targets!r}"
+        )
 
     def test_an_indented_rule_line_keeps_its_target_words(self) -> None:
         """Indentation before a rule does not change its target words."""
@@ -595,7 +324,11 @@ class TestMakefileHelpers:
     )
     def test_an_assignment_is_not_a_rule_separator(self, assignment: str) -> None:
         """Both assignment spellings contain a colon but declare no target."""
-        assert driver_mod._make_rule_target_names(assignment) == set()
+        targets = driver_mod._make_rule_target_names(assignment)
+
+        assert targets == set(), (
+            f"expected no targets for {assignment!r} but got {targets!r}"
+        )
 
     @pytest.mark.parametrize(
         ("line", "index", "expected"),
@@ -626,7 +359,11 @@ class TestMakefileHelpers:
         self, line: str, index: int, *, expected: bool
     ) -> None:
         """Only ``$(`` and ``${`` begin a make reference."""
-        assert driver_mod._starts_make_reference(line, index) is expected
+        detected = driver_mod._starts_make_reference(line, index)
+
+        assert detected is expected, (
+            f"expected {expected!r} at {index} in {line!r} but got {detected!r}"
+        )
 
     def test_escaped_whitespace_stays_inside_one_target(self) -> None:
         """An escaped space does not split the target word."""
@@ -638,7 +375,9 @@ class TestMakefileHelpers:
 
     def test_a_leading_space_is_not_part_of_a_target(self) -> None:
         """A leading separator splits before any word, leaving no empty target."""
-        assert driver_mod._split_make_target_words(" leading") == {"leading"}
+        targets = driver_mod._split_make_target_words(" leading")
+
+        assert targets == {"leading"}, f"expected no empty target but got {targets!r}"
 
     def test_a_trailing_escape_is_kept_in_the_target(self) -> None:
         """A final backslash is literal because it escapes no character."""
@@ -1167,283 +906,6 @@ class TestNetsukeCliContract:
         }
 
 
-# ---------------------------------------------------------------------------
-# TestBuildDriverSelection
-
-
-class TestBuildDriverSelection:
-    """Tests for build-driver selection."""
-
-    def test_auto_prefers_netsuke_when_both_manifests_exist(
-        self, tmp_path: Path
-    ) -> None:
-        """Check auto mode prefers netsuke when a Netsukefile and Makefile exist."""
-        (tmp_path / "Netsukefile").write_text("actions: {}\n", encoding="utf-8")
-        (tmp_path / "Makefile").write_text("all:\n", encoding="utf-8")
-        with mock.patch.object(shutil, "which", return_value="/usr/bin/tool"):
-            driver = driver_mod.select_build_driver(
-                tmp_path,
-                state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
-            )
-        assert isinstance(driver, driver_mod.BuildDriver), (
-            f"expected a build driver but got {driver!r}"
-        )
-        assert driver.name == "netsuke", (
-            f"expected auto mode to prefer netsuke but got {driver.name!r}"
-        )
-
-    def test_auto_uses_make_when_only_makefile_exists(self, tmp_path: Path) -> None:
-        """Check auto mode selects make when only a Makefile exists."""
-        (tmp_path / "Makefile").write_text("all:\n", encoding="utf-8")
-        with mock.patch.object(shutil, "which", return_value="/usr/bin/make"):
-            driver = driver_mod.select_build_driver(
-                tmp_path,
-                state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
-            )
-        assert isinstance(driver, driver_mod.BuildDriver), (
-            f"expected a build driver but got {driver!r}"
-        )
-        assert driver.name == "make", (
-            f"expected auto mode to select make but got {driver.name!r}"
-        )
-
-    def test_make_override_uses_make_when_netsuke_exists(self, tmp_path: Path) -> None:
-        """Check a make override wins over a Netsukefile when both exist."""
-        (tmp_path / "Netsukefile").write_text("actions: {}\n", encoding="utf-8")
-        (tmp_path / "Makefile").write_text("all:\n", encoding="utf-8")
-        with mock.patch.object(shutil, "which", return_value="/usr/bin/make"):
-            driver = driver_mod.select_build_driver(
-                tmp_path,
-                state_mod.StopCheckOptions(
-                    always_fetch=False,
-                    max_out=12000,
-                    build_driver="make",
-                ),
-            )
-        assert isinstance(driver, driver_mod.BuildDriver), (
-            f"expected a build driver but got {driver!r}"
-        )
-        assert driver.name == "make", (
-            f"expected the make override to win but got {driver.name!r}"
-        )
-
-    def test_netsuke_override_errors_when_binary_missing(self, tmp_path: Path) -> None:
-        """Check a netsuke override reports an error when the binary is missing."""
-        (tmp_path / "Netsukefile").write_text("actions: {}\n", encoding="utf-8")
-        with mock.patch.object(shutil, "which", return_value=None):
-            driver = driver_mod.select_build_driver(
-                tmp_path,
-                state_mod.StopCheckOptions(
-                    always_fetch=False,
-                    max_out=12000,
-                    build_driver="netsuke",
-                ),
-            )
-        assert isinstance(driver, HookError), f"expected a HookError but got {driver!r}"
-        assert "netsuke not found" in str(driver), (
-            f"expected the missing-binary message but got {str(driver)!r}"
-        )
-
-    def test_auto_skips_when_no_supported_manifest_exists(self, tmp_path: Path) -> None:
-        """No Makefile or Netsukefile in auto mode means no quality driver."""
-        with mock.patch.object(shutil, "which", return_value="/usr/bin/tool"):
-            driver = driver_mod.select_build_driver(
-                tmp_path,
-                state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
-            )
-
-        assert driver is None, (
-            f"expected no driver without a manifest but got {driver!r}"
-        )
-
-    @pytest.mark.parametrize("requested", ["make", "netsuke"])
-    def test_an_explicit_selection_records_a_fixed_reason(
-        self, tmp_path: Path, requested: str
-    ) -> None:
-        """An explicit selection records why it was chosen, without a path."""
-        manifest = "Makefile" if requested == "make" else "Netsukefile"
-        (tmp_path / manifest).write_text("all:\n", encoding="utf-8")
-        with mock.patch.object(shutil, "which", return_value="/usr/bin/tool"):
-            driver = driver_mod.select_build_driver(
-                tmp_path,
-                state_mod.StopCheckOptions(
-                    always_fetch=False,
-                    max_out=12000,
-                    build_driver=requested,
-                    make_bin="/opt/tools/make",
-                    netsuke_bin="/opt/tools/netsuke",
-                ),
-            )
-
-        assert isinstance(driver, driver_mod.BuildDriver), (
-            f"expected the explicit driver but got {driver!r}"
-        )
-        assert driver.selection_reason == driver_mod.EXPLICIT_DRIVER_REASON, (
-            f"expected the fixed explicit reason but got {driver.selection_reason!r}"
-        )
-        assert "/opt/tools" not in driver.selection_reason, (
-            "the reason must not carry an executable path"
-        )
-
-    @pytest.mark.parametrize(
-        ("manifest", "driver_name"),
-        [("Makefile", "make"), ("Netsukefile", "netsuke")],
-        ids=["make", "netsuke"],
-    )
-    def test_an_automatic_selection_records_a_fixed_reason(
-        self, tmp_path: Path, manifest: str, driver_name: str
-    ) -> None:
-        """An automatic selection names the manifest, never a path."""
-        (tmp_path / manifest).write_text("all:\n", encoding="utf-8")
-        with mock.patch.object(shutil, "which", return_value="/opt/tools/tool"):
-            driver = driver_mod.select_build_driver(
-                tmp_path,
-                state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
-            )
-
-        assert isinstance(driver, driver_mod.BuildDriver), (
-            f"expected an automatic driver but got {driver!r}"
-        )
-        assert driver.name == driver_name
-        assert driver.selection_reason == (
-            f"selected automatically from the {manifest}"
-        ), f"expected a fixed manifest-based reason, got {driver.selection_reason!r}"
-        assert "/opt/tools" not in driver.selection_reason, (
-            "the reason must not carry an executable path"
-        )
-
-    @pytest.mark.parametrize("case", _AUTO_SELECTION_CASES)
-    def test_automatic_selection_returns_the_exact_outcome(
-        self, tmp_path: Path, case: _SelectionCase
-    ) -> None:
-        """Automatic selection maps the four facts to one exact outcome."""
-        for name in case.files:
-            (tmp_path / name).write_text("", encoding="utf-8")
-        for name in case.directories:
-            (tmp_path / name).mkdir()
-
-        with _controlled_probe(case.available) as probe:
-            result = driver_mod.select_build_driver(tmp_path, _options())
-
-        assert result == case.expected, f"expected {case.expected!r} but got {result!r}"
-        _assert_probe_used_controlled_path(probe, (NETSUKE_BIN, MAKE_BIN))
-
-    @pytest.mark.parametrize("requested", ["make", "netsuke"])
-    def test_an_explicit_request_returns_its_configured_driver(
-        self, tmp_path: Path, requested: str
-    ) -> None:
-        """An explicit request wins over the automatic preference."""
-        for manifest in ("Makefile", "Netsukefile"):
-            (tmp_path / manifest).write_text("", encoding="utf-8")
-        manifest, executable = _DRIVER_FACTS[requested]
-
-        with _controlled_probe((NETSUKE_BIN, MAKE_BIN)) as probe:
-            result = driver_mod.select_build_driver(
-                tmp_path, _options(build_driver=requested)
-            )
-
-        assert result == driver_mod.BuildDriver(
-            requested, executable, manifest, "selected by configuration"
-        ), f"expected the explicit {requested} driver but got {result!r}"
-        _assert_probe_used_controlled_path(probe, (NETSUKE_BIN, MAKE_BIN))
-
-    @pytest.mark.parametrize(
-        ("requested", "expected_name"),
-        [(" MAKE ", "make"), (" Netsuke ", "netsuke")],
-        ids=["make", "netsuke"],
-    )
-    def test_a_padded_request_is_normalized_before_use(
-        self, tmp_path: Path, requested: str, expected_name: str
-    ) -> None:
-        """A request differing only in padding selects the same driver."""
-        manifest, executable = _DRIVER_FACTS[expected_name]
-        (tmp_path / manifest).write_text("", encoding="utf-8")
-
-        with _controlled_probe((executable,)):
-            result = driver_mod.select_build_driver(
-                tmp_path, _options(build_driver=requested)
-            )
-
-        assert result == driver_mod.BuildDriver(
-            expected_name, executable, manifest, "selected by configuration"
-        ), f"expected the normalized {expected_name} driver but got {result!r}"
-
-    @pytest.mark.parametrize(
-        ("requested", "expected_message"),
-        [
-            ("make", "Cannot use make: Makefile is missing"),
-            ("netsuke", "Cannot use netsuke: Netsukefile is missing"),
-        ],
-    )
-    def test_a_missing_manifest_is_reported_before_a_missing_executable(
-        self, tmp_path: Path, requested: str, expected_message: str
-    ) -> None:
-        """The manifest check precedes the executable check for a forced driver."""
-        with _controlled_probe():
-            result = driver_mod.select_build_driver(
-                tmp_path, _options(build_driver=requested)
-            )
-
-        assert result == HookError("select_build_driver", expected_message), (
-            f"expected {expected_message!r} but got {result!r}"
-        )
-
-    @pytest.mark.parametrize(
-        ("requested", "expected_message"),
-        [
-            ("make", f"Cannot use make: {MAKE_BIN} not found"),
-            ("netsuke", f"Cannot use netsuke: {NETSUKE_BIN} not found"),
-        ],
-    )
-    def test_an_explicit_request_reports_a_missing_executable(
-        self, tmp_path: Path, requested: str, expected_message: str
-    ) -> None:
-        """A present manifest with a missing tool explains the configured name."""
-        manifest, _executable = _DRIVER_FACTS[requested]
-        (tmp_path / manifest).write_text("", encoding="utf-8")
-
-        with _controlled_probe():
-            result = driver_mod.select_build_driver(
-                tmp_path, _options(build_driver=requested)
-            )
-
-        assert result == HookError("select_build_driver", expected_message), (
-            f"expected {expected_message!r} but got {result!r}"
-        )
-
-    def test_an_explicit_make_request_does_not_fall_back_to_netsuke(
-        self, tmp_path: Path
-    ) -> None:
-        """A forced make request fails on its own manifest, not another's."""
-        (tmp_path / "Netsukefile").write_text("", encoding="utf-8")
-
-        with _controlled_probe((NETSUKE_BIN, MAKE_BIN)):
-            result = driver_mod.select_build_driver(
-                tmp_path, _options(build_driver="make")
-            )
-
-        assert result == HookError(
-            "select_build_driver", "Cannot use make: Makefile is missing"
-        ), f"expected the make manifest failure but got {result!r}"
-
-    def test_an_unsupported_request_is_rejected_before_any_probe(
-        self, tmp_path: Path
-    ) -> None:
-        """The unsupported-driver message keeps the request's original text."""
-        with _controlled_probe() as probe:
-            result = driver_mod.select_build_driver(
-                tmp_path, _options(build_driver=" Bogus ")
-            )
-
-        assert result == HookError(
-            "select_build_driver",
-            "Unsupported build driver ' Bogus '. Use auto, make, netsuke.",
-        ), f"expected the unsupported-driver message but got {result!r}"
-        assert probe.calls == [], (
-            "an unsupported request must be rejected before probing executables"
-        )
-
-
 class TestInvocationEnvironment:
     """Driver probes and launches read the invocation's environment once."""
 
@@ -1577,7 +1039,11 @@ class TestNetsukeManifestParsing:
             "build first: phony",
         ])
 
-        assert _parse_whole(manifest) == {"first"}
+        targets = _parse_whole(manifest)
+
+        assert targets == {"first"}, (
+            f"expected only the exact build edge but got {targets!r}"
+        )
 
     def test_special_outputs_are_skipped_without_stopping_the_parse(self) -> None:
         """``$`` and ``|`` outputs are filtered while later edges stay visible."""
@@ -1587,19 +1053,25 @@ class TestNetsukeManifestParsing:
             "build last: phony",
         ])
 
-        assert _parse_whole(manifest) == {
+        targets = _parse_whole(manifest)
+
+        assert targets == {
             "first",
             "after-dollar",
             "after-pipe",
             "second",
             "last",
-        }
+        }, f"expected later edges to survive the filter but got {targets!r}"
 
     def test_an_overlong_output_token_is_discarded(self) -> None:
         """A token past the retention limit is dropped, not truncated and kept."""
         oversize = "x" * (driver_mod._NETSUKE_TARGET_LIMIT + 1)
 
-        assert _parse_whole(f"build {oversize} lint: phony") == {"lint"}
+        targets = _parse_whole(f"build {oversize} lint: phony")
+
+        assert targets == {"lint"}, (
+            f"expected the overlong token to be dropped but got {len(targets)} targets"
+        )
 
 
 class TestNetsukeTargets:

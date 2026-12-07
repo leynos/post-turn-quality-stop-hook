@@ -94,15 +94,37 @@ class TestBuildCommand:
 class TestRunBuildTargets:
     """Tests for run_build_targets()."""
 
-    def test_a_make_success_returns_the_exact_result(self) -> None:
-        """A started make command records its exact command and streams."""
-        driver = driver_mod.BuildDriver("make", "make", "Makefile")
-        request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt", "lint"])
+    @pytest.mark.parametrize(
+        ("driver", "resolved", "targets", "expected_cmd"),
+        [
+            pytest.param(
+                driver_mod.BuildDriver("make", "make", "Makefile"),
+                "/resolved/make",
+                ["check-fmt", "lint"],
+                ["/resolved/make", "--no-print-directory", "check-fmt", "lint"],
+                id="make",
+            ),
+            pytest.param(
+                driver_mod.BuildDriver("netsuke", "netsuke", "Netsukefile"),
+                "/resolved/netsuke",
+                ["check-fmt", "lint"],
+                ["/resolved/netsuke", "build", "check-fmt", "lint"],
+                id="netsuke",
+            ),
+        ],
+    )
+    def test_a_success_uses_the_resolved_command_exactly(
+        self,
+        driver: driver_mod.BuildDriver,
+        resolved: str,
+        targets: list[str],
+        expected_cmd: list[str],
+    ) -> None:
+        """The resolved absolute command and both streams are recorded exactly."""
+        request = exec_mod.BuildTargetRequest(driver, "code", targets)
 
         with (
-            mock.patch.object(
-                exec_mod, "resolve_executable", return_value="/resolved/make"
-            ),
+            mock.patch.object(exec_mod, "resolve_executable", return_value=resolved),
             mock.patch.object(
                 exec_mod,
                 "run_bounded",
@@ -112,7 +134,7 @@ class TestRunBuildTargets:
             result = exec_mod.run_build_targets(REPO, request, 12000)
 
         mock_run.assert_called_once_with(
-            ["/resolved/make", "--no-print-directory", "check-fmt", "lint"],
+            expected_cmd,
             REPO,
             12000,
             environ=None,
@@ -120,13 +142,13 @@ class TestRunBuildTargets:
         )
         assert result == policy_mod.CommandResult(
             kind="code",
-            cmd="/resolved/make --no-print-directory check-fmt lint",
+            cmd=" ".join(expected_cmd),
             exit_code=0,
             stdout="ok\n",
             stderr="warn\n",
             disk_exhausted=False,
             launched=True,
-            targets=("check-fmt", "lint"),
+            targets=tuple(targets),
         ), f"expected the exact successful result but got {result!r}"
 
     def test_a_failing_command_returns_the_exact_result(self) -> None:
@@ -154,40 +176,6 @@ class TestRunBuildTargets:
             launched=True,
             targets=("lint",),
         ), f"expected the exact failing result but got {result!r}"
-
-    def test_a_netsuke_command_uses_the_resolved_executable(self) -> None:
-        """Netsuke dispatch records the resolved command and its targets."""
-        driver = driver_mod.BuildDriver("netsuke", "custom-netsuke", "Netsukefile")
-        request = exec_mod.BuildTargetRequest(driver, "code", ["lint"])
-
-        with (
-            mock.patch.object(
-                exec_mod,
-                "resolve_executable",
-                return_value="/resolved/custom-netsuke",
-            ),
-            mock.patch.object(exec_mod, "run_bounded") as mock_run,
-        ):
-            mock_run.return_value = _completed(0, stdout="built\n")
-            result = exec_mod.run_build_targets(REPO, request, 12000)
-
-        mock_run.assert_called_once_with(
-            ["/resolved/custom-netsuke", "build", "lint"],
-            REPO,
-            12000,
-            environ=None,
-            home=None,
-        )
-        assert result == policy_mod.CommandResult(
-            kind="code",
-            cmd="/resolved/custom-netsuke build lint",
-            exit_code=0,
-            stdout="built\n",
-            stderr="",
-            disk_exhausted=False,
-            launched=True,
-            targets=("lint",),
-        ), f"expected the exact netsuke result but got {result!r}"
 
     def test_the_supplied_environment_and_home_reach_probe_and_runner(self) -> None:
         """Resolution and the launch both use the invocation's environment."""
@@ -260,43 +248,6 @@ class TestRunBuildTargets:
         )
         assert result.stderr == "stderr\n... (output truncated) ...\ntderr!", (
             f"expected the literal truncated stderr but got {result.stderr!r}"
-        )
-
-    def test_passes_correct_make_command(self) -> None:
-        """Make driver -> [executable, --no-print-directory, targets...]."""
-        driver = driver_mod.BuildDriver("make", "make", "Makefile")
-        request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt", "lint"])
-        with mock.patch.object(exec_mod, "run_bounded") as mock_run:
-            mock_run.return_value = _completed(0, stdout="", stderr="")
-            exec_mod.run_build_targets(REPO, request, 12000)
-        # The launch uses the absolute path the probe resolved, so a child
-        # cannot search a different ``PATH`` than the one the probe saw.
-        mock_run.assert_called_once_with(
-            [
-                mock.ANY,
-                "--no-print-directory",
-                "check-fmt",
-                "lint",
-            ],
-            REPO,
-            12000,
-            environ=None,
-            home=None,
-        )
-
-    def test_passes_correct_netsuke_command(self) -> None:
-        """Netsuke driver -> [executable, build, targets...]."""
-        driver = driver_mod.BuildDriver("netsuke", "netsuke", "Netsukefile")
-        request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt", "lint"])
-        with mock.patch.object(exec_mod, "run_bounded") as mock_run:
-            mock_run.return_value = _completed(0, stdout="", stderr="")
-            exec_mod.run_build_targets(REPO, request, 12000)
-        mock_run.assert_called_once_with(
-            [mock.ANY, "build", "check-fmt", "lint"],
-            REPO,
-            12000,
-            environ=None,
-            home=None,
         )
 
     def test_captures_stdout_and_stderr(self) -> None:

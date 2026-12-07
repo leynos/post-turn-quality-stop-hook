@@ -235,7 +235,9 @@ class TestFormatTargetSummary:
 
     def test_an_empty_report_renders_nothing(self) -> None:
         """A report with no target fields contributes no lines."""
-        assert formatting_mod._format_target_summary(QualityReport()) == []
+        summary = formatting_mod._format_target_summary(QualityReport())
+
+        assert summary == [], f"expected no target lines but got {summary!r}"
 
 
 class TestFormatReason:
@@ -274,7 +276,9 @@ class TestFormatReason:
                 "the next turn."
             ),
         ])
-        assert formatting_mod.format_reason(state, report) == expected
+
+        reason = formatting_mod.format_reason(state, report)
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
 
     def test_only_failing_commands_are_reported(self) -> None:
         """Commands with exit_code 0 are filtered out; non-zero ones remain."""
@@ -311,7 +315,9 @@ class TestFormatReason:
                 "the next turn."
             ),
         ])
-        assert formatting_mod.format_reason(state, report) == expected
+
+        reason = formatting_mod.format_reason(state, report)
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
 
     def test_the_default_reason_is_exact(self) -> None:
         """A bare state renders the headline, base and closing instruction."""
@@ -328,7 +334,9 @@ class TestFormatReason:
             ),
         ])
 
-        assert formatting_mod.format_reason(HookState(), QualityReport()) == expected
+        reason = formatting_mod.format_reason(HookState(), QualityReport())
+
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
 
     def test_an_empty_error_is_omitted_and_missing_base_falls_back(self) -> None:
         """Empty text and missing values take the documented fallbacks."""
@@ -346,7 +354,9 @@ class TestFormatReason:
             ),
         ])
 
-        assert formatting_mod.format_reason(state, QualityReport(error="")) == expected
+        reason = formatting_mod.format_reason(state, QualityReport(error=""))
+
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
 
     def test_an_error_is_reported_after_the_headline(self) -> None:
         """A non-empty error renders its own labelled paragraph."""
@@ -369,7 +379,7 @@ class TestFormatReason:
         reason = formatting_mod.format_reason(
             state, QualityReport(error="git not found on PATH")
         )
-        assert reason == expected
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
 
     def test_a_full_report_renders_every_section_exactly(self) -> None:
         """Categories, target fields and ordered failures keep their exact text."""
@@ -431,7 +441,9 @@ class TestFormatReason:
                 "the next turn."
             ),
         ])
-        assert formatting_mod.format_reason(state, report) == expected
+
+        reason = formatting_mod.format_reason(state, report)
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
 
     def test_sixty_one_files_render_the_cap_and_remainder(self) -> None:
         """The changed-file list truncates at the cap with the exact remainder."""
@@ -456,7 +468,9 @@ class TestFormatReason:
                 "the next turn."
             ),
         ])
-        assert formatting_mod.format_reason(state, QualityReport()) == expected
+        reason = formatting_mod.format_reason(state, QualityReport())
+
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
 
     def test_an_unknown_category_adds_no_detected_line(self) -> None:
         """A category outside code and markdown renders no detected section."""
@@ -475,7 +489,9 @@ class TestFormatReason:
                 "the next turn."
             ),
         ])
-        assert formatting_mod.format_reason(state, report) == expected
+
+        reason = formatting_mod.format_reason(state, report)
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
 
 
 # ---------------------------------------------------------------------------
