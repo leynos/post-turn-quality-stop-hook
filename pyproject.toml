@@ -142,22 +142,10 @@ max-locals = 10
 [tool.mutmut]
 source_paths = ["post_turn_quality_stop_hook/"]
 pytest_add_cli_args_test_selection = ["tests/"]
-# The import-boundary tests start a fresh interpreter that imports the
-# mutated module, which loads mutmut's trampoline and therefore subprocess.
-# The instrumentation, not the production import graph, would trip the
-# assertions, so those tests are deselected for mutation runs only.
-# The source-inspection test reads the gate module's own file and would see
-# mutmut's generated functions alongside the production ones.
-# The allocation tests spawn a child with a hard 25-second timeout and
-# assert a memory ceiling; the stats trampoline resolves source paths and
-# records a hit on every instrumented call, so those measurements describe
-# the instrumentation rather than the capture code.
-# The trampoline also adds a Python call to every function, so a tight loop
-# that finishes well inside the suite's 30-second default can exceed it here.
-# The hook end-to-end suites spawn full hook subprocesses that inherit the
-# instrumented package and MUTANT_UNDER_TEST; they map orchestration, not the
-# unit gate functions this mutation scope covers, and make stats collection
-# recursively slow. They are ignored for mutation runs only.
+# Tests whose own fresh-interpreter, timing, or function-name assertions the
+# mutation trampoline defeats are excluded for mutation runs only: import
+# boundaries, the source-inspection scan, fixed-timeout allocation and signal
+# children, and hook end-to-end suites that spawn instrumented subprocesses.
 pytest_add_cli_args = [
   "--deselect=tests/test_branch_gate_boundaries.py::test_the_gate_module_imports_without_adapters",
   "--deselect=tests/test_quality_boundaries.py::test_the_quality_domain_imports_without_a_renderer",

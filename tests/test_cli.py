@@ -866,12 +866,6 @@ class TestParseCliArgs:
         assert captured.err == "", f"Cyclopts wrote to stderr: {captured.err!r}"
 
 
-# ---------------------------------------------------------------------------
-# run_stop_checks - compush integration
-
-# ---------------------------------------------------------------------------
-
-
 class TestBaseRefFromEnv:
     """Tests for the base-ref helper used by the decision log."""
 
@@ -927,6 +921,12 @@ class TestLoadRuntimeConfig:
         load.assert_called_once_with(
             repository, override=override, environ=environ, home=home
         )
+
+
+# ---------------------------------------------------------------------------
+# run_stop_checks - compush integration
+
+# ---------------------------------------------------------------------------
 
 
 class TestMain:
