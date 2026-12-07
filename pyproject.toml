@@ -142,9 +142,15 @@ max-locals = 10
 [tool.mutmut]
 source_paths = ["post_turn_quality_stop_hook/"]
 pytest_add_cli_args_test_selection = ["tests/"]
+# Every mutated call passes through mutmut's trampoline, so slow capture cases
+# can exceed the normal 30-second pytest timeout for instrumentation cost
+# rather than because of a defect.
+pytest_add_cli_args = ["--timeout=180"]
 # tests/test_templates.py reads the canonical template copy relative to
 # the working directory, so mutmut's mutants/ sandbox needs it too.
-also_copy = ["docs/templates/", "scripts/uv_gate.py", "Makefile"]
+# `scripts/` is copied as a directory because mutmut 3.6 copies a listed
+# file without creating its parent, which fails for a nested entry.
+also_copy = ["docs/templates/", "scripts/", "Makefile"]
 
 [tool.ty.environment]
 # Tests import sibling support modules such as ``quality_support`` by name,
@@ -152,6 +158,9 @@ also_copy = ["docs/templates/", "scripts/uv_gate.py", "Makefile"]
 extra-paths = ["./tests"]
 
 [tool.pytest.ini_options]
+# `make test` runs pytest without a path. The generated mutmut sandbox under
+# `mutants/` contains a second copy of the suite, so collect only the real one.
+testpaths = ["tests"]
 # Tests automatically killed after seconds elapsed
 timeout = 30
 

@@ -14,6 +14,7 @@ from unittest import mock
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from mutmut_support import MUTMUT_INSTRUMENTED
 from netsuke_install_rules import SEMVER
 from quality_support import enumerated
 
@@ -331,6 +332,10 @@ class TestNetsukeManifestParserProperties:
 class TestGetNetsukeTargets:
     """Tests for get_netsuke_targets()."""
 
+    @pytest.mark.skipif(
+        MUTMUT_INSTRUMENTED,
+        reason="mutmut's per-call trampoline makes 20,000 manifest lines too slow",
+    )
     def test_a_large_manifest_is_parsed_while_the_window_stays_bounded(
         self, tmp_path: Path
     ) -> None:

@@ -14,6 +14,9 @@ import sys
 import typing as typ
 from pathlib import Path
 
+import pytest
+from mutmut_support import MUTMUT_INSTRUMENTED
+
 # The repository root is the working directory of the child interpreter, so its
 # ``sys.path`` entry resolves the package under test rather than an installed
 # copy.
@@ -54,6 +57,10 @@ def _imported_modules() -> list[str]:
     return typ.cast("list[str]", json.loads(completed.stdout))
 
 
+@pytest.mark.skipif(
+    MUTMUT_INSTRUMENTED,
+    reason="mutmut's trampoline imports subprocess in a fresh interpreter",
+)
 def test_the_quality_domain_imports_without_a_renderer() -> None:
     """Importing the quality domain never loads the formatter or templates."""
     imported = set(_imported_modules())

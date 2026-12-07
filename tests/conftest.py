@@ -13,6 +13,7 @@ how the profile is selected.
 
 from __future__ import annotations
 
+import importlib
 import os
 import types
 import typing as typ
@@ -42,6 +43,14 @@ settings.register_profile(
 
 if "MUTANT_UNDER_TEST" in os.environ:
     settings.load_profile("mutmut")
+    # mutmut resolves its configured source paths on every trampoline hit, so
+    # a relative entry fails once a test changes the working directory. Pin
+    # the paths while the process still sits in the repository root.
+    mutmut = importlib.import_module("mutmut")
+    _mutmut_config = mutmut.Config.get()
+    _mutmut_config.source_paths = [
+        path.resolve() for path in _mutmut_config.source_paths
+    ]
 
 
 @pytest.fixture

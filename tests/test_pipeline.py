@@ -67,6 +67,22 @@ if typ.TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 
+from mutmut_support import MUTMUT_INSTRUMENTED
+
+"""Cover stop-check orchestration, branch-state and PR-rebase gates.
+The tests also cover error handling and block-output formatting. The legacy
+``compush_check`` helper is tested separately as a downstream-compatibility
+API, not as an active gate.
+"""
+# Reporting telemetry moved out of `pipeline` into `observation`; its log
+# records carry that module's name.
+if typ.TYPE_CHECKING:
+    from post_turn_quality_stop_hook.repository_facts import RepositoryFactsSource
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
 def _emit_gate(decision: state_mod.BranchStateGateDecision) -> None:
     """Emit the decision a blocking gate must carry."""
     blocking = formatting_mod.decision_blocking(decision)
@@ -2074,6 +2090,10 @@ class TestUpstreamPortBoundary:
             f" {imported & banned!r}"
         )
 
+    @pytest.mark.skipif(
+        MUTMUT_INSTRUMENTED,
+        reason="mutmut adds top-level mutant functions to the parsed source",
+    )
     def test_only_the_refresh_command_reads_the_port(self) -> None:
         """The decision never calls the port; only the refresh step does."""
         assert self._functions_calling(branch_gates_mod, "refresh_comparison") == {

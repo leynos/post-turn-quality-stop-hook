@@ -5,6 +5,7 @@ from __future__ import annotations
 from unittest import mock
 
 import pytest
+from mutmut_support import MUTMUT_INSTRUMENTED
 
 from post_turn_quality_stop_hook import exhaustion as disk_mod
 
@@ -189,6 +190,10 @@ def test_a_long_line_with_evidence_uses_a_bounded_scan(
     )
 
 
+@pytest.mark.skipif(
+    MUTMUT_INSTRUMENTED,
+    reason="mutmut's per-call trampoline makes 20,000 lines far too slow",
+)
 def test_many_blank_lines_do_not_report_exhaustion() -> None:
     """A blank-heavy stream contains no exhaustion evidence."""
     blank = "\n" * 20000
