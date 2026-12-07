@@ -807,8 +807,9 @@ class TestBranchProtectionHelpers:
         expected: branch_gates_mod.BranchProtectionCheck,
     ) -> None:
         """Both ports turn their answer into the same complete check."""
-        assert reader(source, ("main",)) == expected, (
-            f"expected the complete protection check, got {expected!r}"
+        actual = reader(source, ("main",))
+        assert actual == expected, (
+            f"expected the complete protection check, got {actual!r}"
         )
 
     @pytest.mark.parametrize(
