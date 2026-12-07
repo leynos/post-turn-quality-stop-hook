@@ -12,6 +12,7 @@ import typing as typ
 from pathlib import Path
 
 import pytest
+from hook_support import _chdir_with_package_stub
 
 from post_turn_quality_stop_hook import config as config_mod
 from post_turn_quality_stop_hook.config import (
@@ -26,6 +27,8 @@ from post_turn_quality_stop_hook.config import (
 
 #: The users' guide promises this default; changing it is a breaking change.
 DOCUMENTED_FAILURE_LIMIT = 10
+#: Integer timeout used to prove both TOML number types load.
+INTEGER_TIMEOUT_SECONDS = 5
 
 
 @pytest.fixture(autouse=True)
@@ -489,17 +492,13 @@ def test_an_unresolvable_home_reads_no_user_configuration(tmp_path: Path) -> Non
     """
     repository = tmp_path / "repo"
     repository.mkdir()
-    # mutmut's stats trampoline resolves its source paths against the live
-    # working directory, so the directory this test switches to needs a
-    # stand-in package entry.
-    (repository / "post_turn_quality_stop_hook").mkdir()
     (repository / ".config" / "post-turn-quality-stop-hook").mkdir(parents=True)
     (repository / ".config" / "post-turn-quality-stop-hook" / "config.toml").write_text(
         "log_enabled = false\n", encoding="utf-8"
     )
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.chdir(repository)
+        _chdir_with_package_stub(patch, repository)
         config = config_mod.load_config(repository, environ={}, home=Path())
 
     assert config.log_enabled is True, (
@@ -532,3 +531,327 @@ def test_a_lone_carriage_return_still_separates_lines(tmp_path: Path) -> None:
         "log_enabled": False,
         "log_retention_days": 3,
     }
+
+
+@pytest.mark.parametrize("xdg_config_home", [None, ""], ids=["unset", "empty"])
+def test_the_home_config_fallback_is_used_without_a_usable_xdg_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    xdg_config_home: str | None,
+) -> None:
+    """An absent or empty ``XDG_CONFIG_HOME`` falls back to ``~/.config``.
+
+    The fallback is the only path segment that selects the user configuration
+    when XDG names no directory, so the file is written under the patched
+    home and never under the repository.
+    """
+    home = tmp_path / "home"
+    fallback = home / ".config" / "post-turn-quality-stop-hook" / "config.toml"
+    fallback.parent.mkdir(parents=True)
+    fallback.write_text("base_branch_default = 'develop'\n", encoding="utf-8")
+    if xdg_config_home is None:
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    else:
+        monkeypatch.setenv("XDG_CONFIG_HOME", xdg_config_home)
+    monkeypatch.setattr(config_mod.Path, "home", lambda: home)
+    repository = tmp_path / "repo"
+    repository.mkdir()
+
+    config = load_config(repository)
+
+    assert config.base_branch_default == "develop", (
+        "the file under ~/.config must be loaded when XDG names no directory"
+    )
+
+
+def test_an_explicit_home_supplies_the_config_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The supplied home wins over the live home when XDG names nothing.
+
+    ``main`` passes the home it snapshotted at startup, so discovery must not
+    fall back to a later ``Path.home()`` read. The live home deliberately
+    holds a different value, which makes the two sources distinguishable.
+    """
+    supplied_home = tmp_path / "supplied-home"
+    supplied_config = (
+        supplied_home / ".config" / "post-turn-quality-stop-hook" / "config.toml"
+    )
+    supplied_config.parent.mkdir(parents=True)
+    supplied_config.write_text("base_branch_default = 'supplied'\n", encoding="utf-8")
+    live_home = tmp_path / "live-home"
+    live_config = live_home / ".config" / "post-turn-quality-stop-hook" / "config.toml"
+    live_config.parent.mkdir(parents=True)
+    live_config.write_text("base_branch_default = 'live'\n", encoding="utf-8")
+    monkeypatch.setattr(config_mod.Path, "home", lambda: live_home)
+    repository = tmp_path / "repo"
+    repository.mkdir()
+
+    config = load_config(repository, environ={}, home=supplied_home)
+
+    assert config.base_branch_default == "supplied", (
+        "configuration discovery must use the supplied home, not the live one"
+    )
+
+
+@pytest.mark.parametrize(
+    ("document", "field"),
+    [
+        ('gate_quality_checks = "yes"\n', "gate_quality_checks"),
+        ('gate_uncommitted_changes = "yes"\n', "gate_uncommitted_changes"),
+        ('gate_unpushed_commits = "yes"\n', "gate_unpushed_commits"),
+        ('gate_pr_rebase = "yes"\n', "gate_pr_rebase"),
+        ('log_enabled = "yes"\n', "log_enabled"),
+        (
+            'unpushed_commits_refresh_upstream = "yes"\n',
+            "unpushed_commits_refresh_upstream",
+        ),
+        ("primary_remote = 123\n", "primary_remote"),
+        ("base_branch_default = 123\n", "base_branch_default"),
+        ("protected_branches = 'main'\n", "protected_branches"),
+        ("protected_branches = ['main', 123]\n", "protected_branches"),
+        ("github_timeout_seconds = true\n", "github_timeout_seconds"),
+        ('github_timeout_seconds = "3"\n', "github_timeout_seconds"),
+        (
+            "unpushed_commits_fetch_timeout_seconds = true\n",
+            "unpushed_commits_fetch_timeout_seconds",
+        ),
+        (
+            'unpushed_commits_fetch_timeout_seconds = "10"\n',
+            "unpushed_commits_fetch_timeout_seconds",
+        ),
+        (
+            "unpushed_commits_fetch_timeout_seconds = 0\n",
+            "unpushed_commits_fetch_timeout_seconds",
+        ),
+        (
+            "unpushed_commits_fetch_timeout_seconds = 86401\n",
+            "unpushed_commits_fetch_timeout_seconds",
+        ),
+        ("log_retention_days = 1.5\n", "log_retention_days"),
+        ("log_retention_days = -1\n", "log_retention_days"),
+        ("max_consecutive_failures = 1.5\n", "max_consecutive_failures"),
+    ],
+    ids=[
+        "gate-quality-checks",
+        "gate-uncommitted-changes",
+        "gate-unpushed-commits",
+        "gate-pr-rebase",
+        "log-enabled",
+        "refresh-upstream",
+        "primary-remote",
+        "base-branch-default",
+        "protected-branches-not-a-list",
+        "protected-branches-member-not-a-string",
+        "github-timeout-boolean",
+        "github-timeout-string",
+        "fetch-timeout-boolean",
+        "fetch-timeout-string",
+        "fetch-timeout-zero",
+        "fetch-timeout-too-large",
+        "log-retention-float",
+        "log-retention-negative",
+        "failure-limit-float",
+    ],
+)
+def test_each_invalid_value_names_its_field_exactly(
+    tmp_path: Path, document: str, field: str
+) -> None:
+    """Every rejected setting names its field in the exact documented message."""
+    (tmp_path / ".post-turn-quality.toml").write_text(document, encoding="utf-8")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(tmp_path)
+
+    assert str(excinfo.value) == f"Invalid configuration value for {field}", (
+        f"expected the exact message for {field} but got {str(excinfo.value)!r}"
+    )
+
+
+def test_integer_and_float_timeouts_are_accepted(tmp_path: Path) -> None:
+    """Numeric timeouts of both TOML number types load successfully."""
+    (tmp_path / ".post-turn-quality.toml").write_text(
+        "github_timeout_seconds = 5\nunpushed_commits_fetch_timeout_seconds = 2.5\n",
+        encoding="utf-8",
+    )
+
+    config = load_config(tmp_path)
+
+    assert config.github_timeout_seconds == INTEGER_TIMEOUT_SECONDS
+    assert config.unpushed_commits_fetch_timeout_seconds == pytest.approx(2.5)
+
+
+def test_unknown_keys_name_the_file_in_sorted_order(tmp_path: Path) -> None:
+    """Unknown keys are reported in sorted order with the repo-local path."""
+    path = tmp_path / ".post-turn-quality.toml"
+    path.write_text("zeta = 1\nalpha = 2\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(tmp_path)
+
+    assert str(excinfo.value) == (
+        f"Unknown configuration key(s) in {path}: alpha, zeta"
+    ), f"expected the exact sorted message but got {str(excinfo.value)!r}"
+
+
+def test_unknown_keys_name_the_override_file(tmp_path: Path) -> None:
+    """The path in the unknown-key message is the file that supplied the key."""
+    override = tmp_path / "override.toml"
+    override.write_text("zeta = 1\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(tmp_path, override=override)
+
+    assert str(excinfo.value) == (
+        f"Unknown configuration key(s) in {override}: zeta"
+    ), f"expected the override path but got {str(excinfo.value)!r}"
+
+
+def test_malformed_toml_names_the_file_and_chains_the_parser_error(
+    tmp_path: Path,
+) -> None:
+    """Malformed TOML reports the file and chains the parser's own error."""
+    path = tmp_path / ".post-turn-quality.toml"
+    text = "gate_pr_rebase = [\n"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(tomllib.TOMLDecodeError) as parser_error:
+        tomllib.loads(text)
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(tmp_path)
+
+    assert str(excinfo.value) == (
+        f"Invalid configuration file {path}: {parser_error.value}"
+    ), f"expected the exact parser message but got {str(excinfo.value)!r}"
+    assert isinstance(excinfo.value.__cause__, tomllib.TOMLDecodeError), (
+        "the parser error must be chained as the cause"
+    )
+    assert str(excinfo.value.__cause__) == str(parser_error.value), (
+        "the chained cause must be the error tomllib raised for this file"
+    )
+
+
+def test_a_non_table_document_names_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decoded document that is not a table is rejected with the file name.
+
+    ``tomllib`` always returns a table for valid TOML, so the gate is reached
+    through a recording stand-in that returns a list.
+    """
+    path = tmp_path / ".post-turn-quality.toml"
+    text = "gate_pr_rebase = false\n"
+    path.write_text(text, encoding="utf-8")
+    recorded: list[str] = []
+
+    def fake_loads(document: str) -> object:
+        """Record the decoded text and return a non-table document."""
+        recorded.append(document)
+        return []
+
+    monkeypatch.setattr(config_mod.tomllib, "loads", fake_loads)
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(tmp_path)
+
+    assert recorded == [text], (
+        f"the whole file must be decoded once but the reader saw {recorded!r}"
+    )
+    assert str(excinfo.value) == (
+        f"Configuration file {path} did not contain a TOML table"
+    ), f"expected the exact non-table message but got {str(excinfo.value)!r}"
+
+
+def test_a_construction_failure_chains_the_constructor_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused construction reports one message and keeps its cause.
+
+    The stand-in accepts the no-argument defaults call that builds the merged
+    mapping, then raises the stored error when ``load_config`` constructs the
+    validated result with keyword arguments.
+    """
+    (tmp_path / ".post-turn-quality.toml").write_text(
+        "gate_pr_rebase = false\n", encoding="utf-8"
+    )
+    construction_error = ValueError("the merged values were refused")
+
+    class _RefusingConfig(Config):
+        """Config that refuses the keyword construction load_config performs."""
+
+        def __init__(self, **merged: object) -> None:
+            """Accept the defaults call and refuse merged keyword arguments."""
+            if merged:
+                raise construction_error
+            super().__init__()
+
+    monkeypatch.setattr(config_mod, "Config", _RefusingConfig)
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(tmp_path)
+
+    assert str(excinfo.value) == (
+        "invalid configuration: failed to construct Config"
+    ), f"expected the exact construction message but got {str(excinfo.value)!r}"
+    assert excinfo.value.__cause__ is construction_error, (
+        "the constructor's error must be chained by identity"
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (True, False),
+        (False, False),
+        ("10", False),
+        (0, False),
+        (-1.0, False),
+        (MAX_FETCH_TIMEOUT_SECONDS + 1, False),
+        (float("inf"), False),
+        (float("nan"), False),
+        (1, True),
+        (2.5, True),
+        (MAX_FETCH_TIMEOUT_SECONDS, True),
+    ],
+    ids=[
+        "true",
+        "false",
+        "string",
+        "zero",
+        "negative",
+        "above-maximum",
+        "infinity",
+        "nan",
+        "one",
+        "fractional",
+        "maximum",
+    ],
+)
+def test_the_fetch_timeout_predicate_accepts_only_positive_finite_numbers(
+    value: object, expected: bool
+) -> None:
+    """The predicate rejects booleans, non-numbers, and out-of-range values.
+
+    ``load_config`` calls the predicate only after its own type guard, so the
+    predicate's first guard is exercised here directly.
+    """
+    assert config_mod._is_valid_fetch_timeout(value) is expected, (
+        f"expected {expected!r} for {value!r}"
+    )
+
+
+def test_a_file_larger_than_one_read_chunk_is_reassembled(tmp_path: Path) -> None:
+    """The polling reader joins every chunk without inserting bytes.
+
+    A file longer than one read chunk is the only way to distinguish a join
+    from a separator inserted between chunks, which a small configuration
+    file cannot show.
+    """
+    padding = "# " + "x" * (config_mod._CONFIG_READ_CHUNK + 1024) + "\n"
+    document = padding + "log_enabled = false\n"
+    path = tmp_path / "config.toml"
+    path.write_text(document, encoding="utf-8")
+
+    text = config_mod._read_config_text(path)
+
+    assert text == document, "the reader must return the file byte for byte"

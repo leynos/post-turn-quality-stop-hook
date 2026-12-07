@@ -47,6 +47,20 @@ _REPOSITORY_LOCATION_VARIABLES = (
 )
 
 
+def _chdir_with_package_stub(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
+    """Change directory to ``target``, creating a stand-in package dir.
+
+    mutmut's trampoline resolves the configured ``source_paths`` relative
+    to the current working directory with ``strict=True``, so mutation
+    runs crash in any test that changes directory to a location without a
+    ``post_turn_quality_stop_hook`` entry. The empty stand-in directory
+    keeps that resolution valid without affecting the behaviour under
+    test.
+    """
+    (target / "post_turn_quality_stop_hook").mkdir(exist_ok=True)
+    monkeypatch.chdir(target)
+
+
 def _require_git() -> str:
     """Return the Git executable, skipping the test when it is unavailable."""
     if GIT is None:  # pragma: no cover - depends on the host installation

@@ -11,6 +11,7 @@ from unittest import mock
 
 import pytest
 from branch_support import gate_ports
+from hook_support import _chdir_with_package_stub
 from observer_support import no_warnings as _no_warnings
 from process_support import replace_process_environment
 from quality_support import (
@@ -394,11 +395,7 @@ class TestRunOSError:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A missing filename names the cwd ``.`` rather than a phantom path."""
-        # mutmut's stats trampoline resolves its source paths against the live
-        # working directory, so the directory this test switches to needs a
-        # stand-in package entry.
-        (tmp_path / "post_turn_quality_stop_hook").mkdir()
-        monkeypatch.chdir(tmp_path)
+        _chdir_with_package_stub(monkeypatch, tmp_path)
         missing = FileNotFoundError(2, "No such file or directory")
 
         with mock.patch.object(process_mod.subprocess, "run", side_effect=missing):
