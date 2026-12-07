@@ -65,6 +65,13 @@ class FakePreparation:
         self.merge_error = merge_error
         self.calls: list[str] = []
         self.remote_names: list[str] = []
+        self.always_fetch_values: list[bool] = []
+        self.base_refs: list[str] = []
+        self.merge_refs: list[str] = []
+        self.roots_asked: list[Path] = []
+        self.start_dirs: list[Path] = []
+        self.fact_repos: list[Path] = []
+        self.fact_configs: list[Config] = []
 
     def git_available(self) -> bool:
         """Return the prepared executable answer."""
@@ -78,14 +85,16 @@ class FakePreparation:
         unset: preparation must be able to see "Git resolved no root".
         """
         self.calls.append("repository_root")
+        self.start_dirs.append(start_cwd)
         if self.root_error is not None:
             return self.root, self.root_error
         return (start_cwd if self.root is None else self.root), None
 
     def collect_facts(self, repo: Path, config: Config) -> GitFacts:
-        """Return the prepared facts."""
-        del repo, config
+        """Return the prepared facts and record the root and configuration."""
         self.calls.append("collect_facts")
+        self.fact_repos.append(repo)
+        self.fact_configs.append(config)
         return self.facts
 
     def ensure_base_ref(
@@ -96,16 +105,19 @@ class FakePreparation:
         always_fetch: bool,
         primary_remote: str,
     ) -> tuple[bool, HookError | None, bool]:
-        """Return the prepared base-ref answer."""
-        del repo, base_ref, always_fetch
+        """Return the prepared base-ref answer and record the request."""
         self.calls.append("ensure_base_ref")
         self.remote_names.append(primary_remote)
+        self.always_fetch_values.append(always_fetch)
+        self.base_refs.append(base_ref)
+        self.roots_asked.append(repo)
         return self.base_ok, self.base_error, self.fetched
 
     def merge_base(self, repo: Path, ref: str) -> tuple[str | None, HookError | None]:
-        """Return the prepared merge base."""
-        del repo, ref
+        """Return the prepared merge base and record the request."""
         self.calls.append("merge_base")
+        self.merge_refs.append(ref)
+        self.roots_asked.append(repo)
         return self.base_commit, self.merge_error
 
 
