@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
+import typing as typ
 from pathlib import Path
 from unittest import mock
 
@@ -79,323 +82,272 @@ class TestPrimaryRemoteName:
         assert err is None
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class _PlumbingAnswers:
+    """Prepared answers for every Git plumbing call."""
+
+    primary_remote: tuple[str | None, str | HookError | None] = ("origin", None)
+    upstream_ref: tuple[str | None, str | HookError | None] = (
+        "origin/feature",
+        None,
+    )
+    resolved_upstream: tuple[str | None, str | None, str | HookError | None] = (
+        "origin",
+        "refs/heads/feature",
+        None,
+    )
+    branch: tuple[str | None, str | HookError | None] = ("feature", None)
+    merge_base_result: tuple[str | None, str | HookError | None] = ("abc123", None)
+    three_way_merge_is_configured: bool = False
+    verify_ref_result: tuple[bool, str | HookError | None] = (True, None)
+
+
+_DEFAULT_PLUMBING = _PlumbingAnswers()
+
+
+@contextlib.contextmanager
+def _git_facts_plumbing(
+    answers: _PlumbingAnswers = _DEFAULT_PLUMBING,
+) -> typ.Iterator[dict[str, mock.Mock]]:
+    """Patch every Git plumbing call ``collect_git_facts`` makes."""
+    with contextlib.ExitStack() as stack:
+        yield {
+            "primary_remote_name": stack.enter_context(
+                mock.patch(
+                    "post_turn_quality_stop_hook.git_facts.primary_remote_name",
+                    return_value=answers.primary_remote,
+                )
+            ),
+            "get_upstream_ref": stack.enter_context(
+                mock.patch(
+                    "post_turn_quality_stop_hook.git_facts.get_upstream_ref",
+                    return_value=answers.upstream_ref,
+                )
+            ),
+            "resolve_upstream": stack.enter_context(
+                mock.patch(
+                    "post_turn_quality_stop_hook.git_facts.resolve_upstream",
+                    return_value=answers.resolved_upstream,
+                )
+            ),
+            "current_branch": stack.enter_context(
+                mock.patch(
+                    "post_turn_quality_stop_hook.git_facts.current_branch",
+                    return_value=answers.branch,
+                )
+            ),
+            "merge_base": stack.enter_context(
+                mock.patch(
+                    "post_turn_quality_stop_hook.git_facts.merge_base",
+                    return_value=answers.merge_base_result,
+                )
+            ),
+            "three_way": stack.enter_context(
+                mock.patch(
+                    "post_turn_quality_stop_hook.git_facts."
+                    "is_three_way_merge_configured",
+                    return_value=answers.three_way_merge_is_configured,
+                )
+            ),
+            "verify_ref": stack.enter_context(
+                mock.patch(
+                    "post_turn_quality_stop_hook.git_facts.verify_ref",
+                    return_value=answers.verify_ref_result,
+                )
+            ),
+        }
+
+
+_BASE_FACTS = GitFacts(
+    primary_remote="origin",
+    upstream_ref="origin/feature",
+    pr_base_local_ref=None,
+    local_base_commit="abc123",
+    three_way_merge_is_configured=False,
+    upstream_remote="origin",
+    upstream_branch="feature",
+    upstream_merge_ref="refs/heads/feature",
+    upstream_error=None,
+    branch="feature",
+)
+
+
+def _collect(answers: _PlumbingAnswers) -> GitFacts:
+    """Collect facts with every plumbing call answered by ``answers``."""
+    with _git_facts_plumbing(answers):
+        return collect_git_facts(REPO, Config())
+
+
 def test_collect_git_facts_uses_upstream_base() -> None:
     """Collected facts include primary remote, upstream, merge-base, and style."""
-    with (
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.primary_remote_name",
-            return_value=("origin", None),
-        ) as primary_remote,
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.get_upstream_ref",
-            return_value=("origin/feature", None),
-        ) as get_upstream_ref,
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.resolve_upstream",
-            return_value=("origin", "refs/heads/feature", None),
-        ) as resolve_upstream,
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.current_branch",
-            return_value=("feature", None),
-        ) as current_branch,
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.merge_base",
-            return_value=("abc123", None),
-        ) as merge_base,
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.is_three_way_merge_configured",
-            return_value=True,
-        ) as three_way,
-        mock.patch("post_turn_quality_stop_hook.git_facts.verify_ref") as verify_ref,
-    ):
+    with _git_facts_plumbing(
+        _PlumbingAnswers(three_way_merge_is_configured=True)
+    ) as mocks:
         facts = collect_git_facts(REPO, Config())
 
-    assert facts == GitFacts(
-        primary_remote="origin",
-        upstream_ref="origin/feature",
-        pr_base_local_ref=None,
-        local_base_commit="abc123",
-        three_way_merge_is_configured=True,
-        upstream_remote="origin",
-        upstream_branch="feature",
-        upstream_merge_ref="refs/heads/feature",
-        upstream_error=None,
-        branch="feature",
-    )
-    primary_remote.assert_called_once_with(REPO, None)
-    get_upstream_ref.assert_called_once_with(REPO)
-    resolve_upstream.assert_called_once_with(REPO)
-    current_branch.assert_called_once_with(REPO)
-    three_way.assert_called_once_with(REPO)
-    verify_ref.assert_not_called()
-    merge_base.assert_called_once_with(REPO, "origin/feature")
+    assert facts == dataclasses.replace(_BASE_FACTS, three_way_merge_is_configured=True)
+    mocks["primary_remote_name"].assert_called_once_with(REPO, None)
+    for name in ("get_upstream_ref", "resolve_upstream", "current_branch", "three_way"):
+        mocks[name].assert_called_once_with(REPO)
+    mocks["verify_ref"].assert_not_called()
+    mocks["merge_base"].assert_called_once_with(REPO, "origin/feature")
 
 
 def test_collect_git_facts_without_primary_remote_does_not_raise() -> None:
     """Absence of a primary remote leaves optional facts unset."""
-    with (
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.primary_remote_name",
-            return_value=(None, None),
-        ) as primary_remote,
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.get_upstream_ref",
-            return_value=(None, "no upstream"),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.resolve_upstream",
-            return_value=(None, None, None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.current_branch",
-            return_value=("feature", None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.is_three_way_merge_configured",
-            return_value=False,
-        ),
-        mock.patch("post_turn_quality_stop_hook.git_facts.verify_ref") as verify_ref,
-        mock.patch("post_turn_quality_stop_hook.git_facts.merge_base") as merge_base,
-    ):
+    with _git_facts_plumbing(
+        _PlumbingAnswers(
+            primary_remote=(None, None),
+            upstream_ref=(None, "no upstream"),
+            resolved_upstream=(None, None, None),
+            merge_base_result=(None, None),
+        )
+    ) as mocks:
         facts = collect_git_facts(
             REPO,
             Config(primary_remote="fork", base_branch_default="develop"),
             pr_base_branch="develop",
         )
 
-    assert facts == GitFacts(
+    assert facts == dataclasses.replace(
+        _BASE_FACTS,
         primary_remote=None,
         upstream_ref=None,
-        pr_base_local_ref=None,
         local_base_commit=None,
-        three_way_merge_is_configured=False,
         upstream_remote=None,
         upstream_branch=None,
         upstream_merge_ref=None,
-        upstream_error=None,
-        branch="feature",
     )
-    primary_remote.assert_called_once_with(REPO, "fork")
-    verify_ref.assert_not_called()
-    merge_base.assert_not_called()
+    mocks["primary_remote_name"].assert_called_once_with(REPO, "fork")
+    mocks["verify_ref"].assert_not_called()
+    mocks["merge_base"].assert_not_called()
 
 
 def test_collect_git_facts_prefers_the_pull_request_base_ref() -> None:
     """A PR base outranks the upstream and is verified by using it."""
     config = Config(primary_remote="fork", base_branch_default="develop")
-    with (
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.primary_remote_name",
-            return_value=("fork", None),
-        ) as primary_remote,
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.get_upstream_ref",
-            return_value=("fork/feature", None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.resolve_upstream",
-            return_value=("fork", "refs/heads/feature", None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.current_branch",
-            return_value=("feature", None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.merge_base",
-            return_value=("abc123", None),
-        ) as merge_base,
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.is_three_way_merge_configured",
-            return_value=True,
-        ),
-        mock.patch("post_turn_quality_stop_hook.git_facts.verify_ref") as verify_ref,
-    ):
+    with _git_facts_plumbing(
+        _PlumbingAnswers(
+            primary_remote=("fork", None),
+            upstream_ref=("fork/feature", None),
+            resolved_upstream=("fork", "refs/heads/feature", None),
+            three_way_merge_is_configured=True,
+        )
+    ) as mocks:
         facts = collect_git_facts(REPO, config, pr_base_branch="develop")
 
-    assert facts == GitFacts(
+    assert facts == dataclasses.replace(
+        _BASE_FACTS,
         primary_remote="fork",
         upstream_ref="fork/feature",
         pr_base_local_ref="fork/develop",
-        local_base_commit="abc123",
         three_way_merge_is_configured=True,
         upstream_remote="fork",
-        upstream_branch="feature",
-        upstream_merge_ref="refs/heads/feature",
-        upstream_error=None,
-        branch="feature",
     )
-    primary_remote.assert_called_once_with(REPO, "fork")
-    verify_ref.assert_not_called()
-    merge_base.assert_called_once_with(REPO, "fork/develop")
+    mocks["primary_remote_name"].assert_called_once_with(REPO, "fork")
+    mocks["verify_ref"].assert_not_called()
+    mocks["merge_base"].assert_called_once_with(REPO, "fork/develop")
 
 
 def test_collect_git_facts_verifies_the_configured_default_base() -> None:
     """The configured default is used only after verifying its remote ref."""
     config = Config(primary_remote="fork", base_branch_default="develop")
-    with (
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.primary_remote_name",
-            return_value=("fork", None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.get_upstream_ref",
-            return_value=(None, "no upstream"),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.resolve_upstream",
-            return_value=(None, None, None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.current_branch",
-            return_value=("feature", None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.verify_ref",
-            return_value=(True, None),
-        ) as verify_ref,
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.merge_base",
-            return_value=("abc123", None),
-        ) as merge_base,
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.is_three_way_merge_configured",
-            return_value=False,
-        ),
-    ):
+    with _git_facts_plumbing(
+        _PlumbingAnswers(
+            primary_remote=("fork", None),
+            upstream_ref=(None, "no upstream"),
+            resolved_upstream=(None, None, None),
+            verify_ref_result=(True, None),
+        )
+    ) as mocks:
         facts = collect_git_facts(REPO, config)
 
-    assert facts == GitFacts(
+    assert facts == dataclasses.replace(
+        _BASE_FACTS,
         primary_remote="fork",
         upstream_ref=None,
-        pr_base_local_ref=None,
-        local_base_commit="abc123",
-        three_way_merge_is_configured=False,
         upstream_remote=None,
         upstream_branch=None,
         upstream_merge_ref=None,
-        upstream_error=None,
-        branch="feature",
     )
-    verify_ref.assert_called_once_with(REPO, "fork/develop")
-    merge_base.assert_called_once_with(REPO, "fork/develop")
+    mocks["verify_ref"].assert_called_once_with(REPO, "fork/develop")
+    mocks["merge_base"].assert_called_once_with(REPO, "fork/develop")
 
 
 def test_collect_git_facts_skips_a_default_base_that_does_not_verify() -> None:
     """An unverifiable default leaves the base commit unset."""
     config = Config(primary_remote="fork", base_branch_default="develop")
-    with (
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.primary_remote_name",
-            return_value=("fork", None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.get_upstream_ref",
-            return_value=(None, "no upstream"),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.resolve_upstream",
-            return_value=(None, None, None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.current_branch",
-            return_value=("feature", None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.verify_ref",
-            return_value=(False, None),
-        ) as verify_ref,
-        mock.patch("post_turn_quality_stop_hook.git_facts.merge_base") as merge_base,
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.is_three_way_merge_configured",
-            return_value=False,
-        ),
-    ):
+    with _git_facts_plumbing(
+        _PlumbingAnswers(
+            primary_remote=("fork", None),
+            upstream_ref=(None, "no upstream"),
+            resolved_upstream=(None, None, None),
+            merge_base_result=(None, None),
+            verify_ref_result=(False, None),
+        )
+    ) as mocks:
         facts = collect_git_facts(REPO, config)
 
-    assert facts == GitFacts(
+    assert facts == dataclasses.replace(
+        _BASE_FACTS,
         primary_remote="fork",
         upstream_ref=None,
-        pr_base_local_ref=None,
         local_base_commit=None,
-        three_way_merge_is_configured=False,
         upstream_remote=None,
         upstream_branch=None,
         upstream_merge_ref=None,
-        upstream_error=None,
-        branch="feature",
     )
-    verify_ref.assert_called_once_with(REPO, "fork/develop")
-    merge_base.assert_not_called()
+    mocks["verify_ref"].assert_called_once_with(REPO, "fork/develop")
+    mocks["merge_base"].assert_not_called()
 
 
-def test_collect_git_facts_records_upstream_resolution_error() -> None:
-    """An unreadable upstream config is surfaced rather than discarded."""
-    with (
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.primary_remote_name",
-            return_value=("origin", None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.get_upstream_ref",
-            return_value=(None, "no upstream"),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.resolve_upstream",
-            return_value=(
-                None,
-                None,
-                HookError("resolve_upstream", "fatal: bad config"),
+_RESOLUTION_ERROR = HookError("resolve_upstream", "fatal: bad config")
+
+
+@pytest.mark.parametrize(
+    ("answers", "expected"),
+    [
+        (
+            _PlumbingAnswers(
+                upstream_ref=(None, "no upstream"),
+                resolved_upstream=(None, None, _RESOLUTION_ERROR),
+                merge_base_result=(None, None),
+            ),
+            dataclasses.replace(
+                _BASE_FACTS,
+                upstream_ref=None,
+                local_base_commit=None,
+                upstream_remote=None,
+                upstream_branch=None,
+                upstream_merge_ref=None,
+                upstream_error=_RESOLUTION_ERROR,
             ),
         ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.current_branch",
-            return_value=("feature", None),
+        (
+            _PlumbingAnswers(
+                upstream_ref=(None, "no upstream"),
+                resolved_upstream=(None, None, None),
+                branch=(None, None),
+                merge_base_result=(None, None),
+            ),
+            dataclasses.replace(
+                _BASE_FACTS,
+                upstream_ref=None,
+                local_base_commit=None,
+                upstream_remote=None,
+                upstream_branch=None,
+                upstream_merge_ref=None,
+                branch=None,
+            ),
         ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.is_three_way_merge_configured",
-            return_value=False,
-        ),
-    ):
-        facts = collect_git_facts(REPO, Config())
-
-    assert facts.upstream_remote is None
-    assert facts.upstream_branch is None
-    assert facts.upstream_error is not None
-    assert facts.upstream_error.message == "fatal: bad config"
-    assert facts.branch == "feature"
-
-
-def test_collect_git_facts_records_a_detached_head() -> None:
-    """A stable detached HEAD has no branch and no configured upstream."""
-    with (
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.primary_remote_name",
-            return_value=("origin", None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.get_upstream_ref",
-            return_value=(None, "no upstream"),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.resolve_upstream",
-            return_value=(None, None, None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.current_branch",
-            return_value=(None, None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.is_three_way_merge_configured",
-            return_value=False,
-        ),
-    ):
-        facts = collect_git_facts(REPO, Config())
-
-    assert facts.branch is None, "a detached HEAD must leave the branch unset"
-    assert facts.upstream_ref is None, "a detached HEAD has no tracking ref"
-    assert facts.upstream_remote is None, "a detached HEAD has no upstream remote"
-    assert facts.upstream_branch is None, "a detached HEAD has no upstream branch"
-    assert facts.upstream_merge_ref is None, "a detached HEAD has no upstream ref"
+    ],
+    ids=("upstream-error", "detached-head"),
+)
+def test_collect_git_facts_records_an_unavailable_upstream(
+    answers: _PlumbingAnswers, expected: GitFacts
+) -> None:
+    """An unreadable upstream and a detached HEAD leave optional facts unset."""
+    assert _collect(answers) == expected
 
 
 def test_collect_git_facts_records_a_checkout_that_moves_during_collection() -> None:
@@ -408,27 +360,14 @@ def test_collect_git_facts_records_a_checkout_that_moves_during_collection() -> 
     upstream the facts name.
     """
     with (
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.primary_remote_name",
-            return_value=("origin", None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.get_upstream_ref",
-            return_value=("origin/other", None),
-        ),
-        # The upstream read happens after the move, so it describes the new
-        # branch while ``facts.branch`` still names the old one.
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.resolve_upstream",
-            return_value=("origin", "refs/heads/other", None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.current_branch",
-            return_value=("feature", None),
-        ),
-        mock.patch(
-            "post_turn_quality_stop_hook.git_facts.is_three_way_merge_configured",
-            return_value=False,
+        _git_facts_plumbing(
+            _PlumbingAnswers(
+                upstream_ref=("origin/other", None),
+                # The upstream read happens after the move, so it describes the
+                # new branch while ``facts.branch`` still names the old one.
+                resolved_upstream=("origin", "refs/heads/other", None),
+                merge_base_result=(None, None),
+            )
         ),
         mock.patch(
             "post_turn_quality_stop_hook.upstream.current_branch",
@@ -452,9 +391,12 @@ def test_collect_git_facts_records_a_checkout_that_moves_during_collection() -> 
             on_warning=lambda _message: None,
         ).refresh_comparison()
 
-    assert facts.branch == "feature", "the stale snapshot must keep the old branch"
-    assert facts.upstream_branch == "other", (
-        "the upstream read after the move must describe the new branch"
+    assert facts == dataclasses.replace(
+        _BASE_FACTS,
+        upstream_ref="origin/other",
+        local_base_commit=None,
+        upstream_branch="other",
+        upstream_merge_ref="refs/heads/other",
     )
     fetch.assert_not_called()
     ahead.assert_not_called()
