@@ -1101,6 +1101,12 @@ class TestMain:
         with (
             mock.patch("sys.argv", ["post-turn-quality-stop-hook", "--unknown"]),
             mock.patch("sys.stdin", stdin),
+            # The breaker probes the state directory for safety, which asks
+            # Git for the repository root. Disabling the store isolates the
+            # early path's own claim: it performs no repository discovery.
+            mock.patch.object(hook, "_breaker_store", return_value=None),
+            mock.patch.object(hook, "repo_root") as repo_root,
+            mock.patch.object(hook, "load_runtime_config") as load_config,
             mock.patch.object(hook, "run_stop_checks") as mock_run,
         ):
             rc = hook.main()
@@ -1117,10 +1123,15 @@ class TestMain:
         assert payload["reason"].startswith("Invalid command line: "), (
             f"expected the stable error prefix but got {payload['reason']!r}"
         )
+        assert captured.out == json.dumps(payload) + "\n", (
+            f"expected one newline-terminated JSON document but got {captured.out!r}"
+        )
         assert captured.err == "", (
             f"the invalid command line must not print usage errors: {captured.err!r}"
         )
         mock_run.assert_not_called()
+        repo_root.assert_not_called()
+        load_config.assert_not_called()
         assert not stdin.read.called, "the payload must not be read on this path"
         # The shared helper fails unless the run wrote exactly one finish
         # record, so a regression that appends both a block and an allow for
@@ -1179,6 +1190,9 @@ class TestMain:
         assert payload["reason"] == (
             "Invalid configuration value for gate_quality_checks"
         ), f"expected the exact field error but got {payload['reason']!r}"
+        assert captured.out == json.dumps(payload) + "\n", (
+            f"expected one newline-terminated JSON document but got {captured.out!r}"
+        )
         assert captured.err == "", (
             f"the configuration error must not print to stderr: {captured.err!r}"
         )

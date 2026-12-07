@@ -668,16 +668,22 @@ def test_each_invalid_value_names_its_field_exactly(
     )
 
 
-def test_integer_and_float_timeouts_are_accepted(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "github_timeout",
+    [INTEGER_TIMEOUT_SECONDS, 2.5],
+    ids=["integer", "float"],
+)
+def test_numeric_timeouts_are_accepted(tmp_path: Path, github_timeout: float) -> None:
     """Numeric timeouts of both TOML number types load successfully."""
     (tmp_path / ".post-turn-quality.toml").write_text(
-        "github_timeout_seconds = 5\nunpushed_commits_fetch_timeout_seconds = 2.5\n",
+        f"github_timeout_seconds = {github_timeout}\n"
+        "unpushed_commits_fetch_timeout_seconds = 2.5\n",
         encoding="utf-8",
     )
 
     config = load_config(tmp_path)
 
-    assert config.github_timeout_seconds == INTEGER_TIMEOUT_SECONDS
+    assert config.github_timeout_seconds == pytest.approx(github_timeout)
     assert config.unpushed_commits_fetch_timeout_seconds == pytest.approx(2.5)
 
 
