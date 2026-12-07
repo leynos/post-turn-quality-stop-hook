@@ -924,6 +924,7 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
             "the whitespace keeps the assertion marker visible"
         )
 
+    @pytest.mark.timeout(180)
     @pytest.mark.skipif(
         MUTMUT_INSTRUMENTED,
         reason="mutmut's per-call trampoline makes a 50,000-line flood too slow",

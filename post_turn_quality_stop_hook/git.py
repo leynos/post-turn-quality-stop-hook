@@ -358,7 +358,7 @@ def ensure_base_ref[TokenT](  # ruff:ignore[too-many-arguments]  # repo, base re
     base_ref
         Base git ref used to compute the merge-base.
     always_fetch
-        Fetch ``<primary_remote>/`` refs only; verify others even when true.
+        True fetches ``<primary_remote>/`` refs; false only if missing; others verify.
     primary_remote
         Remote name used when the base ref is a remote-tracking branch.
     observer
