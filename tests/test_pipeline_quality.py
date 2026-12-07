@@ -175,6 +175,37 @@ class TestRunQualityChecksIfNeeded:
             home=_QUALITY_OPTIONS.environment_home,
         )
 
+    def test_a_disabled_gate_records_the_exact_skip(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A disabled gate records the skip without selecting a driver."""
+        state = state_mod.HookState(changed_files=("app.py",))
+        options = state_mod.StopCheckOptions(
+            always_fetch=False,
+            max_out=12000,
+            config=Config(gate_quality_checks=False),
+        )
+        observer = RecordingObserver()
+        with mock.patch.object(pipeline_mod, "select_build_driver") as select:
+            result = pipeline_mod.run_quality_checks_if_needed(
+                state, REPO, options, observer=observer
+            )
+
+        assert result is None, f"expected no blocking result but got {result!r}"
+        select.assert_not_called()
+        assert observer.decisions == [
+            (
+                "quality_checks",
+                "skip",
+                "gate disabled by configuration",
+                None,
+            )
+        ], f"expected the disabled-gate decision, got {observer.decisions!r}"
+        assert observer.telemetry == [
+            ("quality_gate_skip", {"gate": "quality_checks", "outcome": "skip"})
+        ], f"expected the skip telemetry, got {observer.telemetry!r}"
+        assert capsys.readouterr().out == "", "expected no output"
+
     def test_no_requested_targets_skips_before_driver_selection(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:

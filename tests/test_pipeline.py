@@ -28,10 +28,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from observer_support import RecordingObserver as _RecordingObserver
 from observer_support import no_warnings as _no_warnings
-from preparation_support import (
-    FakePreparation,
-    preparation_factory,
-)
+from preparation_support import FakePreparation, preparation_factory
 from quality_support import (
     FakeRepositoryOperations,
     ScriptedRepositoryOperationsFactory,
@@ -2153,32 +2150,20 @@ class TestTargetEnumerationLogging:
     def test_disabled_quality_gate_skips_driver_selection(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """A disabled gate records the exact skip without selecting a driver."""
+        """A disabled quality gate returns quietly without selecting a driver."""
         state = state_mod.HookState(changed_files=("app.py",))
         options = state_mod.StopCheckOptions(
             always_fetch=False,
             max_out=12000,
             config=Config(gate_quality_checks=False),
         )
-        observer = _RecordingObserver()
         with mock.patch.object(pipeline_mod, "select_build_driver") as select:
             result = pipeline_mod.run_quality_checks_if_needed(
-                state, REPO, options, observer=observer
+                state, REPO, options, observer=NullObserver(_no_warnings)
             )
 
         assert result is None, f"expected no blocking result but got {result!r}"
         select.assert_not_called()
-        assert observer.decisions == [
-            (
-                "quality_checks",
-                "skip",
-                "gate disabled by configuration",
-                None,
-            )
-        ], f"expected the disabled-gate decision, got {observer.decisions!r}"
-        assert observer.telemetry == [
-            ("quality_gate_skip", {"gate": "quality_checks", "outcome": "skip"})
-        ], f"expected the skip telemetry, got {observer.telemetry!r}"
         assert capsys.readouterr().out == "", "expected no output"
 
     def test_returns_enumeration_failure_report(
