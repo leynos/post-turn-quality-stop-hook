@@ -15,6 +15,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from netsuke_install_rules import SEMVER
+from observer_support import RecordingObserver
 from quality_support import enumerated
 
 from post_turn_quality_stop_hook import driver as driver_mod
@@ -1123,6 +1124,340 @@ class TestNetsukeTargets:
                 stderr="",
             ),
         ), f"expected the failed command to be recorded but got {evaluation.commands!r}"
+
+
+_EVALUATION_DRIVER = driver_mod.BuildDriver(
+    "make",
+    "/opt/tools/make",
+    "Makefile",
+    selection_reason="selected by the test",
+)
+
+_EVALUATION_MAX_OUT = 4321
+
+_FAILED_EXIT_CODE = 2
+
+_FAILED_READ_PUBLICATIONS = 2
+
+
+def _make_result(
+    request: exec_mod.BuildTargetRequest,
+    *,
+    exit_code: int = 0,
+    launched: bool = True,
+) -> exec_mod.CommandResult:
+    """Build the command result one target request would return."""
+    target = request.targets[0]
+    return exec_mod.CommandResult(
+        kind=request.kind,
+        cmd=f"{_EVALUATION_DRIVER.executable} {target}",
+        exit_code=exit_code,
+        stdout="" if exit_code == 0 else "boom",
+        stderr="",
+        launched=launched,
+        targets=(target,),
+    )
+
+
+class TestEvaluateChanges:
+    """The evaluation retains every selected and observed value."""
+
+    def test_no_requested_targets_returns_the_categories_and_driver(
+        self,
+    ) -> None:
+        """A selection without targets never enumerates or runs a command."""
+        observer = RecordingObserver()
+        stage = quality_mod.QualityStage(
+            repo=REPO,
+            driver=_EVALUATION_DRIVER,
+            max_out=_EVALUATION_MAX_OUT,
+            enumerate_targets=lambda _repo, _driver: pytest.fail(
+                "a targetless selection must not enumerate"
+            ),
+            run_commands=lambda _repo, _request, _max_out: pytest.fail(
+                "a targetless selection must not run a command"
+            ),
+            observer=observer,
+        )
+        selection = state_mod.CategorySelection(categories=frozenset({"code"}))
+
+        evaluation = quality_mod.evaluate_changes(stage, selection)
+
+        assert evaluation == state_mod.QualityEvaluation(
+            categories=frozenset({"code"}),
+            build_driver=_EVALUATION_DRIVER.name,
+        ), f"expected the bare evaluation, got {evaluation!r}"
+        assert observer.events == [], (
+            f"a targetless selection reports nothing, got {observer.events!r}"
+        )
+
+    def test_a_partial_selection_runs_present_targets_and_skips_missing(
+        self,
+    ) -> None:
+        """The evaluation retains requested, present, skipped and run targets."""
+        selection = quality_mod.select_categories(("src/app.py", "docs/guide.md"))
+        requests: list[tuple[Path, exec_mod.BuildTargetRequest, int]] = []
+
+        def run_commands(
+            repo: Path,
+            request: exec_mod.BuildTargetRequest,
+            max_out: int,
+        ) -> exec_mod.CommandResult:
+            """Record each request and return a not-launched result."""
+            requests.append((repo, request, max_out))
+            return _make_result(request, launched=False)
+
+        observer = RecordingObserver()
+        stage = quality_mod.QualityStage(
+            repo=REPO,
+            driver=_EVALUATION_DRIVER,
+            max_out=_EVALUATION_MAX_OUT,
+            enumerate_targets=lambda _repo, _driver: enumerated(
+                {"check-fmt", "markdownlint"}, launched=False
+            ),
+            run_commands=run_commands,
+            observer=observer,
+        )
+
+        evaluation = quality_mod.evaluate_changes(stage, selection)
+
+        assert evaluation == state_mod.QualityEvaluation(
+            categories=frozenset({"code", "markdown"}),
+            build_driver=_EVALUATION_DRIVER.name,
+            targets_requested=(
+                "check-fmt",
+                "lint",
+                "typecheck",
+                "markdownlint",
+                "nixie",
+            ),
+            targets_present=("check-fmt", "markdownlint"),
+            targets_skipped=("lint", "typecheck", "nixie"),
+            commands=(
+                _make_result(
+                    exec_mod.BuildTargetRequest(
+                        _EVALUATION_DRIVER, "code", ["check-fmt"]
+                    ),
+                    launched=False,
+                ),
+                _make_result(
+                    exec_mod.BuildTargetRequest(
+                        _EVALUATION_DRIVER, "markdown", ["markdownlint"]
+                    ),
+                    launched=False,
+                ),
+            ),
+            worktree_may_have_changed=False,
+        ), f"expected the complete partial evaluation, got {evaluation!r}"
+        assert requests == [
+            (
+                REPO,
+                exec_mod.BuildTargetRequest(_EVALUATION_DRIVER, "code", ["check-fmt"]),
+                _EVALUATION_MAX_OUT,
+            ),
+            (
+                REPO,
+                exec_mod.BuildTargetRequest(
+                    _EVALUATION_DRIVER, "markdown", ["markdownlint"]
+                ),
+                _EVALUATION_MAX_OUT,
+            ),
+        ], f"expected one request per present target, got {requests!r}"
+        assert observer.selections == [
+            {
+                "build_driver": "make",
+                "build_driver_reason": "selected by the test",
+                "targets_requested": [
+                    "check-fmt",
+                    "lint",
+                    "typecheck",
+                    "markdownlint",
+                    "nixie",
+                ],
+                "targets_available": [],
+                "targets_available_count": 0,
+                "targets_skipped": [],
+                "targets_run": [],
+            },
+            {
+                "build_driver": "make",
+                "build_driver_reason": "selected by the test",
+                "targets_requested": [
+                    "check-fmt",
+                    "lint",
+                    "typecheck",
+                    "markdownlint",
+                    "nixie",
+                ],
+                "targets_available": ["check-fmt", "markdownlint"],
+                "targets_available_count": 2,
+                "targets_skipped": ["lint", "typecheck", "nixie"],
+                "targets_run": [],
+            },
+            {
+                "build_driver": "make",
+                "build_driver_reason": "selected by the test",
+                "targets_requested": [
+                    "check-fmt",
+                    "lint",
+                    "typecheck",
+                    "markdownlint",
+                    "nixie",
+                ],
+                "targets_available": ["check-fmt", "markdownlint"],
+                "targets_available_count": 2,
+                "targets_skipped": ["lint", "typecheck", "nixie"],
+                "targets_run": [],
+            },
+        ], (
+            "expected the pre-, post-enumeration and final snapshots, got "
+            f"{observer.selections!r}"
+        )
+
+    @pytest.mark.parametrize(
+        ("enumeration_launched", "command_launched", "expected"),
+        [
+            (False, False, False),
+            (True, False, True),
+            (False, True, True),
+        ],
+        ids=["quiet", "enumeration", "command"],
+    )
+    def test_the_worktree_flag_covers_the_enumeration_and_each_command(
+        self,
+        enumeration_launched: bool,
+        command_launched: bool,
+        expected: bool,
+    ) -> None:
+        """A mutation is reported when either a read or a command launched."""
+        selection = quality_mod.select_categories(("src/app.py",))
+
+        def run_commands(
+            _repo: Path,
+            request: exec_mod.BuildTargetRequest,
+            _max_out: int,
+        ) -> exec_mod.CommandResult:
+            """Return the one target result with the requested launch flag."""
+            return _make_result(request, launched=command_launched)
+
+        stage = quality_mod.QualityStage(
+            repo=REPO,
+            driver=_EVALUATION_DRIVER,
+            max_out=_EVALUATION_MAX_OUT,
+            enumerate_targets=lambda _repo, _driver: enumerated(
+                {"check-fmt"}, launched=enumeration_launched
+            ),
+            run_commands=run_commands,
+        )
+
+        evaluation = quality_mod.evaluate_changes(stage, selection)
+
+        assert evaluation.worktree_may_have_changed is expected, (
+            "expected the worktree flag to cover every launched operation, got "
+            f"{evaluation.worktree_may_have_changed!r}"
+        )
+        assert evaluation.commands == (
+            _make_result(
+                exec_mod.BuildTargetRequest(_EVALUATION_DRIVER, "code", ["check-fmt"]),
+                launched=command_launched,
+            ),
+        ), f"expected the one command, got {evaluation.commands!r}"
+
+    def test_a_failed_code_target_does_not_stop_the_markdown_group(
+        self,
+    ) -> None:
+        """Both groups run and the failures are retained in request order."""
+        selection = quality_mod.select_categories(("src/app.py", "docs/guide.md"))
+        available = {
+            "check-fmt",
+            "lint",
+            "typecheck",
+            "markdownlint",
+            "nixie",
+        }
+        failures = {"lint"}
+
+        def run_commands(
+            _repo: Path,
+            request: exec_mod.BuildTargetRequest,
+            _max_out: int,
+        ) -> exec_mod.CommandResult:
+            """Fail the lint target and pass every other target."""
+            target = request.targets[0]
+            return _make_result(
+                request, exit_code=_FAILED_EXIT_CODE if target in failures else 0
+            )
+
+        stage = quality_mod.QualityStage(
+            repo=REPO,
+            driver=_EVALUATION_DRIVER,
+            max_out=_EVALUATION_MAX_OUT,
+            enumerate_targets=lambda _repo, _driver: enumerated(available),
+            run_commands=run_commands,
+        )
+
+        evaluation = quality_mod.evaluate_changes(stage, selection)
+
+        assert evaluation.blocked is True, (
+            f"expected the failed target to block, got {evaluation!r}"
+        )
+        assert evaluation.commands == tuple(
+            _make_result(
+                exec_mod.BuildTargetRequest(_EVALUATION_DRIVER, kind, [target]),
+                exit_code=_FAILED_EXIT_CODE if target in failures else 0,
+            )
+            for kind, target in (
+                ("code", "check-fmt"),
+                ("code", "lint"),
+                ("code", "typecheck"),
+                ("markdown", "markdownlint"),
+                ("markdown", "nixie"),
+            )
+        ), f"expected both groups in order, got {evaluation.commands!r}"
+
+    def test_an_enumeration_failure_retains_the_requested_targets(
+        self,
+    ) -> None:
+        """A read failure records the categories, driver and launched read."""
+        error = HookError("get_make_targets", "permission denied")
+        selection = quality_mod.select_categories(("src/app.py",))
+        observer = RecordingObserver()
+        stage = quality_mod.QualityStage(
+            repo=REPO,
+            driver=_EVALUATION_DRIVER,
+            max_out=_EVALUATION_MAX_OUT,
+            enumerate_targets=lambda _repo, _driver: enumerated(error, launched=True),
+            run_commands=lambda _repo, _request, _max_out: pytest.fail(
+                "no command runs after an enumeration failure"
+            ),
+            observer=observer,
+        )
+
+        evaluation = quality_mod.evaluate_changes(stage, selection)
+
+        assert evaluation == state_mod.QualityEvaluation(
+            categories=frozenset({"code"}),
+            build_driver=_EVALUATION_DRIVER.name,
+            targets_requested=("check-fmt", "lint", "typecheck"),
+            error=error,
+            worktree_may_have_changed=True,
+        ), f"expected the complete failure, got {evaluation!r}"
+        assert observer.warnings == [
+            (
+                "Could not enumerate build targets (get_make_targets): "
+                "the declared targets are unavailable"
+            )
+        ], f"expected one fixed warning, got {observer.warnings!r}"
+        assert len(observer.selections) == _FAILED_READ_PUBLICATIONS, (
+            "the stage must publish before and after the failed read, got "
+            f"{observer.selections!r}"
+        )
+        assert all(
+            fields["targets_available"] == []
+            and fields["targets_available_count"] == 0
+            and fields["targets_run"] == []
+            for fields in observer.selections
+        ), f"a failed read has no targets, got {observer.selections!r}"
 
 
 # ---------------------------------------------------------------------------

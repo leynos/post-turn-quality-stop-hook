@@ -11,6 +11,7 @@ import ast
 import dataclasses
 import json
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
+import types
 import typing as typ
 from pathlib import Path
 from unittest import mock
@@ -28,11 +29,16 @@ from hypothesis import given
 from hypothesis import strategies as st
 from observer_support import RecordingObserver as _RecordingObserver
 from observer_support import no_warnings as _no_warnings
-from preparation_support import FakePreparation, preparation_factory
+from preparation_support import (
+    FakePreparation,
+    ScriptedPreparationFactory,
+    preparation_factory,
+)
 from quality_support import (
     FakeRepositoryOperations,
     ScriptedRepositoryOperationsFactory,
     UnusedRepositoryFacts,
+    UnusedRepositoryOperationsFactory,
     enumerated,
     repository_factory,
 )
@@ -41,7 +47,9 @@ from quality_support import command as _command
 from post_turn_quality_stop_hook import branch_gates as branch_gates_mod
 from post_turn_quality_stop_hook import branch_state_port as branch_state_mod
 from post_turn_quality_stop_hook import compush as compush_mod
+from post_turn_quality_stop_hook import disk_probe as disk_probe_mod
 from post_turn_quality_stop_hook import driver as driver_mod
+from post_turn_quality_stop_hook import execution as execution_mod
 from post_turn_quality_stop_hook import formatting as formatting_mod
 from post_turn_quality_stop_hook import hook as hook_mod
 
@@ -57,6 +65,7 @@ from post_turn_quality_stop_hook import state as state_mod
 from post_turn_quality_stop_hook import upstream as upstream_mod
 from post_turn_quality_stop_hook import upstream_port as upstream_port_mod
 from post_turn_quality_stop_hook.config import Config
+from post_turn_quality_stop_hook.disk_space import FreeSpacePolicy
 from post_turn_quality_stop_hook.errors import HookError
 from post_turn_quality_stop_hook.observer import NullObserver
 from post_turn_quality_stop_hook.recording import InvocationLog
@@ -704,6 +713,1574 @@ class TestRunStopChecksBranchStateGates:
         mocks["uncommitted"].assert_called_once()
         mocks["unpushed"].assert_called_once()
         mocks["rebase"].assert_called_once()
+
+
+_PREPARATION_BASE_REF = "upstream/develop"
+_PREPARATION_COMMIT = "abc1234"
+_PREPARATION_FILES = ("b.py", "a.md")
+_PREPARATION_UNTRACKED = ("new.py",)
+
+
+def _preparation_facts(primary_remote: str | None = "upstream") -> GitFacts:
+    """Return distinctive facts whose primary remote exercises the fallback."""
+    return GitFacts(
+        primary_remote=primary_remote,
+        upstream_ref="upstream/develop",
+        pr_base_local_ref="upstream/main",
+        local_base_commit="def5678",
+        three_way_merge_is_configured=True,
+        upstream_remote="upstream",
+        upstream_branch="develop",
+        upstream_merge_ref="refs/heads/develop",
+        branch="feature",
+    )
+
+
+def _preparation_block(
+    state: state_mod.HookState,
+    error: HookError,
+    *,
+    reason: str,
+    repo: Path | None = None,
+) -> state_mod.PreparationBlock:
+    """Build the complete block preparation must return for one failure."""
+    return state_mod.PreparationBlock(
+        state=state,
+        error=error,
+        blocking=formatting_mod.preparation_failure_decision(state, error),
+        repo=repo,
+        reason=reason,
+    )
+
+
+def _run_preparation(  # ruff:ignore[too-many-arguments]  # each prepared input is distinct.
+    start_cwd: Path,
+    preparation: FakePreparation,
+    repository_operations_for: repository_port_mod.RepositoryOperationsFactory,
+    *,
+    always_fetch: bool = False,
+    base_ref: str = _PREPARATION_BASE_REF,
+    config: Config | None = None,
+    free_space: FreeSpacePolicy | None = None,
+) -> (
+    state_mod.PreparationReady | state_mod.PreparationStop | state_mod.PreparationBlock
+):
+    """Run preparation with the supplied port and operations factory."""
+    return pipeline_mod.prepare_run_stop_checks(
+        start_cwd,
+        base_ref,
+        always_fetch=always_fetch,
+        config=Config() if config is None else config,
+        preparation=preparation,
+        repository_operations_for=repository_operations_for,
+        free_space=free_space,
+    )
+
+
+class TestPrepareRunStopChecks:
+    """Preparation returns a complete outcome for every failure and success."""
+
+    def test_missing_git_returns_the_complete_block(self) -> None:
+        """A missing executable keeps the base ref and the fixed reason."""
+        preparation = FakePreparation(git_present=False)
+
+        result = _run_preparation(
+            REPO, preparation, UnusedRepositoryOperationsFactory()
+        )
+
+        state = state_mod.HookState(base_ref=_PREPARATION_BASE_REF)
+        error = HookError("prepare_run_stop_checks", "git not found on PATH")
+        assert result == _preparation_block(
+            state, error, reason="git not found on PATH"
+        ), f"expected the complete missing-git block, got {result!r}"
+        assert preparation.calls == ["git_available"], (
+            "preparation must stop before asking any other question, got "
+            f"{preparation.calls!r}"
+        )
+        assert isinstance(result, state_mod.PreparationBlock)
+        payload = json.loads(output_mod.serialize_blocking_decision(result.blocking))
+        assert payload == {
+            "decision": "block",
+            "reason": result.blocking.reason,
+        }, f"expected the block payload, got {payload!r}"
+        assert "Error: git not found on PATH" in payload["reason"], (
+            f"expected the failure in the payload, got {payload['reason']!r}"
+        )
+
+    def test_a_missing_start_directory_is_a_quiet_stop(self, tmp_path: Path) -> None:
+        """A directory that does not exist exits without a notice."""
+        start_cwd = tmp_path / "missing"
+        preparation = FakePreparation(
+            root=None,
+            root_error=HookError("repo_root", "No such file or directory"),
+        )
+
+        result = _run_preparation(
+            start_cwd, preparation, UnusedRepositoryOperationsFactory()
+        )
+
+        assert result == state_mod.PreparationStop(
+            state=state_mod.HookState(base_ref=_PREPARATION_BASE_REF),
+            notice=None,
+            reason=None,
+        ), f"expected a quiet stop, got {result!r}"
+        assert preparation.calls == ["git_available", "repository_root"], (
+            f"expected the root question only, got {preparation.calls!r}"
+        )
+        assert preparation.start_dirs == [start_cwd], (
+            f"expected the start directory, got {preparation.start_dirs!r}"
+        )
+
+    def test_a_non_repository_directory_is_a_quiet_stop(self, tmp_path: Path) -> None:
+        """Git's not-a-repository diagnostic is not reported as a block."""
+        preparation = FakePreparation(
+            root=None,
+            root_error=HookError(
+                "repo_root", "fatal: not a git repository (or any parent)"
+            ),
+        )
+
+        result = _run_preparation(
+            tmp_path, preparation, UnusedRepositoryOperationsFactory()
+        )
+
+        assert result == state_mod.PreparationStop(
+            state=state_mod.HookState(base_ref=_PREPARATION_BASE_REF),
+            notice=None,
+            reason=None,
+        ), f"expected a quiet stop, got {result!r}"
+
+    def test_an_unexpected_root_error_blocks_on_an_existing_path(
+        self, tmp_path: Path
+    ) -> None:
+        """A root failure that is not Git's missing-repository answer blocks."""
+        preparation = FakePreparation(
+            root=None, root_error=HookError("repo_root", "permission denied")
+        )
+
+        result = _run_preparation(
+            tmp_path, preparation, UnusedRepositoryOperationsFactory()
+        )
+
+        state = state_mod.HookState(base_ref=_PREPARATION_BASE_REF)
+        error = HookError("repo_root", "permission denied")
+        assert result == _preparation_block(
+            state, error, reason="could not resolve repository root"
+        ), f"expected the complete root-error block, got {result!r}"
+
+    def test_low_free_space_stops_with_the_resolved_repository(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A low volume stops after root discovery and retains the snapshot."""
+        repo = tmp_path / "resolved"
+        repo.mkdir()
+        start_cwd = tmp_path / "start"
+        relative_cache = Path("relative-cache")
+        relative_build = Path("relative-build-temp")
+
+        def disk_usage(path: Path) -> types.SimpleNamespace:
+            """Report the repository and temporary volumes as full."""
+            free = 0 if path in {repo, tmp_path} else 1024**4
+            return types.SimpleNamespace(total=free, used=0, free=free)
+
+        monkeypatch.setattr(disk_probe_mod.shutil, "disk_usage", disk_usage)
+        preparation = FakePreparation(root=repo, facts=_preparation_facts())
+
+        result = _run_preparation(
+            start_cwd,
+            preparation,
+            UnusedRepositoryOperationsFactory(),
+            free_space=FreeSpacePolicy(100, (tmp_path, relative_cache), relative_build),
+        )
+
+        assert isinstance(result, state_mod.PreparationStop), (
+            f"expected a free-space stop, got {result!r}"
+        )
+        assert result.state == state_mod.HookState(base_ref=_PREPARATION_BASE_REF), (
+            f"expected the prepared snapshot, got {result.state!r}"
+        )
+        assert result.reason == "free space below the configured floor", (
+            f"expected the fixed reason, got {result.reason!r}"
+        )
+        assert result.notice is not None, "expected an operator notice"
+        assert "quality gates skipped" in result.notice
+        assert str(repo) in result.notice, (
+            f"expected the repository volume in the notice, got {result.notice!r}"
+        )
+        assert str(tmp_path) in result.notice, (
+            f"expected the temporary volume in the notice, got {result.notice!r}"
+        )
+        assert "0 B free" in result.notice, (
+            f"expected the measured free space, got {result.notice!r}"
+        )
+        assert preparation.calls == ["git_available", "repository_root"], (
+            f"a free-space stop must not collect facts, got {preparation.calls!r}"
+        )
+
+    @pytest.mark.parametrize(
+        ("primary_remote", "expected_remote"),
+        [(None, "origin"), ("upstream", "upstream")],
+        ids=["fallback", "named"],
+    )
+    @pytest.mark.parametrize(
+        ("fetched", "base_error"),
+        [
+            (False, None),
+            (True, HookError("ensure_base_ref", "fetch failed")),
+        ],
+        ids=["fallback-error", "reported-error"],
+    )
+    def test_base_ref_failure_blocks_with_the_facts_and_fetch_fact(  # ruff:ignore[too-many-arguments,too-many-positional-arguments]  # one input per preparation answer.
+        self,
+        tmp_path: Path,
+        primary_remote: str | None,
+        expected_remote: str,
+        fetched: bool,
+        base_error: HookError | None,
+    ) -> None:
+        """A failed base-ref check retains the facts and the fetch outcome."""
+        repo = tmp_path / "resolved"
+        start_cwd = tmp_path / "start"
+        facts = _preparation_facts(primary_remote)
+        config = Config(gate_pr_rebase=False)
+        preparation = FakePreparation(
+            root=repo,
+            facts=facts,
+            base_ok=False,
+            base_error=base_error,
+            fetched=fetched,
+        )
+
+        result = _run_preparation(
+            start_cwd,
+            preparation,
+            UnusedRepositoryOperationsFactory(),
+            always_fetch=True,
+            config=config,
+        )
+
+        error = base_error or HookError("ensure_base_ref", "base ref unavailable")
+        state = state_mod.HookState(
+            base_ref=_PREPARATION_BASE_REF,
+            git_facts=facts,
+            fetched=fetched,
+        )
+        assert result == _preparation_block(
+            state,
+            error,
+            reason="could not ensure base ref",
+            repo=repo,
+        ), f"expected the complete base-ref block, got {result!r}"
+        assert preparation.calls == [
+            "git_available",
+            "repository_root",
+            "collect_facts",
+            "ensure_base_ref",
+        ], f"expected the ordered questions, got {preparation.calls!r}"
+        assert preparation.start_dirs == [start_cwd], (
+            f"expected the start directory, got {preparation.start_dirs!r}"
+        )
+        assert preparation.fact_repos == [repo], (
+            f"expected the resolved root, got {preparation.fact_repos!r}"
+        )
+        assert preparation.fact_configs == [config], (
+            f"expected the merged config, got {preparation.fact_configs!r}"
+        )
+        assert preparation.remote_names == [expected_remote], (
+            f"expected the remote fallback {expected_remote!r}, got "
+            f"{preparation.remote_names!r}"
+        )
+        assert preparation.always_fetch_values == [True], (
+            f"expected the fetch policy, got {preparation.always_fetch_values!r}"
+        )
+        assert preparation.base_refs == [_PREPARATION_BASE_REF], (
+            f"expected the base ref, got {preparation.base_refs!r}"
+        )
+        assert preparation.roots_asked == [repo], (
+            f"expected the resolved root, got {preparation.roots_asked!r}"
+        )
+
+    @pytest.mark.parametrize(
+        ("merge_error", "expected_error"),
+        [
+            (None, HookError("merge_base", "merge base unavailable")),
+            (
+                HookError("merge_base", "no merge base"),
+                HookError("merge_base", "no merge base"),
+            ),
+        ],
+        ids=["fallback-error", "reported-error"],
+    )
+    def test_merge_base_failure_retains_the_fetch_fact(
+        self,
+        tmp_path: Path,
+        merge_error: HookError | None,
+        expected_error: HookError,
+    ) -> None:
+        """A failed merge base blocks before changed paths are read."""
+        repo = tmp_path / "resolved"
+        facts = _preparation_facts()
+        preparation = FakePreparation(
+            root=repo,
+            facts=facts,
+            fetched=True,
+            base_commit=None,
+            merge_error=merge_error,
+        )
+
+        result = _run_preparation(
+            REPO, preparation, UnusedRepositoryOperationsFactory()
+        )
+
+        state = state_mod.HookState(
+            base_ref=_PREPARATION_BASE_REF,
+            git_facts=facts,
+            fetched=True,
+        )
+        assert result == _preparation_block(
+            state,
+            expected_error,
+            reason="could not find merge base",
+            repo=repo,
+        ), f"expected the complete merge-base block, got {result!r}"
+        assert preparation.calls == [
+            "git_available",
+            "repository_root",
+            "collect_facts",
+            "ensure_base_ref",
+            "merge_base",
+        ], f"expected the ordered questions, got {preparation.calls!r}"
+        assert preparation.merge_refs == [_PREPARATION_BASE_REF], (
+            f"expected the base ref, got {preparation.merge_refs!r}"
+        )
+        assert preparation.roots_asked == [repo, repo], (
+            f"expected both questions to name the root, got {preparation.roots_asked!r}"
+        )
+
+    @pytest.mark.parametrize(
+        ("changed_error", "expected_error"),
+        [
+            (None, HookError("changed_files", "changed files unavailable")),
+            (
+                HookError("changed_files", "git diff failed"),
+                HookError("changed_files", "git diff failed"),
+            ),
+        ],
+        ids=["fallback-error", "reported-error"],
+    )
+    def test_changed_files_failure_retains_the_merge_base(
+        self,
+        tmp_path: Path,
+        changed_error: HookError | None,
+        expected_error: HookError,
+    ) -> None:
+        """A failed path read blocks with the resolved merge base retained."""
+        repo = tmp_path / "resolved"
+        facts = _preparation_facts()
+        operations = FakeRepositoryOperations(changed=None, changed_error=changed_error)
+        preparation = FakePreparation(
+            root=repo,
+            facts=facts,
+            fetched=True,
+            base_commit=_PREPARATION_COMMIT,
+        )
+
+        result = _run_preparation(REPO, preparation, repository_factory(operations))
+
+        state = state_mod.HookState(
+            base_ref=_PREPARATION_BASE_REF,
+            base_commit=_PREPARATION_COMMIT,
+            git_facts=facts,
+            fetched=True,
+        )
+        assert result == _preparation_block(
+            state,
+            expected_error,
+            reason="could not list changed files",
+            repo=repo,
+        ), f"expected the complete changed-files block, got {result!r}"
+        assert operations.calls == ["changed_paths_since"], (
+            f"expected one path question, got {operations.calls!r}"
+        )
+        assert operations.bases == [_PREPARATION_COMMIT], (
+            f"expected the merge base, got {operations.bases!r}"
+        )
+
+    @pytest.mark.parametrize(
+        ("primary_remote", "expected_remote"),
+        [(None, "origin"), ("upstream", "upstream")],
+        ids=["fallback", "named"],
+    )
+    @pytest.mark.parametrize(
+        ("always_fetch", "fetched"), [(True, True), (False, False)]
+    )
+    @pytest.mark.parametrize(
+        ("changed", "untracked"),
+        [
+            (_PREPARATION_FILES, _PREPARATION_UNTRACKED),
+            ((), ()),
+        ],
+        ids=["changed", "empty"],
+    )
+    def test_success_returns_the_complete_ready_state(  # ruff:ignore[too-many-arguments,too-many-positional-arguments]  # each prepared answer is an independent input.
+        self,
+        capsys: pytest.CaptureFixture[str],
+        tmp_path: Path,
+        primary_remote: str | None,
+        expected_remote: str,
+        always_fetch: bool,
+        fetched: bool,
+        changed: tuple[str, ...],
+        untracked: tuple[str, ...],
+    ) -> None:
+        """Success threads the fetch policy and remote and retains every fact."""
+        repo = tmp_path / "resolved"
+        start_cwd = tmp_path / "start"
+        facts = _preparation_facts(primary_remote)
+        operations = FakeRepositoryOperations(changed=changed, untracked=untracked)
+        factory = repository_factory(operations)
+        preparation = FakePreparation(
+            root=repo,
+            facts=facts,
+            fetched=fetched,
+            base_commit=_PREPARATION_COMMIT,
+        )
+
+        result = _run_preparation(
+            start_cwd,
+            preparation,
+            factory,
+            always_fetch=always_fetch,
+        )
+
+        state = state_mod.HookState(
+            base_ref=_PREPARATION_BASE_REF,
+            base_commit=_PREPARATION_COMMIT,
+            changed_files=changed,
+            untracked_files=untracked,
+            git_facts=facts,
+            fetched=fetched,
+        )
+        assert result == state_mod.PreparationReady(state=state, repo=repo), (
+            f"expected the complete ready state, got {result!r}"
+        )
+        assert preparation.calls == [
+            "git_available",
+            "repository_root",
+            "collect_facts",
+            "ensure_base_ref",
+            "merge_base",
+        ], f"expected the ordered questions, got {preparation.calls!r}"
+        assert preparation.start_dirs == [start_cwd], (
+            f"expected the start directory, got {preparation.start_dirs!r}"
+        )
+        assert preparation.fact_repos == [repo], (
+            f"expected the resolved root, got {preparation.fact_repos!r}"
+        )
+        assert preparation.remote_names == [expected_remote], (
+            f"expected the remote fallback {expected_remote!r}, got "
+            f"{preparation.remote_names!r}"
+        )
+        assert preparation.always_fetch_values == [always_fetch], (
+            f"expected the fetch policy, got {preparation.always_fetch_values!r}"
+        )
+        assert preparation.roots_asked == [repo, repo], (
+            f"expected the resolved root for both questions, got "
+            f"{preparation.roots_asked!r}"
+        )
+        assert operations.calls == ["changed_paths_since"], (
+            f"expected one path question, got {operations.calls!r}"
+        )
+        assert operations.bases == [_PREPARATION_COMMIT], (
+            f"expected the merge base, got {operations.bases!r}"
+        )
+        assert factory.roots == [repo], (
+            f"expected the resolved root, got {factory.roots!r}"
+        )
+        captured = capsys.readouterr()
+        assert captured.out == "", "preparation must not write standard output"
+        assert captured.err == "", "a successful preparation is quiet"
+
+
+_QUALITY_DRIVER = driver_mod.BuildDriver(
+    "make",
+    "/opt/tools/make",
+    "Makefile",
+    selection_reason="selected by the test",
+)
+
+_QUALITY_OPTIONS = state_mod.StopCheckOptions(
+    always_fetch=True,
+    max_out=4321,
+    build_driver="make",
+    config=Config(gate_pr_rebase=False),
+    min_free_mb=77,
+    temp_dirs=(Path("/captured/build"),),
+    build_temp_dir=Path("/captured/build-temp"),
+    environ={"PATH": "/captured/bin"},
+    environment_home=Path("/captured/home"),
+)
+
+_QUALITY_STATE = state_mod.HookState(
+    base_ref="origin/main",
+    base_commit="abc1234",
+    changed_files=("src/app.py",),
+    untracked_files=("new.py",),
+    fetched=True,
+)
+
+
+def _code_selection() -> state_mod.CategorySelection:
+    """Return the categories and targets one Python change requests."""
+    return quality_mod.select_categories(("src/app.py",))
+
+
+class TestRunQualityChecksIfNeeded:
+    """The quality wrapper threads its inputs and maps every result exactly."""
+
+    def test_a_passing_evaluation_returns_the_updated_state(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The selected driver, limits and environment reach the stage."""
+        selection = _code_selection()
+        evaluation = state_mod.QualityEvaluation(
+            categories=selection.categories,
+            build_driver=_QUALITY_DRIVER.name,
+            targets_requested=selection.targets_requested,
+            targets_present=selection.targets_requested,
+            commands=(_command(),),
+            worktree_may_have_changed=True,
+        )
+        observer = _RecordingObserver()
+        request = execution_mod.BuildTargetRequest(_QUALITY_DRIVER, "code", ["lint"])
+
+        with (
+            mock.patch.object(
+                pipeline_mod, "select_categories", return_value=selection
+            ) as select_categories,
+            mock.patch.object(
+                pipeline_mod,
+                "select_build_driver",
+                return_value=_QUALITY_DRIVER,
+            ) as select_driver,
+            mock.patch.object(
+                pipeline_mod, "evaluate_changes", return_value=evaluation
+            ) as evaluate,
+            mock.patch.object(
+                pipeline_mod,
+                "get_build_targets",
+                return_value=enumerated({"check-fmt"}),
+            ) as get_targets,
+            mock.patch.object(
+                pipeline_mod,
+                "run_build_targets",
+                return_value=_command(),
+            ) as run_targets,
+        ):
+            result = pipeline_mod.run_quality_checks_if_needed(
+                _QUALITY_STATE, REPO, _QUALITY_OPTIONS, observer=observer
+            )
+            stage = evaluate.call_args.args[0]
+            stage.enumerate_targets(REPO, _QUALITY_DRIVER)
+            stage.run_commands(REPO, request, _QUALITY_OPTIONS.max_out)
+
+        assert result == dataclasses.replace(
+            _QUALITY_STATE, worktree_may_have_changed=True
+        ), f"expected the updated state, got {result!r}"
+        select_categories.assert_called_once_with(_QUALITY_STATE.changed_files)
+        select_driver.assert_called_once_with(REPO, _QUALITY_OPTIONS)
+        evaluate.assert_called_once()
+        assert evaluate.call_args.args[0] is stage
+        assert evaluate.call_args.args[1] is selection
+        assert isinstance(stage, quality_mod.QualityStage)
+        assert stage.repo == REPO
+        assert stage.driver == _QUALITY_DRIVER
+        assert stage.max_out == _QUALITY_OPTIONS.max_out
+        assert stage.observer is observer
+        get_targets.assert_called_once_with(
+            REPO,
+            _QUALITY_DRIVER,
+            environ=_QUALITY_OPTIONS.environ,
+            home=_QUALITY_OPTIONS.environment_home,
+        )
+        run_targets.assert_called_once_with(
+            REPO,
+            request,
+            _QUALITY_OPTIONS.max_out,
+            environ=_QUALITY_OPTIONS.environ,
+            home=_QUALITY_OPTIONS.environment_home,
+        )
+        assert observer.decisions == [
+            ("quality_checks", "pass", "quality checks passed", None)
+        ], f"expected one pass decision, got {observer.decisions!r}"
+        assert observer.telemetry == [], (
+            f"a pass emits no telemetry, got {observer.telemetry!r}"
+        )
+        captured = capsys.readouterr()
+        assert captured.out == "", "the gate must not write standard output"
+        assert captured.err == "", "a passing gate is quiet"
+
+    def test_no_requested_targets_skips_before_driver_selection(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A file list without quality categories returns quietly."""
+        state = state_mod.HookState(changed_files=("README.txt",))
+        observer = _RecordingObserver()
+
+        with mock.patch.object(pipeline_mod, "select_build_driver") as select_driver:
+            result = pipeline_mod.run_quality_checks_if_needed(
+                state, REPO, _QUALITY_OPTIONS, observer=observer
+            )
+
+        assert result is None, f"expected no result, got {result!r}"
+        select_driver.assert_not_called()
+        assert observer.decisions == [
+            (
+                "quality_checks",
+                "skip",
+                "no quality targets for changed files",
+                None,
+            )
+        ], f"expected one skip decision, got {observer.decisions!r}"
+        assert observer.telemetry == [
+            ("quality_gate_skip", {"gate": "quality_checks", "outcome": "skip"})
+        ], f"expected one skip telemetry record, got {observer.telemetry!r}"
+        assert capsys.readouterr().out == ""
+
+    def test_no_supported_driver_publishes_the_request_and_skips(self) -> None:
+        """Automatic selection that finds nothing does not run a stage."""
+        observer = _RecordingObserver()
+        selection = _code_selection()
+
+        with (
+            mock.patch.object(
+                pipeline_mod, "select_build_driver", return_value=None
+            ) as select_driver,
+            mock.patch.object(pipeline_mod, "evaluate_changes") as evaluate,
+        ):
+            result = pipeline_mod.run_quality_checks_if_needed(
+                _QUALITY_STATE, REPO, _QUALITY_OPTIONS, observer=observer
+            )
+
+        assert result is None, f"expected no result, got {result!r}"
+        select_driver.assert_called_once_with(REPO, _QUALITY_OPTIONS)
+        evaluate.assert_not_called()
+        assert observer.selections == [
+            {
+                "build_driver": "",
+                "build_driver_reason": "",
+                "targets_requested": list(selection.targets_requested),
+                "targets_available": [],
+                "targets_available_count": 0,
+                "targets_skipped": [],
+                "targets_run": [],
+            }
+        ], f"expected the requested-target publication, got {observer.selections!r}"
+        assert observer.decisions == [
+            (
+                "quality_checks",
+                "skip",
+                "no supported build driver available",
+                None,
+            )
+        ], f"expected the driver skip, got {observer.decisions!r}"
+
+    def test_a_driver_selection_error_becomes_a_blocking_report(self) -> None:
+        """The selection failure keeps the requested targets and its detail."""
+        observer = _RecordingObserver()
+        selection = _code_selection()
+        error = HookError("select_build_driver", "unsupported build driver: foo")
+
+        with (
+            mock.patch.object(
+                pipeline_mod, "select_build_driver", return_value=error
+            ) as select_driver,
+            mock.patch.object(pipeline_mod, "evaluate_changes") as evaluate,
+        ):
+            result = pipeline_mod.run_quality_checks_if_needed(
+                _QUALITY_STATE, REPO, _QUALITY_OPTIONS, observer=observer
+            )
+
+        expected = formatting_mod.quality_failure_decision(
+            _QUALITY_STATE,
+            state_mod.QualityReport(
+                categories=selection.categories,
+                targets_requested=selection.targets_requested,
+                error=str(error),
+            ),
+        )
+        assert result == expected, f"expected the complete block, got {result!r}"
+        select_driver.assert_called_once_with(REPO, _QUALITY_OPTIONS)
+        evaluate.assert_not_called()
+        assert observer.decisions == [
+            (
+                "quality_checks",
+                "block",
+                "could not select build driver",
+                None,
+            )
+        ], f"expected the selection block, got {observer.decisions!r}"
+        assert observer.blocks == ["could not select build driver"], (
+            f"expected one block marker, got {observer.blocks!r}"
+        )
+
+    def test_the_real_selection_names_an_unsupported_driver(self) -> None:
+        """The configured driver reaches the real selection policy unchanged."""
+        options = dataclasses.replace(_QUALITY_OPTIONS, build_driver="foo")
+        observer = _RecordingObserver()
+
+        with mock.patch.object(pipeline_mod, "evaluate_changes") as evaluate:
+            result = pipeline_mod.run_quality_checks_if_needed(
+                _QUALITY_STATE, REPO, options, observer=observer
+            )
+
+        assert isinstance(result, state_mod.BlockingDecision), (
+            f"expected a blocking decision, got {result!r}"
+        )
+        assert "Unsupported build driver 'foo'. Use auto, make, netsuke." in (
+            result.reason
+        ), f"expected the configured driver in the reason, got {result.reason!r}"
+        evaluate.assert_not_called()
+
+    def test_an_indeterminate_evaluation_allows_the_stop(self) -> None:
+        """Disk exhaustion maps to the notice rather than a block."""
+        observer = _RecordingObserver()
+        evaluation = state_mod.QualityEvaluation(
+            categories=frozenset({"code"}),
+            build_driver=_QUALITY_DRIVER.name,
+            targets_requested=("check-fmt",),
+            targets_present=("check-fmt",),
+            commands=(
+                _command(
+                    exit_code=1,
+                    cmd="/opt/tools/make check-fmt",
+                    kind="code",
+                    disk_exhausted=True,
+                ),
+            ),
+            worktree_may_have_changed=True,
+        )
+
+        with (
+            mock.patch.object(
+                pipeline_mod,
+                "select_build_driver",
+                return_value=_QUALITY_DRIVER,
+            ),
+            mock.patch.object(
+                pipeline_mod, "evaluate_changes", return_value=evaluation
+            ),
+        ):
+            result = pipeline_mod.run_quality_checks_if_needed(
+                _QUALITY_STATE, REPO, _QUALITY_OPTIONS, observer=observer
+            )
+
+        assert result == state_mod.QualityStop(
+            notice=formatting_mod.disk_exhaustion_notice(REPO, ("code",))
+        ), f"expected the disk-exhaustion stop, got {result!r}"
+        assert observer.decisions == [
+            (
+                "quality_checks",
+                "skip",
+                "disk exhausted during the quality checks",
+                None,
+            )
+        ], f"expected the indeterminate skip, got {observer.decisions!r}"
+        assert observer.telemetry == [
+            ("quality_gate_skip", {"gate": "quality_checks", "outcome": "skip"})
+        ], f"expected one skip telemetry record, got {observer.telemetry!r}"
+
+    def test_a_failed_command_maps_to_the_blocking_decision(self) -> None:
+        """A real target failure produces the rendered quality block."""
+        observer = _RecordingObserver()
+        evaluation = state_mod.QualityEvaluation(
+            categories=frozenset({"code"}),
+            build_driver=_QUALITY_DRIVER.name,
+            targets_requested=("lint",),
+            targets_present=("lint",),
+            commands=(
+                _command(
+                    exit_code=2,
+                    cmd="/opt/tools/make lint",
+                    kind="code",
+                ),
+            ),
+        )
+        report = quality_mod.quality_report(evaluation)
+        assert report is not None, "a failed command must produce a report"
+
+        with (
+            mock.patch.object(
+                pipeline_mod,
+                "select_build_driver",
+                return_value=_QUALITY_DRIVER,
+            ),
+            mock.patch.object(
+                pipeline_mod, "evaluate_changes", return_value=evaluation
+            ),
+        ):
+            result = pipeline_mod.run_quality_checks_if_needed(
+                _QUALITY_STATE, REPO, _QUALITY_OPTIONS, observer=observer
+            )
+
+        assert result == formatting_mod.quality_failure_decision(
+            _QUALITY_STATE, report
+        ), f"expected the rendered quality block, got {result!r}"
+        assert observer.decisions == [
+            ("quality_checks", "block", "quality checks failed", None)
+        ], f"expected one block decision, got {observer.decisions!r}"
+        assert observer.blocks == ["quality checks failed"], (
+            f"expected one block marker, got {observer.blocks!r}"
+        )
+
+    def test_an_enumeration_failure_maps_to_the_blocking_decision(self) -> None:
+        """A target read failure is reported as an enumeration block."""
+        observer = _RecordingObserver()
+        error = HookError("get_make_targets", "permission denied")
+        evaluation = state_mod.QualityEvaluation(
+            categories=frozenset({"code"}),
+            build_driver=_QUALITY_DRIVER.name,
+            targets_requested=("check-fmt",),
+            error=error,
+        )
+        report = quality_mod.quality_report(evaluation)
+        assert report is not None, "an enumeration failure must produce a report"
+
+        with (
+            mock.patch.object(
+                pipeline_mod,
+                "select_build_driver",
+                return_value=_QUALITY_DRIVER,
+            ),
+            mock.patch.object(
+                pipeline_mod, "evaluate_changes", return_value=evaluation
+            ),
+        ):
+            result = pipeline_mod.run_quality_checks_if_needed(
+                _QUALITY_STATE, REPO, _QUALITY_OPTIONS, observer=observer
+            )
+
+        assert result == formatting_mod.quality_failure_decision(
+            _QUALITY_STATE, report
+        ), f"expected the rendered enumeration block, got {result!r}"
+        assert observer.decisions == [
+            (
+                "quality_checks",
+                "block",
+                "could not enumerate build targets",
+                None,
+            )
+        ], f"expected the enumeration block, got {observer.decisions!r}"
+
+    def test_an_empty_run_returns_the_state_and_records_a_skip(self) -> None:
+        """A driver that declares none of the requested targets ran nothing."""
+        observer = _RecordingObserver()
+        evaluation = state_mod.QualityEvaluation(
+            categories=frozenset({"code"}),
+            build_driver=_QUALITY_DRIVER.name,
+            targets_requested=("check-fmt",),
+            targets_skipped=("check-fmt",),
+            commands=(),
+        )
+
+        with (
+            mock.patch.object(
+                pipeline_mod,
+                "select_build_driver",
+                return_value=_QUALITY_DRIVER,
+            ),
+            mock.patch.object(
+                pipeline_mod, "evaluate_changes", return_value=evaluation
+            ),
+        ):
+            result = pipeline_mod.run_quality_checks_if_needed(
+                _QUALITY_STATE, REPO, _QUALITY_OPTIONS, observer=observer
+            )
+
+        assert result == dataclasses.replace(
+            _QUALITY_STATE, worktree_may_have_changed=False
+        ), f"expected the unchanged state, got {result!r}"
+        assert observer.decisions == [
+            (
+                "quality_checks",
+                "skip",
+                "no requested target is declared by the build driver",
+                None,
+            )
+        ], f"expected the empty-run skip, got {observer.decisions!r}"
+
+
+def _gate_decision(
+    gate: str,
+    outcome: typ.Literal["pass", "skip", "block"],
+    *,
+    payload: state_mod.BlockPayload | None = None,
+    reason: str | None = None,
+) -> state_mod.BranchStateGateDecision:
+    """Build one branch-gate decision for the orchestration tests."""
+    return state_mod.BranchStateGateDecision(
+        gate=gate, outcome=outcome, payload=payload, reason=reason
+    )
+
+
+_BRANCH_STATE = state_mod.HookState(
+    base_ref="origin/main",
+    base_commit="abc1234",
+    changed_files=("src/app.py",),
+    untracked_files=("new.py",),
+    git_facts=_preparation_facts(),
+    fetched=True,
+)
+
+_BRANCH_OPTIONS = state_mod.StopCheckOptions(always_fetch=True, max_out=4321)
+
+
+@dataclasses.dataclass(slots=True)
+class _GateContext:
+    """The prepared collaborators one branch-gate run received."""
+
+    repository: FakeRepositoryOperations
+    ports: branch_state_mod.BranchGatePorts
+    upstream_source: mock.Mock
+
+
+class TestRunBranchStateGates:
+    """Gate precedence, argument threading and result propagation are exact."""
+
+    @staticmethod
+    def _run(  # ruff:ignore[too-many-arguments]  # one prepared value per gate.
+        *,
+        uncommitted: state_mod.BranchStateGateDecision,
+        refresh: state_mod.BranchStateGateDecision
+        | upstream_port_mod.UpstreamComparison,
+        unpushed: state_mod.BranchStateGateDecision,
+        rebase: state_mod.BlockingDecision | None = None,
+        untracked: tuple[str, ...] | None = ("new.py",),
+    ) -> tuple[
+        state_mod.BlockingDecision | None,
+        _RecordingObserver,
+        mock.Mock,
+        mock.Mock,
+        mock.Mock,
+        mock.Mock,
+        _GateContext,
+    ]:
+        """Run the gates with the prepared decisions and record the calls."""
+        observer = _RecordingObserver()
+        repository = FakeRepositoryOperations()
+        ports = gate_ports()
+        upstream_source = mock.Mock(name="upstream_source")
+        with (
+            mock.patch.object(
+                pipeline_mod,
+                "uncommitted_changes_gate",
+                return_value=uncommitted,
+            ) as uncommitted_gate,
+            mock.patch.object(
+                pipeline_mod, "refresh_upstream_head", return_value=refresh
+            ) as refresh_gate,
+            mock.patch.object(
+                pipeline_mod, "unpushed_commits_gate", return_value=unpushed
+            ) as unpushed_gate,
+            mock.patch.object(
+                pipeline_mod, "pr_rebase_gate", return_value=rebase
+            ) as rebase_gate,
+        ):
+            result = pipeline_mod.run_branch_state_gates(
+                REPO,
+                _BRANCH_STATE,
+                _BRANCH_OPTIONS,
+                upstream_source,
+                observer=observer,
+                ports=ports,
+                repository=repository,
+                untracked=untracked,
+            )
+        return (
+            result,
+            observer,
+            uncommitted_gate,
+            refresh_gate,
+            unpushed_gate,
+            rebase_gate,
+            _GateContext(
+                repository=repository,
+                ports=ports,
+                upstream_source=upstream_source,
+            ),
+        )
+
+    def test_the_first_block_wins_and_later_gates_do_not_run(self) -> None:
+        """A dirty worktree stops evaluation before ref refresh or rebase."""
+        block = _gate_decision(
+            "uncommitted_changes",
+            "block",
+            payload=state_mod.BlockPayload(template="uncommitted_required.j2"),
+            reason="uncommitted changes present",
+        )
+        passed = _gate_decision("unpushed_commits", "pass")
+
+        result, observer, uncommitted, refresh, unpushed, rebase, context = self._run(
+            uncommitted=block,
+            refresh=_gate_decision("unpushed_commits", "pass"),
+            unpushed=passed,
+        )
+
+        assert result == formatting_mod.decision_blocking(block)
+        uncommitted.assert_called_once_with(
+            context.repository,
+            _BRANCH_OPTIONS,
+            untracked=("new.py",),
+        )
+        refresh.assert_not_called()
+        unpushed.assert_not_called()
+        rebase.assert_not_called()
+        assert observer.decisions == [
+            (
+                "uncommitted_changes",
+                "block",
+                "uncommitted changes present",
+                None,
+            )
+        ], f"expected the first block only, got {observer.decisions!r}"
+        assert observer.blocks == ["uncommitted changes present"], (
+            f"expected one block marker, got {observer.blocks!r}"
+        )
+
+    def test_an_unpushed_decision_blocks_before_the_rebase_gate(self) -> None:
+        """A terminal refreshed decision is rendered by the generic path."""
+        passed = _gate_decision("uncommitted_changes", "pass")
+        refresh_decision = _gate_decision(
+            "unpushed_commits", "skip", reason="no upstream"
+        )
+        block = _gate_decision(
+            "unpushed_commits",
+            "block",
+            payload=state_mod.BlockPayload(template="uncommitted_required.j2"),
+            reason="unpushed commits present",
+        )
+
+        result, observer, uncommitted, refresh, unpushed, rebase, context = self._run(
+            uncommitted=passed,
+            refresh=refresh_decision,
+            unpushed=block,
+        )
+
+        assert result == formatting_mod.decision_blocking(block)
+        uncommitted.assert_called_once_with(
+            context.repository,
+            _BRANCH_OPTIONS,
+            untracked=("new.py",),
+        )
+        refresh.assert_called_once_with(
+            _BRANCH_STATE.git_facts,
+            _BRANCH_OPTIONS,
+            context.upstream_source,
+            branch_state=context.ports.branch_state,
+        )
+        unpushed.assert_called_once_with(refresh_decision)
+        rebase.assert_not_called()
+        assert observer.decisions == [
+            ("uncommitted_changes", "pass", None, None),
+            ("unpushed_commits", "block", "unpushed commits present", None),
+        ], f"expected both reached decisions, got {observer.decisions!r}"
+
+    def test_an_upstream_comparison_uses_the_unpushed_renderer(self) -> None:
+        """A collected comparison is rendered with its upstream label."""
+        comparison = upstream_port_mod.UpstreamComparison(
+            remote="origin",
+            branch="trunk",
+            remote_names=("origin",),
+            ahead=True,
+        )
+        block = _gate_decision(
+            "unpushed_commits",
+            "block",
+            payload=state_mod.BlockPayload(template="uncommitted_required.j2"),
+            reason="unpushed commits present",
+        )
+
+        result, observer, _uncommitted, _refresh, _unpushed, rebase, _context = (
+            self._run(
+                uncommitted=_gate_decision("uncommitted_changes", "pass"),
+                refresh=comparison,
+                unpushed=block,
+            )
+        )
+
+        assert result == formatting_mod.unpushed_blocking_decision(comparison)
+        rebase.assert_not_called()
+        assert observer.decisions[1] == (
+            "unpushed_commits",
+            "block",
+            "unpushed commits present",
+            None,
+        ), f"expected the unpushed decision, got {observer.decisions!r}"
+
+    def test_the_rebase_gate_receives_the_run_and_its_result_is_returned(
+        self,
+    ) -> None:
+        """A passing pair reaches the rebase gate with the same run values."""
+        comparison = upstream_port_mod.UpstreamComparison(
+            remote="origin",
+            branch="trunk",
+            remote_names=("origin",),
+            ahead=False,
+        )
+        rebase_result = state_mod.BlockingDecision(reason="rebase blocked")
+
+        result, observer, uncommitted, refresh, unpushed, rebase, context = self._run(
+            uncommitted=_gate_decision("uncommitted_changes", "pass"),
+            refresh=comparison,
+            unpushed=_gate_decision("unpushed_commits", "pass"),
+            rebase=rebase_result,
+        )
+
+        assert result is rebase_result, (
+            f"expected the rebase result to propagate, got {result!r}"
+        )
+        uncommitted.assert_called_once_with(
+            context.repository,
+            _BRANCH_OPTIONS,
+            untracked=("new.py",),
+        )
+        refresh.assert_called_once_with(
+            _BRANCH_STATE.git_facts,
+            _BRANCH_OPTIONS,
+            context.upstream_source,
+            branch_state=context.ports.branch_state,
+        )
+        unpushed.assert_called_once_with(comparison)
+        rebase.assert_called_once_with(
+            REPO,
+            _BRANCH_STATE,
+            _BRANCH_OPTIONS,
+            observer=observer,
+            ports=context.ports,
+        )
+        assert observer.stages == [
+            "gate_uncommitted_changes",
+            "gate_unpushed_commits",
+            "gate_pr_rebase",
+        ], f"expected the gate order, got {observer.stages!r}"
+
+    def test_a_clean_run_defaults_the_untracked_argument_to_none(self) -> None:
+        """The caller may ask the uncommitted gate for a live worktree read."""
+        comparison = upstream_port_mod.UpstreamComparison(
+            remote="origin", branch="trunk", ahead=False
+        )
+
+        result, _observer, uncommitted, _refresh, _unpushed, rebase, context = (
+            self._run(
+                uncommitted=_gate_decision("uncommitted_changes", "pass"),
+                refresh=comparison,
+                unpushed=_gate_decision("unpushed_commits", "pass"),
+                untracked=None,
+            )
+        )
+
+        assert result is None, f"expected a clean run, got {result!r}"
+        uncommitted.assert_called_once_with(
+            context.repository,
+            _BRANCH_OPTIONS,
+            untracked=None,
+        )
+        rebase.assert_called_once()
+
+
+_ORCH_START = Path("/start/checkout")
+_ORCH_BASE_REF = "origin/trunk"
+_ORCH_REPO = Path("/resolved/checkout")
+_ORCH_FACTS = _preparation_facts("upstream")
+_ORCH_STATE = state_mod.HookState(
+    base_ref=_ORCH_BASE_REF,
+    base_commit="abc1234",
+    changed_files=("src/app.py",),
+    untracked_files=("new.py",),
+    git_facts=_ORCH_FACTS,
+    fetched=True,
+)
+_ORCH_OPTIONS = state_mod.StopCheckOptions(
+    always_fetch=True,
+    max_out=4321,
+    config=Config(gate_pr_rebase=False, protected_branches=("trunk",)),
+    min_free_mb=77,
+    temp_dirs=(Path("/captured/build"),),
+    build_temp_dir=Path("/captured/build-temp"),
+)
+
+_PREPARATION_BLOCK_FALLBACK_EXIT = 3
+_PREPARATION_BLOCK_EXIT = 5
+_QUALITY_BLOCK_EXIT = 7
+_BRANCH_BLOCK_EXIT = 9
+
+
+@dataclasses.dataclass(slots=True)
+class _OrchestrationRun:
+    """Every boundary and captured call from one orchestrated run."""
+
+    rc: int
+    observer: _RecordingObserver
+    observer_for: mock.Mock
+    prepare: mock.Mock
+    quality_gate: mock.Mock
+    branch_gate: mock.Mock
+    observe_facts: mock.Mock
+    emit: mock.Mock
+    upstream_source_for: mock.Mock
+    ports_for: mock.Mock
+    preparation_port: FakePreparation
+    preparation_factory: ScriptedPreparationFactory
+    operations_factory: ScriptedRepositoryOperationsFactory
+    operations: FakeRepositoryOperations
+    ports: branch_state_mod.BranchGatePorts
+    upstream_source: mock.Mock
+    facts_source: mock.Mock
+    invocation: InvocationLog
+    warnings: list[str]
+
+
+def _run_orchestration(  # ruff:ignore[too-many-locals]  # one local per captured boundary.
+    preparation: object,
+    *,
+    quality: object = None,
+    branch: object = None,
+    emit_return: int = 0,
+) -> _OrchestrationRun:
+    """Run ``run_stop_checks`` with every stage boundary substituted."""
+    observer = _RecordingObserver()
+    preparation_port = FakePreparation(root=_ORCH_REPO)
+    prepared = preparation_factory(preparation_port)
+    operations = FakeRepositoryOperations(
+        changed=("src/app.py",), untracked=("new.py",)
+    )
+    operations_factory = repository_factory(operations)
+    ports = gate_ports()
+    facts_source = mock.Mock(name="facts_source")
+    upstream_source = mock.Mock(name="upstream_source")
+    upstream_source_for = mock.Mock(return_value=upstream_source)
+    ports_for = mock.Mock(return_value=ports)
+    invocation = InvocationLog()
+    warnings: list[str] = []
+    with (
+        mock.patch.object(
+            pipeline_mod, "observer_for", return_value=observer
+        ) as observer_for,
+        mock.patch.object(
+            pipeline_mod, "prepare_run_stop_checks", return_value=preparation
+        ) as prepare,
+        mock.patch.object(
+            pipeline_mod,
+            "run_quality_checks_if_needed",
+            return_value=quality,
+        ) as quality_gate,
+        mock.patch.object(
+            pipeline_mod, "run_branch_state_gates", return_value=branch
+        ) as branch_gate,
+        mock.patch.object(pipeline_mod, "observe_repository_facts") as observe_facts,
+        mock.patch.object(
+            pipeline_mod.output,
+            "emit_blocking_decision",
+            return_value=emit_return,
+        ) as emit,
+    ):
+        rc = pipeline_mod.run_stop_checks(
+            _ORCH_START,
+            _ORCH_BASE_REF,
+            _ORCH_OPTIONS,
+            upstream_source_for,
+            branch_gate_ports_for=ports_for,
+            preparation_for=prepared,
+            repository_facts_source=facts_source,
+            repository_operations_for=operations_factory,
+            invocation=invocation,
+            warn=warnings.append,
+        )
+    return _OrchestrationRun(
+        rc=rc,
+        observer=observer,
+        observer_for=observer_for,
+        prepare=prepare,
+        quality_gate=quality_gate,
+        branch_gate=branch_gate,
+        observe_facts=observe_facts,
+        emit=emit,
+        upstream_source_for=upstream_source_for,
+        ports_for=ports_for,
+        preparation_port=preparation_port,
+        preparation_factory=prepared,
+        operations_factory=operations_factory,
+        operations=operations,
+        ports=ports,
+        upstream_source=upstream_source,
+        facts_source=facts_source,
+        invocation=invocation,
+        warnings=warnings,
+    )
+
+
+class TestRunStopChecksOrchestration:
+    """The composed boundary threads every input and propagates each return."""
+
+    def test_a_successful_run_threads_every_stage_and_allows_the_stop(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Every stage receives the prepared state and the run's observer."""
+        ready = state_mod.PreparationReady(state=_ORCH_STATE, repo=_ORCH_REPO)
+
+        run = _run_orchestration(ready)
+
+        assert run.rc == 0, f"expected a clean exit, got {run.rc!r}"
+        run.observer_for.assert_called_once_with(
+            run.invocation, warn=run.warnings.append
+        )
+        assert run.preparation_factory.observers == [run.observer], (
+            "the run's observer must build preparation, got "
+            f"{run.preparation_factory.observers!r}"
+        )
+        run.prepare.assert_called_once_with(
+            _ORCH_START,
+            _ORCH_BASE_REF,
+            always_fetch=_ORCH_OPTIONS.always_fetch,
+            config=_ORCH_OPTIONS.config,
+            preparation=run.preparation_port,
+            repository_operations_for=run.operations_factory,
+            free_space=FreeSpacePolicy(
+                _ORCH_OPTIONS.min_free_mb,
+                _ORCH_OPTIONS.temp_dirs,
+                _ORCH_OPTIONS.build_temp_dir,
+            ),
+        )
+        run.observe_facts.assert_called_once_with(
+            run.observer,
+            run.facts_source,
+            _ORCH_REPO,
+            _ORCH_BASE_REF,
+            _ORCH_FACTS,
+        )
+        run.quality_gate.assert_called_once_with(
+            _ORCH_STATE,
+            _ORCH_REPO,
+            _ORCH_OPTIONS,
+            observer=run.observer,
+        )
+        assert run.operations_factory.roots == [_ORCH_REPO], (
+            f"expected the gate phase to bind the root, got "
+            f"{run.operations_factory.roots!r}"
+        )
+        run.upstream_source_for.assert_called_once_with(
+            _ORCH_REPO, _ORCH_FACTS, run.observer
+        )
+        run.ports_for.assert_called_once_with(_ORCH_REPO)
+        run.branch_gate.assert_called_once_with(
+            _ORCH_REPO,
+            _ORCH_STATE,
+            _ORCH_OPTIONS,
+            run.upstream_source,
+            observer=run.observer,
+            ports=run.ports,
+            repository=run.operations,
+            untracked=("new.py",),
+        )
+        run.emit.assert_not_called()
+        assert run.observer.stages == [
+            "prepare",
+            "quality_checks",
+            "branch_state_gates",
+        ], f"expected the stage order, got {run.observer.stages!r}"
+        captured = capsys.readouterr()
+        assert captured.out == "", "a clean run writes no stdout"
+        assert captured.err == "", "a clean run writes no stderr"
+
+    def test_a_quiet_preparation_stop_skips_the_later_stages(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A non-repository stop returns quietly without recording a reason."""
+        stop = state_mod.PreparationStop(
+            state=state_mod.HookState(base_ref=_ORCH_BASE_REF)
+        )
+
+        run = _run_orchestration(stop)
+
+        assert run.rc == 0, f"expected a quiet exit, got {run.rc!r}"
+        run.quality_gate.assert_not_called()
+        run.branch_gate.assert_not_called()
+        run.observe_facts.assert_not_called()
+        run.emit.assert_not_called()
+        assert run.observer.decisions == [], (
+            f"a quiet stop records no decision, got {run.observer.decisions!r}"
+        )
+        captured = capsys.readouterr()
+        assert captured.out == "", "a stop writes no stdout"
+        assert captured.err == "", "a quiet stop writes no stderr"
+
+    def test_a_preparation_stop_writes_its_notice_and_records_its_reason(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A free-space stop reports the notice and the fixed reason."""
+        stop = state_mod.PreparationStop(
+            state=state_mod.HookState(base_ref=_ORCH_BASE_REF),
+            notice="quality gates skipped: low space",
+            reason="free space below the configured floor",
+        )
+
+        run = _run_orchestration(stop)
+
+        assert run.rc == 0, f"expected an allowed stop, got {run.rc!r}"
+        run.quality_gate.assert_not_called()
+        run.branch_gate.assert_not_called()
+        run.emit.assert_not_called()
+        assert run.observer.decisions == [
+            (
+                "quality_checks",
+                "skip",
+                "free space below the configured floor",
+                None,
+            )
+        ], f"expected the stop reason, got {run.observer.decisions!r}"
+        captured = capsys.readouterr()
+        assert captured.out == "", "a stop writes no stdout"
+        assert captured.err == "quality gates skipped: low space\n", (
+            f"expected the notice on stderr, got {captured.err!r}"
+        )
+
+    def test_a_preparation_block_emits_once_and_skips_later_stages(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The block's exit code propagates and no later stage runs."""
+        blocking = state_mod.BlockingDecision(reason="preparation failed")
+        block = state_mod.PreparationBlock(
+            state=_ORCH_STATE,
+            error=HookError("ensure_base_ref", "fetch failed"),
+            blocking=blocking,
+            repo=_ORCH_REPO,
+            reason="could not ensure base ref",
+        )
+
+        run = _run_orchestration(block, emit_return=_PREPARATION_BLOCK_EXIT)
+
+        assert run.rc == _PREPARATION_BLOCK_EXIT, (
+            f"expected the emitted exit code, got {run.rc!r}"
+        )
+        run.emit.assert_called_once_with(blocking)
+        run.quality_gate.assert_not_called()
+        run.branch_gate.assert_not_called()
+        run.observe_facts.assert_not_called()
+        assert run.observer.blocks == ["could not ensure base ref"], (
+            f"expected the fixed reason, got {run.observer.blocks!r}"
+        )
+        assert capsys.readouterr().out == "", "emission is the mock's job"
+
+    def test_a_preparation_block_without_a_reason_records_the_fallback(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A block with no fixed reason still marks why the run blocked."""
+        blocking = state_mod.BlockingDecision(reason="preparation failed")
+        block = state_mod.PreparationBlock(
+            state=_ORCH_STATE,
+            error=HookError("repo_root", "permission denied"),
+            blocking=blocking,
+        )
+
+        run = _run_orchestration(block, emit_return=_PREPARATION_BLOCK_FALLBACK_EXIT)
+
+        assert run.rc == _PREPARATION_BLOCK_FALLBACK_EXIT, (
+            f"expected the emitted exit code, got {run.rc!r}"
+        )
+        run.emit.assert_called_once_with(blocking)
+        assert run.observer.blocks == ["preparation failed"], (
+            f"expected the fixed fallback reason, got {run.observer.blocks!r}"
+        )
+        assert capsys.readouterr().out == ""
+
+    def test_a_quality_stop_writes_the_notice_and_skips_the_gates(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Disk exhaustion allows the stop without reaching branch gates."""
+        ready = state_mod.PreparationReady(state=_ORCH_STATE, repo=_ORCH_REPO)
+        stop = state_mod.QualityStop(notice="quality gates skipped: disk full")
+
+        run = _run_orchestration(ready, quality=stop)
+
+        assert run.rc == 0, f"expected an allowed stop, got {run.rc!r}"
+        run.branch_gate.assert_not_called()
+        run.emit.assert_not_called()
+        captured = capsys.readouterr()
+        assert captured.out == "", "a stop writes no stdout"
+        assert captured.err == "quality gates skipped: disk full\n", (
+            f"expected the quality notice, got {captured.err!r}"
+        )
+
+    def test_a_quality_block_emits_once_and_skips_the_gates(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The quality decision's exit code propagates unchanged."""
+        ready = state_mod.PreparationReady(state=_ORCH_STATE, repo=_ORCH_REPO)
+        block = state_mod.BlockingDecision(reason="quality failed")
+
+        run = _run_orchestration(ready, quality=block, emit_return=_QUALITY_BLOCK_EXIT)
+
+        assert run.rc == _QUALITY_BLOCK_EXIT, (
+            f"expected the emitted exit code, got {run.rc!r}"
+        )
+        run.emit.assert_called_once_with(block)
+        run.branch_gate.assert_not_called()
+        assert capsys.readouterr().out == ""
+
+    def test_a_branch_block_emits_once_after_all_gates(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A branch block is emitted by the single orchestration boundary."""
+        ready = state_mod.PreparationReady(state=_ORCH_STATE, repo=_ORCH_REPO)
+        block = state_mod.BlockingDecision(reason="branch blocked")
+
+        run = _run_orchestration(ready, branch=block, emit_return=_BRANCH_BLOCK_EXIT)
+
+        assert run.rc == _BRANCH_BLOCK_EXIT, (
+            f"expected the emitted exit code, got {run.rc!r}"
+        )
+        run.emit.assert_called_once_with(block)
+        assert run.observer.stages == [
+            "prepare",
+            "quality_checks",
+            "branch_state_gates",
+        ], f"expected every stage to run, got {run.observer.stages!r}"
+        assert capsys.readouterr().out == ""
+
+    @pytest.mark.parametrize(
+        ("updated", "expected_untracked"),
+        [
+            (
+                dataclasses.replace(_ORCH_STATE, worktree_may_have_changed=True),
+                None,
+            ),
+            (
+                dataclasses.replace(_ORCH_STATE, worktree_may_have_changed=False),
+                ("new.py",),
+            ),
+        ],
+        ids=["changed-worktree", "unchanged-worktree"],
+    )
+    def test_a_passing_quality_result_updates_state_and_snapshot(
+        self,
+        updated: state_mod.HookState,
+        expected_untracked: tuple[str, ...] | None,
+    ) -> None:
+        """A returned state replaces the snapshot and gates the reuse."""
+        ready = state_mod.PreparationReady(state=_ORCH_STATE, repo=_ORCH_REPO)
+
+        run = _run_orchestration(ready, quality=updated)
+
+        run.branch_gate.assert_called_once_with(
+            _ORCH_REPO,
+            updated,
+            _ORCH_OPTIONS,
+            run.upstream_source,
+            observer=run.observer,
+            ports=run.ports,
+            repository=run.operations,
+            untracked=expected_untracked,
+        )
 
 
 class TestProtectionFromAnswer:
@@ -2150,20 +3727,32 @@ class TestTargetEnumerationLogging:
     def test_disabled_quality_gate_skips_driver_selection(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """A disabled quality gate returns quietly without selecting a driver."""
+        """A disabled gate records the exact skip without selecting a driver."""
         state = state_mod.HookState(changed_files=("app.py",))
         options = state_mod.StopCheckOptions(
             always_fetch=False,
             max_out=12000,
             config=Config(gate_quality_checks=False),
         )
+        observer = _RecordingObserver()
         with mock.patch.object(pipeline_mod, "select_build_driver") as select:
             result = pipeline_mod.run_quality_checks_if_needed(
-                state, REPO, options, observer=NullObserver(_no_warnings)
+                state, REPO, options, observer=observer
             )
 
         assert result is None, f"expected no blocking result but got {result!r}"
         select.assert_not_called()
+        assert observer.decisions == [
+            (
+                "quality_checks",
+                "skip",
+                "gate disabled by configuration",
+                None,
+            )
+        ], f"expected the disabled-gate decision, got {observer.decisions!r}"
+        assert observer.telemetry == [
+            ("quality_gate_skip", {"gate": "quality_checks", "outcome": "skip"})
+        ], f"expected the skip telemetry, got {observer.telemetry!r}"
         assert capsys.readouterr().out == "", "expected no output"
 
     def test_returns_enumeration_failure_report(
