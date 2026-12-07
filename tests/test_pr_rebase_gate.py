@@ -156,22 +156,40 @@ class TestPrRebaseGate:
         assert "`make typecheck`" not in decision.reason
         assert observer.warnings == []
 
-    def test_a_checkout_that_moves_during_the_target_read_is_a_skip(
-        self, capsys: pytest.CaptureFixture[str]
+    @pytest.mark.parametrize(
+        "case",
+        [(True, False), (False, True)],
+        ids=["moved", "stable"],
+    )
+    def test_the_checkout_is_rechecked_after_the_target_read(
+        self,
+        capsys: pytest.CaptureFixture[str],
+        case: tuple[bool, bool],
     ) -> None:
-        """The captured checkout is compared again after target enumeration.
+        """The target read can move the checkout; the gate rechecks it after.
 
-        Reading the targets runs a command, so the worktree can switch branch
-        while the block is being prepared. The block would then name facts for
-        a branch the worktree has left, so the gate must record a skip instead.
-        The scripted answers let the checkout move only on the reread that
-        follows enumeration: the earlier guard reads "feature" three times,
-        and the fourth read is the one the new check makes.
+        The enumerator changes the branch itself, so the movement happens only
+        when the target read runs. If the gate checked the checkout before
+        enumeration, the moved branch would still be reported as a block. The
+        stable control proves the same path blocks while the checkout holds.
         """
+        moves, expected_block = case
         observer = _RecordingObserver()
-        branch_state = FakeBranchState(
-            ancestor=True,
-            branches=["feature", "feature", "feature", "other"],
+        branch_state = FakeBranchState(ancestor=True)
+        reads: list[int] = []
+
+        def read_targets(repo: Path, driver: driver_mod.BuildDriver) -> frozenset[str]:
+            """Record one read and move the checkout when asked."""
+            del repo, driver
+            reads.append(1)
+            if moves:
+                branch_state.branch = "other"
+            return frozenset({"typecheck"})
+
+        ports = branch_state_mod.BranchGatePorts(
+            branch_state=branch_state,
+            lookup_pull_request=FakePullRequestLookup(pull_request()),
+            enumerate_build_targets=read_targets,
         )
 
         decision = pipeline_mod.pr_rebase_gate(
@@ -179,19 +197,27 @@ class TestPrRebaseGate:
             _state(),
             state_mod.StopCheckOptions(always_fetch=False, max_out=12000),
             observer=observer,
-            ports=_ports(branch_state=branch_state),
+            ports=ports,
         )
 
-        assert decision is None, "a moved checkout must not block"
-        assert observer.decisions == [
-            (
-                "pr_rebase",
-                "skip",
-                "the checkout changed during the pull request check",
-                None,
-            )
-        ], f"a checkout moved during enumeration must skip, got {observer.decisions!r}"
-        assert capsys.readouterr().out == "", "a moved checkout prints nothing"
+        assert len(reads) == 1, "the gate must read the targets exactly once"
+        if expected_block:
+            assert decision is not None, "a stable checkout must block"
+            assert decision.decision == "block"
+            assert observer.decisions == [
+                ("pr_rebase", "block", "pull request base is ahead", None)
+            ]
+        else:
+            assert decision is None, "a moved checkout must not block"
+            assert observer.decisions == [
+                (
+                    "pr_rebase",
+                    "skip",
+                    "the checkout changed during the pull request check",
+                    None,
+                )
+            ], f"expected a skip after the move, got {observer.decisions!r}"
+        assert capsys.readouterr().out == ""
 
     def test_an_unreadable_commit_is_a_skip(
         self, capsys: pytest.CaptureFixture[str]

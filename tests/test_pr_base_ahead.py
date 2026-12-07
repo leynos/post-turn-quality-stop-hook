@@ -171,6 +171,7 @@ def _isolated_git_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_COMMON_DIR",
         "GIT_EXEC_PATH",
+        "GIT_TEMPLATE_DIR",
     ):
         monkeypatch.delenv(name, raising=False)
     for name in tuple(os.environ):
