@@ -649,6 +649,10 @@ class TestProcessSnapshot:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The edge captures the directory later resolution reads."""
+        # mutmut's stats trampoline resolves its source paths against the live
+        # working directory, so the directory this test switches to needs a
+        # stand-in package entry.
+        (tmp_path / "post_turn_quality_stop_hook").mkdir()
         monkeypatch.chdir(tmp_path)
 
         snapshot = ProcessSnapshot.read()

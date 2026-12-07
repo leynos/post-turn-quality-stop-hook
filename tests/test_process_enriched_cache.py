@@ -40,6 +40,11 @@ class TestEnrichedPathCache:
         second = tmp_path / "second"
         first.mkdir()
         (second / "home" / ".local" / "bin").mkdir(parents=True)
+        # mutmut's stats trampoline resolves its source paths against the live
+        # working directory, so each directory this test switches to needs a
+        # stand-in package entry.
+        (first / "post_turn_quality_stop_hook").mkdir()
+        (second / "post_turn_quality_stop_hook").mkdir()
 
         monkeypatch.chdir(first)
         without_tool = process_mod._subprocess_env(

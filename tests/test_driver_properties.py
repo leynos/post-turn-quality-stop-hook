@@ -29,16 +29,11 @@ from post_turn_quality_stop_hook.errors import HookError
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-#: Wall-clock allowance for one example. Each example creates a temporary
-#: repository and clears several directories, so a loaded shared machine can
-#: exceed Hypothesis's 200 ms default through scheduling delay alone. The
-#: deadline exists to catch a property that became pathologically slow, not to
-#: measure filesystem work, so it is raised rather than disabled.
-EXAMPLE_DEADLINE_MS = 2000
-
-#: Applied to every property here, so one example's temporary repository and
-#: directory clean-up cannot fail the run on a busy host.
-host_independent = settings(deadline=EXAMPLE_DEADLINE_MS)
+#: Applied to every property here. Each example creates a temporary repository
+#: and clears several directories, so a loaded shared machine can exceed any
+#: fixed wall-clock deadline through scheduling delay alone. The deadline would
+#: measure filesystem work rather than the decision property, so it is disabled.
+host_independent = settings(deadline=None)
 
 SUPPORTED_REQUESTS = ("auto", "make", "netsuke")
 

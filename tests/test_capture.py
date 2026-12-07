@@ -740,6 +740,7 @@ class TestCapturedRun:  # ruff:ignore[too-many-public-methods]  # one fixture co
             "a line containing an expectation marker is excluded as a whole"
         )
 
+    @pytest.mark.timeout(90)
     def test_repeated_strong_evidence_stays_bounded(self, tmp_path: Path) -> None:
         """A flood of strong reports does not grow the protected group.
 
@@ -772,7 +773,9 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
             capture_output=True,
             text=True,
             check=False,
-            timeout=25,
+            # The allocation bound, not elapsed time, is the contract; a loaded
+            # parallel suite can push the first child past a tight deadline.
+            timeout=60,
         )
 
         assert completed.returncode == 0, completed.stderr
@@ -1092,6 +1095,7 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
 
         assert result.stdout == "a\nb\nc\n", f"got {result.stdout!r}"
 
+    @pytest.mark.timeout(90)
     def test_peak_allocation_stays_far_below_the_streamed_output(
         self, tmp_path: Path
     ) -> None:
@@ -1130,7 +1134,9 @@ print(json.dumps({{
             capture_output=True,
             text=True,
             check=False,
-            timeout=25,
+            # The allocation bound, not elapsed time, is the contract; a loaded
+            # parallel suite can push the first child past a tight deadline.
+            timeout=60,
         )
 
         assert completed.returncode == 0, completed.stderr

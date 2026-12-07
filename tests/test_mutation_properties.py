@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from post_turn_quality_stop_hook import git as git_mod
@@ -68,6 +68,10 @@ def test_changed_files_is_the_sorted_unique_union(
     )
 
 
+# Each example stats a freshly created home; under a loaded parallel run the
+# first probe can exceed Hypothesis's default 200 ms deadline without any
+# semantic failure.
+@settings(deadline=None)
 @given(indices=st.lists(st.integers(min_value=0, max_value=7), min_size=1, max_size=8))
 def test_subprocess_env_preserves_existing_path_and_prepends_missing(
     tmp_path_factory: pytest.TempPathFactory, indices: list[int]

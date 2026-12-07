@@ -142,6 +142,7 @@ class TestMainFailureLimit:
             "failure streak unavailable: operation=locate error=RuntimeError"
         )
 
+    @pytest.mark.timeout(90)
     def test_a_disabled_breaker_never_resolves_state(
         self,
         tmp_path: Path,
@@ -149,7 +150,10 @@ class TestMainFailureLimit:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """With the limit at zero, no streak state is located or written."""
-        monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+        # Keep decision-log appends out of the shared user state, where a
+        # concurrent suite can hold the file lock long enough to trip the
+        # pytest timeout.
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
         state = mock.Mock(side_effect=AssertionError("state must not be located"))
         config = Config(max_consecutive_failures=0)
         with (
