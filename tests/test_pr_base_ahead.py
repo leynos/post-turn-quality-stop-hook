@@ -80,20 +80,8 @@ def _require_git() -> str:
     return git_program
 
 
-def _git(cwd: Path, *args: str) -> str:
+def _git(cwd: Path, *args: str, stdin: str | None = None) -> str:
     """Run one Git command in ``cwd`` and return stripped standard output."""
-    completed = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv, no shell.
-        [_require_git(), *args],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return completed.stdout.strip()
-
-
-def _git_with_input(cwd: Path, stdin: str, *args: str) -> str:
-    """Run one Git command that reads ``stdin`` and return its output."""
     completed = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv, no shell.
         [_require_git(), *args],
         cwd=cwd,
@@ -272,7 +260,7 @@ class TestPrBaseIsAhead:
     def test_an_unrelated_base_history_is_a_skip(self, tmp_path: Path) -> None:
         """A base with no merge base at all is undetermined, never a pass."""
         repos = _make_repositories(tmp_path)
-        empty_tree = _git_with_input(repos.work, "", "mktree")
+        empty_tree = _git(repos.work, "mktree", stdin="")
         orphan = _git(repos.work, "commit-tree", empty_tree, "-m", "orphan")
 
         decision, _lookup = _decide(repos, orphan, _RecordingFetchReporter())
