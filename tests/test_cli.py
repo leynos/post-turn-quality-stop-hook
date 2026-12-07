@@ -1190,8 +1190,15 @@ class TestMain:
         assert payload["reason"] == (
             "Invalid configuration value for gate_quality_checks"
         ), f"expected the exact field error but got {payload['reason']!r}"
-        assert captured.out == json.dumps(payload) + "\n", (
-            f"expected one newline-terminated JSON document but got {captured.out!r}"
+        expected_output = (
+            json.dumps({
+                "decision": "block",
+                "reason": "Invalid configuration value for gate_quality_checks",
+            })
+            + "\n"
+        )
+        assert captured.out == expected_output, (
+            f"expected the fixed newline-terminated JSON document, got {captured.out!r}"
         )
         assert captured.err == "", (
             f"the configuration error must not print to stderr: {captured.err!r}"
