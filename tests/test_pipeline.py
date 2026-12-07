@@ -23,6 +23,7 @@ from branch_support import (
 from decision_log_support import _make_log, _read_records, _settings
 from hypothesis import given
 from hypothesis import strategies as st
+from mutmut_support import MUTMUT_INSTRUMENTED
 from observer_support import RecordingObserver as _RecordingObserver
 from observer_support import no_warnings as _no_warnings
 from preparation_support import FakePreparation, preparation_factory
@@ -62,22 +63,6 @@ from post_turn_quality_stop_hook.state import GitFacts
 if typ.TYPE_CHECKING:
     from post_turn_quality_stop_hook.repository_facts import RepositoryFactsSource
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-from mutmut_support import MUTMUT_INSTRUMENTED
-
-"""Cover stop-check orchestration, branch-state and PR-rebase gates.
-The tests also cover error handling and block-output formatting. The legacy
-``compush_check`` helper is tested separately as a downstream-compatibility
-API, not as an active gate.
-"""
-# Reporting telemetry moved out of `pipeline` into `observation`; its log
-# records carry that module's name.
-if typ.TYPE_CHECKING:
-    from post_turn_quality_stop_hook.repository_facts import RepositoryFactsSource
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
