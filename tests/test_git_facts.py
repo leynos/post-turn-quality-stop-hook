@@ -46,15 +46,15 @@ class TestPrimaryRemoteName:
             git_mod, "run", return_value=_completed(0, "origin\nupstream\n")
         ):
             remote, err = git_mod.primary_remote_name(REPO, "upstream")
-        assert remote == "upstream"
-        assert err is None
+        assert remote == "upstream", f"expected upstream, got {remote!r}"
+        assert err is None, f"expected no error, got {err!r}"
 
     def test_missing_configured_remote_returns_none(self) -> None:
         """Missing configured remote is unavailable rather than fatal."""
         with mock.patch.object(git_mod, "run", return_value=_completed(0, "origin\n")):
             remote, err = git_mod.primary_remote_name(REPO, "upstream")
-        assert remote is None
-        assert err is None
+        assert remote is None, f"expected no remote, got {remote!r}"
+        assert err is None, f"expected no error, got {err!r}"
 
     def test_origin_wins_when_unconfigured(self) -> None:
         """Origin is selected by default when present."""
@@ -62,8 +62,8 @@ class TestPrimaryRemoteName:
             git_mod, "run", return_value=_completed(0, "fork\norigin\n")
         ):
             remote, err = git_mod.primary_remote_name(REPO, None)
-        assert remote == "origin"
-        assert err is None
+        assert remote == "origin", f"expected origin, got {remote!r}"
+        assert err is None, f"expected no error, got {err!r}"
 
     def test_first_remote_used_when_origin_absent(self) -> None:
         """Lexicographically first remote is selected when origin is absent."""
@@ -71,15 +71,15 @@ class TestPrimaryRemoteName:
             git_mod, "run", return_value=_completed(0, "zeta\nalpha\n")
         ):
             remote, err = git_mod.primary_remote_name(REPO, None)
-        assert remote == "alpha"
-        assert err is None
+        assert remote == "alpha", f"expected alpha, got {remote!r}"
+        assert err is None, f"expected no error, got {err!r}"
 
     def test_no_remotes_returns_none(self) -> None:
         """A repository with no remotes has no primary remote."""
         with mock.patch.object(git_mod, "run", return_value=_completed(0, "")):
             remote, err = git_mod.primary_remote_name(REPO, None)
-        assert remote is None
-        assert err is None
+        assert remote is None, f"expected no remote, got {remote!r}"
+        assert err is None, f"expected no error, got {err!r}"
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -185,7 +185,9 @@ def test_collect_git_facts_uses_upstream_base() -> None:
     ) as mocks:
         facts = collect_git_facts(REPO, Config())
 
-    assert facts == dataclasses.replace(_BASE_FACTS, three_way_merge_is_configured=True)
+    assert facts == dataclasses.replace(
+        _BASE_FACTS, three_way_merge_is_configured=True
+    ), f"unexpected collected facts: {facts!r}"
     mocks["primary_remote_name"].assert_called_once_with(REPO, None)
     for name in ("get_upstream_ref", "resolve_upstream", "current_branch", "three_way"):
         mocks[name].assert_called_once_with(REPO)
@@ -217,7 +219,7 @@ def test_collect_git_facts_without_primary_remote_does_not_raise() -> None:
         upstream_remote=None,
         upstream_branch=None,
         upstream_merge_ref=None,
-    )
+    ), f"unexpected collected facts: {facts!r}"
     mocks["primary_remote_name"].assert_called_once_with(REPO, "fork")
     mocks["verify_ref"].assert_not_called()
     mocks["merge_base"].assert_not_called()
@@ -237,7 +239,9 @@ def test_collect_git_facts_uses_an_upstream_without_a_primary_remote() -> None:
             Config(primary_remote="fork", base_branch_default="develop"),
         )
 
-    assert facts == dataclasses.replace(_BASE_FACTS, primary_remote=None)
+    assert facts == dataclasses.replace(_BASE_FACTS, primary_remote=None), (
+        f"unexpected collected facts: {facts!r}"
+    )
     mocks["verify_ref"].assert_not_called()
     mocks["merge_base"].assert_called_once_with(REPO, "origin/feature")
 
@@ -262,7 +266,7 @@ def test_collect_git_facts_prefers_the_pull_request_base_ref() -> None:
         pr_base_local_ref="fork/develop",
         three_way_merge_is_configured=True,
         upstream_remote="fork",
-    )
+    ), f"unexpected collected facts: {facts!r}"
     mocks["primary_remote_name"].assert_called_once_with(REPO, "fork")
     mocks["verify_ref"].assert_not_called()
     mocks["merge_base"].assert_called_once_with(REPO, "fork/develop")
@@ -288,7 +292,7 @@ def test_collect_git_facts_verifies_the_configured_default_base() -> None:
         upstream_remote=None,
         upstream_branch=None,
         upstream_merge_ref=None,
-    )
+    ), f"unexpected collected facts: {facts!r}"
     mocks["verify_ref"].assert_called_once_with(REPO, "fork/develop")
     mocks["merge_base"].assert_called_once_with(REPO, "fork/develop")
 
@@ -315,7 +319,7 @@ def test_collect_git_facts_skips_a_default_base_that_does_not_verify() -> None:
         upstream_remote=None,
         upstream_branch=None,
         upstream_merge_ref=None,
-    )
+    ), f"unexpected collected facts: {facts!r}"
     mocks["verify_ref"].assert_called_once_with(REPO, "fork/develop")
     mocks["merge_base"].assert_not_called()
 
@@ -366,7 +370,7 @@ def test_collect_git_facts_records_an_unavailable_upstream(
     answers: _PlumbingAnswers, expected: GitFacts
 ) -> None:
     """An unreadable upstream and a detached HEAD leave optional facts unset."""
-    assert _collect(answers) == expected
+    assert _collect(answers) == expected, f"expected {expected!r}"
 
 
 def test_collect_git_facts_records_a_checkout_that_moves_during_collection() -> None:
@@ -416,7 +420,7 @@ def test_collect_git_facts_records_a_checkout_that_moves_during_collection() -> 
         local_base_commit=None,
         upstream_branch="other",
         upstream_merge_ref="refs/heads/other",
-    )
+    ), f"unexpected collected facts: {facts!r}"
     fetch.assert_not_called()
     ahead.assert_not_called()
     assert isinstance(comparison, upstream_mod.UpstreamComparison), (
@@ -451,7 +455,7 @@ class TestLocalRef:
         expected: str | None,
     ) -> None:
         """A missing remote or branch yields no local ref."""
-        assert _local_ref(primary_remote, branch) == expected
+        assert _local_ref(primary_remote, branch) == expected, f"expected {expected!r}"
 
 
 class TestDefaultBaseRef:
@@ -464,7 +468,7 @@ class TestDefaultBaseRef:
         ) as verify_ref:
             result = _default_base_ref(REPO, None, "develop")
 
-        assert result is None
+        assert result is None, f"expected None, got {result!r}"
         verify_ref.assert_not_called()
 
     @pytest.mark.parametrize(
@@ -482,7 +486,7 @@ class TestDefaultBaseRef:
         ) as verify_ref:
             result = _default_base_ref(REPO, "fork", "develop")
 
-        assert result == expected
+        assert result == expected, f"expected {expected!r}, got {result!r}"
         verify_ref.assert_called_once_with(REPO, "fork/develop")
 
 
@@ -503,7 +507,7 @@ class TestUpstreamBranchName:
         self, merge_ref: str | None, expected: str | None
     ) -> None:
         """Only a branch ref loses its leading namespace."""
-        assert _short_branch_name(merge_ref) == expected
+        assert _short_branch_name(merge_ref) == expected, f"expected {expected!r}"
 
 
 class TestMergeBaseOrNone:
@@ -516,7 +520,7 @@ class TestMergeBaseOrNone:
         ) as merge_base:
             result = _merge_base_or_none(REPO, None)
 
-        assert result is None
+        assert result is None, f"expected None, got {result!r}"
         merge_base.assert_not_called()
 
     def test_a_ref_is_compared_with_head(self) -> None:
@@ -527,5 +531,5 @@ class TestMergeBaseOrNone:
         ) as merge_base:
             result = _merge_base_or_none(REPO, "origin/feature")
 
-        assert result == "abc123"
+        assert result == "abc123", f"expected abc123, got {result!r}"
         merge_base.assert_called_once_with(REPO, "origin/feature")
