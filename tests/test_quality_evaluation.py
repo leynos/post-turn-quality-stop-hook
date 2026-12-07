@@ -6,6 +6,8 @@ import dataclasses
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from observer_support import RecordingObserver
 from quality_support import enumerated
 
@@ -26,6 +28,8 @@ _EVALUATION_DRIVER = driver_mod.BuildDriver(
 )
 
 _EVALUATION_MAX_OUT = 4321
+
+_PROPERTY_SETTINGS = settings(deadline=2000, max_examples=50)
 
 _FAILED_EXIT_CODE = 2
 
@@ -400,3 +404,83 @@ class TestEvaluateChanges:
             and fields["targets_run"] == []
             for fields in observer.selections
         ), f"a failed read has no targets, got {observer.selections!r}"
+
+
+_REQUESTED_CODE_TARGETS = ("check-fmt", "lint", "typecheck")
+
+
+@_PROPERTY_SETTINGS
+@given(available=st.sets(st.sampled_from(_REQUESTED_CODE_TARGETS)))
+def test_present_and_skipped_partition_the_requested_targets(
+    available: set[str],
+) -> None:
+    """Availability partitions the request in request order."""
+    selection = quality_mod.select_categories(("src/app.py",))
+    stage = quality_mod.QualityStage(
+        repo=REPO,
+        driver=_EVALUATION_DRIVER,
+        max_out=_EVALUATION_MAX_OUT,
+        enumerate_targets=lambda _repo, _driver: enumerated(available),
+        run_commands=lambda _repo, request, _max_out: _make_result(request),
+    )
+
+    evaluation = quality_mod.evaluate_changes(stage, selection)
+
+    present = tuple(
+        target for target in selection.targets_requested if target in available
+    )
+    skipped = tuple(
+        target for target in selection.targets_requested if target not in available
+    )
+    assert evaluation.targets_present == present, (
+        f"expected the present targets in request order, got {evaluation!r}"
+    )
+    assert evaluation.targets_skipped == skipped, (
+        f"expected the skipped targets in request order, got {evaluation!r}"
+    )
+    assert set(present).isdisjoint(skipped), (
+        f"a target cannot be both present and skipped, got {evaluation!r}"
+    )
+    assert set(present) | set(skipped) == set(selection.targets_requested), (
+        f"present and skipped must cover the request, got {evaluation!r}"
+    )
+    assert tuple(command.targets[0] for command in evaluation.commands) == present, (
+        f"one command must run per present target, got {evaluation!r}"
+    )
+
+
+@_PROPERTY_SETTINGS
+@given(launch_flags=st.lists(st.booleans(), min_size=3, max_size=3))
+def test_the_worktree_flag_matches_any_launched_command(
+    launch_flags: list[bool],
+) -> None:
+    """The flag is the disjunction of every generated launch result."""
+    selection = quality_mod.select_categories(("src/app.py",))
+    flags = iter(launch_flags)
+
+    def run_commands(
+        _repo: Path,
+        request: exec_mod.BuildTargetRequest,
+        _max_out: int,
+    ) -> exec_mod.CommandResult:
+        """Return the next generated launch result."""
+        return _make_result(request, launched=next(flags))
+
+    stage = quality_mod.QualityStage(
+        repo=REPO,
+        driver=_EVALUATION_DRIVER,
+        max_out=_EVALUATION_MAX_OUT,
+        enumerate_targets=lambda _repo, _driver: enumerated(
+            set(_REQUESTED_CODE_TARGETS), launched=False
+        ),
+        run_commands=run_commands,
+    )
+
+    evaluation = quality_mod.evaluate_changes(stage, selection)
+
+    assert tuple(command.launched for command in evaluation.commands) == tuple(
+        launch_flags
+    ), f"expected every launch result in order, got {evaluation!r}"
+    assert evaluation.worktree_may_have_changed is any(launch_flags), (
+        f"expected the flag to be the disjunction, got {evaluation!r}"
+    )

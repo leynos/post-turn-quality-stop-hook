@@ -291,7 +291,7 @@ class TestRunBranchStateGates:
             "gate_pr_rebase",
         ], f"expected the gate order, got {observer.stages!r}"
 
-    def test_a_clean_run_defaults_the_untracked_argument_to_none(self) -> None:
+    def test_a_clean_run_passes_an_explicit_none_untracked_argument(self) -> None:
         """The caller may ask the uncommitted gate for a live worktree read."""
         comparison = upstream_port_mod.UpstreamComparison(
             remote="origin", branch="trunk", ahead=False
