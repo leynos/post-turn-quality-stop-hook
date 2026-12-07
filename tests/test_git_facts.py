@@ -223,6 +223,25 @@ def test_collect_git_facts_without_primary_remote_does_not_raise() -> None:
     mocks["merge_base"].assert_not_called()
 
 
+def test_collect_git_facts_uses_an_upstream_without_a_primary_remote() -> None:
+    """A present upstream supplies the base when no primary remote is known."""
+    with _git_facts_plumbing(
+        _PlumbingAnswers(
+            primary_remote=(None, None),
+            upstream_ref=("origin/feature", None),
+            resolved_upstream=("origin", "refs/heads/feature", None),
+        )
+    ) as mocks:
+        facts = collect_git_facts(
+            REPO,
+            Config(primary_remote="fork", base_branch_default="develop"),
+        )
+
+    assert facts == dataclasses.replace(_BASE_FACTS, primary_remote=None)
+    mocks["verify_ref"].assert_not_called()
+    mocks["merge_base"].assert_called_once_with(REPO, "origin/feature")
+
+
 def test_collect_git_facts_prefers_the_pull_request_base_ref() -> None:
     """A PR base outranks the upstream and is verified by using it."""
     config = Config(primary_remote="fork", base_branch_default="develop")

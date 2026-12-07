@@ -1576,18 +1576,16 @@ class TestBranchStateGates:  # ruff:ignore[too-many-public-methods]  # one test 
             )
         observation_mod.record_gate_decision(observer, decision)
 
-        assert decision.outcome == "skip"
+        assert decision == _unpushed_skip("main", "upstream")
         unpushed.assert_not_called()
-        telemetry = dict(observer.telemetry)
-        assert (
-            telemetry["branch_state_gate_skip"]
-            == _gate_telemetry(
+        assert observer.telemetry == [
+            _gate_telemetry(
                 "skip",
                 "unpushed_commits",
                 matched_branch="main",
                 match_kind="upstream",
-            )[1]
-        )
+            )
+        ]
 
     def test_a_local_protected_skip_is_recorded(self) -> None:
         """A protected local branch reports its skip metadata."""
