@@ -94,6 +94,7 @@ class TestBuildCommand:
 class TestRunBuildTargets:
     """Tests for run_build_targets()."""
 
+    @pytest.mark.parametrize("kind", ["code", "markdown"], ids=["code", "markdown"])
     @pytest.mark.parametrize(
         ("driver", "resolved", "targets", "expected_cmd"),
         [
@@ -113,15 +114,17 @@ class TestRunBuildTargets:
             ),
         ],
     )
-    def test_a_success_uses_the_resolved_command_exactly(
+    def test_a_success_uses_the_resolved_command_exactly(  # ruff:ignore[too-many-arguments]  # one parameter per recorded result component.
         self,
         driver: driver_mod.BuildDriver,
         resolved: str,
         targets: list[str],
         expected_cmd: list[str],
+        *,
+        kind: str,
     ) -> None:
         """The resolved absolute command and both streams are recorded exactly."""
-        request = exec_mod.BuildTargetRequest(driver, "code", targets)
+        request = exec_mod.BuildTargetRequest(driver, kind, targets)
 
         with (
             mock.patch.object(exec_mod, "resolve_executable", return_value=resolved),
@@ -141,7 +144,7 @@ class TestRunBuildTargets:
             home=None,
         )
         assert result == policy_mod.CommandResult(
-            kind="code",
+            kind=kind,
             cmd=" ".join(expected_cmd),
             exit_code=0,
             stdout="ok\n",
@@ -151,10 +154,11 @@ class TestRunBuildTargets:
             targets=tuple(targets),
         ), f"expected the exact successful result but got {result!r}"
 
-    def test_a_failing_command_returns_the_exact_result(self) -> None:
+    @pytest.mark.parametrize("kind", ["code", "markdown"], ids=["code", "markdown"])
+    def test_a_failing_command_returns_the_exact_result(self, kind: str) -> None:
         """A non-zero child status is carried into the complete result."""
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
-        request = exec_mod.BuildTargetRequest(driver, "code", ["lint"])
+        request = exec_mod.BuildTargetRequest(driver, kind, ["lint"])
 
         with (
             mock.patch.object(exec_mod, "resolve_executable", return_value="make"),
@@ -167,7 +171,7 @@ class TestRunBuildTargets:
             result = exec_mod.run_build_targets(REPO, request, 12000)
 
         assert result == policy_mod.CommandResult(
-            kind="code",
+            kind=kind,
             cmd="make --no-print-directory lint",
             exit_code=2,
             stdout="out\n",
@@ -202,10 +206,11 @@ class TestRunBuildTargets:
             home=home,
         )
 
-    def test_a_launch_failure_returns_the_exact_result(self) -> None:
+    @pytest.mark.parametrize("kind", ["code", "markdown"], ids=["code", "markdown"])
+    def test_a_launch_failure_returns_the_exact_result(self, kind: str) -> None:
         """A command that never started names its executable and keeps no output."""
         driver = driver_mod.BuildDriver("make", "custom-make", "Makefile")
-        request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"])
+        request = exec_mod.BuildTargetRequest(driver, kind, ["check-fmt"])
 
         with (
             mock.patch.object(
@@ -218,7 +223,7 @@ class TestRunBuildTargets:
             result = exec_mod.run_build_targets(REPO, request, 12000)
 
         assert result == policy_mod.CommandResult(
-            kind="code",
+            kind=kind,
             cmd="custom-make --no-print-directory check-fmt",
             exit_code=127,
             stdout="",
@@ -280,15 +285,16 @@ class TestRunBuildTargets:
         )
         assert "\x1b" not in result.stdout, "expected no escape bytes in stdout"
 
-    def test_empty_targets_skips_run(self) -> None:
+    @pytest.mark.parametrize("kind", ["code", "markdown"], ids=["code", "markdown"])
+    def test_empty_targets_skips_run(self, kind: str) -> None:
         """Empty target list -> skips subprocess, returns the exact sentinel."""
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
-        request = exec_mod.BuildTargetRequest(driver, "code", [])
+        request = exec_mod.BuildTargetRequest(driver, kind, [])
         with mock.patch.object(exec_mod, "run_bounded") as mock_run:
             result = exec_mod.run_build_targets(REPO, request, 12000)
         mock_run.assert_not_called()
         assert result == policy_mod.CommandResult(
-            kind="code",
+            kind=kind,
             cmd="",
             exit_code=0,
             stdout="",
@@ -331,7 +337,8 @@ class TestRunBuildTargets:
             "is not reported as a run target"
         )
 
-    def test_an_unresolvable_executable_is_a_launch_failure(self) -> None:
+    @pytest.mark.parametrize("kind", ["code", "markdown"], ids=["code", "markdown"])
+    def test_an_unresolvable_executable_is_a_launch_failure(self, kind: str) -> None:
         """Resolution that fails after the probe agreed never falls back.
 
         Passing a bare name on would let Windows resolve it against the
@@ -339,7 +346,7 @@ class TestRunBuildTargets:
         to prevent.
         """
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
-        request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"])
+        request = exec_mod.BuildTargetRequest(driver, kind, ["check-fmt"])
         with (
             mock.patch.object(exec_mod, "resolve_executable", return_value=None),
             mock.patch.object(exec_mod, "run_bounded") as mock_run,
@@ -348,7 +355,7 @@ class TestRunBuildTargets:
 
         mock_run.assert_not_called()
         assert result == policy_mod.CommandResult(
-            kind="code",
+            kind=kind,
             cmd="",
             exit_code=127,
             stdout="",

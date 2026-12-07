@@ -45,6 +45,20 @@ class TestWindowsLookup:
         assert process_mod._has_directory("tools" + os.sep + "make.exe")
         assert not process_mod._has_directory("make")
 
+    def test_the_platform_walk_finds_an_executable_on_the_search_path(
+        self, tmp_path: Path
+    ) -> None:
+        """The filesystem walk finds an executable in a search directory."""
+        tool = tmp_path / "tool"
+        tool.write_text("", encoding="utf-8")
+        tool.chmod(0o755)
+
+        found = process_mod._search_path(["tool"], [tmp_path])
+
+        assert found == str(tool.absolute()), (
+            f"expected the executable path but got {found!r}"
+        )
+
 
 class TestIsExecutableAvailable:
     """The executable probe never fails on an environment without PATH."""
@@ -158,9 +172,7 @@ class TestResolveExecutable:
             mock.patch.object(
                 process_mod, "_subprocess_env", return_value={"PATH": "/tools/bin"}
             ),
-            mock.patch.object(
-                process_mod.shutil, "which", return_value="/tools/bin/git"
-            ),
+            mock.patch.object(process_mod, "_which_in", return_value="/tools/bin/git"),
         ):
             resolved = process_mod.resolve_executable("git")
 

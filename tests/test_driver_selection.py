@@ -44,7 +44,11 @@ _DRIVER_FACTS = {
 
 
 class _ExecutableProbe:
-    """A ``shutil.which`` replacement that records every search.
+    """A platform-independent ``_which_in`` replacement that records searches.
+
+    Patching ``_which_in`` rather than ``shutil.which`` keeps the controlled
+    scenarios meaningful on Windows, where the lookup walks ``PATHEXT`` itself
+    instead of calling ``shutil.which``.
 
     Parameters
     ----------
@@ -54,7 +58,7 @@ class _ExecutableProbe:
     Attributes
     ----------
     calls
-        Every ``(name, path)`` pair the production code searched.
+        Every ``(name, path, environ)`` triple the production code searched.
     environment_calls
         Every ``(environ, home)`` pair handed to the environment builder.
 
@@ -63,12 +67,17 @@ class _ExecutableProbe:
     def __init__(self, available: cabc.Iterable[str]) -> None:
         """Remember the available names and start empty search logs."""
         self._available = frozenset(available)
-        self.calls: list[tuple[str, str | None]] = []
+        self.calls: list[tuple[str, str, cabc.Mapping[str, str]]] = []
         self.environment_calls: list[tuple[cabc.Mapping[str, str], Path | None]] = []
 
-    def __call__(self, executable: str, *, path: str | None = None) -> str | None:
+    def __call__(
+        self,
+        executable: str,
+        path: str,
+        environ: cabc.Mapping[str, str],
+    ) -> str | None:
         """Record one lookup and answer from the controlled PATH."""
-        self.calls.append((executable, path))
+        self.calls.append((executable, path, environ))
         if path != CONTROLLED_PATH or executable not in self._available:
             return None
         return f"{CONTROLLED_PATH}/{executable}"
@@ -101,7 +110,7 @@ def controlled_probe() -> _ProbeFactory:
 
         with (
             mock.patch.object(process_mod, "_subprocess_env", fixed_environment),
-            mock.patch.object(process_mod.shutil, "which", probe),
+            mock.patch.object(process_mod, "_which_in", probe),
         ):
             yield probe
 
@@ -131,10 +140,13 @@ def _assert_probe_used_controlled_path(
 ) -> None:
     """Assert every lookup searched the controlled PATH for a configured tool."""
     names = set(configured)
-    for name, path in probe.calls:
+    for name, path, environ in probe.calls:
         assert name in names, f"unexpected executable probe {name!r}"
         assert path == CONTROLLED_PATH, (
             f"the probe for {name!r} searched {path!r}, not the supplied PATH"
+        )
+        assert environ == CAPTURED_ENVIRON, (
+            f"the lookup for {name!r} used {environ!r}, not the supplied environment"
         )
     for environment, home in probe.environment_calls:
         assert environment == CAPTURED_ENVIRON, (
@@ -420,6 +432,21 @@ class TestBuildDriverSelection:
         assert result == HookError(
             "select_build_driver", "Cannot use make: Makefile is missing"
         ), f"expected the make manifest failure but got {result!r}"
+
+    def test_an_explicit_netsuke_request_does_not_fall_back_to_make(
+        self, tmp_path: Path, controlled_probe: _ProbeFactory
+    ) -> None:
+        """A forced netsuke request fails on its own manifest, not another's."""
+        (tmp_path / "Makefile").write_text("all:\n", encoding="utf-8")
+
+        with controlled_probe((NETSUKE_BIN, MAKE_BIN)):
+            result = driver_mod.select_build_driver(
+                tmp_path, _options(build_driver="netsuke")
+            )
+
+        assert result == HookError(
+            "select_build_driver", "Cannot use netsuke: Netsukefile is missing"
+        ), f"expected the netsuke manifest failure but got {result!r}"
 
     def test_an_unsupported_request_is_rejected_before_any_probe(
         self, tmp_path: Path, controlled_probe: _ProbeFactory

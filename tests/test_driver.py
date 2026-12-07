@@ -922,18 +922,24 @@ class TestInvocationEnvironment:
             always_fetch=False, max_out=12000, environ=captured
         )
 
-        with mock.patch.object(
-            process_mod.shutil, "which", return_value="/captured/bin/make"
-        ) as which:
+        def which_in(
+            _executable: str,
+            path: str,
+            _environ: cabc.Mapping[str, str],
+        ) -> str | None:
+            """Answer only from the captured PATH."""
+            return "/captured/bin/make" if path == "/captured/bin" else None
+
+        with mock.patch.object(process_mod, "_which_in", side_effect=which_in) as which:
             driver = driver_mod.select_build_driver(tmp_path, options)
 
         assert isinstance(driver, driver_mod.BuildDriver), (
             f"expected the make driver but got {driver!r}"
         )
         assert driver.name == "make"
-        assert all(
-            call.kwargs["path"] == "/captured/bin" for call in which.call_args_list
-        ), f"every probe must use the captured PATH, got {which.call_args_list!r}"
+        assert all(call.args[1] == "/captured/bin" for call in which.call_args_list), (
+            f"every probe must use the captured PATH, got {which.call_args_list!r}"
+        )
 
     def test_netsuke_enumeration_launches_with_the_supplied_environment(
         self,

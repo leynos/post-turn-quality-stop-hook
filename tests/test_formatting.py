@@ -493,6 +493,29 @@ class TestFormatReason:
         reason = formatting_mod.format_reason(state, report)
         assert reason == expected, f"expected the exact reason but got {reason!r}"
 
+    def test_a_markdown_only_reason_names_the_markdown_label(self) -> None:
+        """A complete reason with one category renders only that label."""
+        state = HookState(base_ref="main", base_commit="abc")
+        report = QualityReport(categories=frozenset({"markdown"}))
+
+        expected = "\n".join([
+            "Post-turn checks failed.",
+            "",
+            "Diff base: main (abc)",
+            "",
+            "Changed files vs main: 0",
+            "",
+            "Detected change types: Markdown",
+            "",
+            (
+                "Fix the failures above. The checks will re-run at the end of "
+                "the next turn."
+            ),
+        ])
+
+        reason = formatting_mod.format_reason(state, report)
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
+
 
 # ---------------------------------------------------------------------------
 # Skip notices
@@ -505,14 +528,16 @@ class TestLowSpaceNotice:
 
     def test_notice_names_each_volume_and_its_free_space(self) -> None:
         """Every filled volume is reported with its measured free space."""
+        data = Path("/data")
+        scratch = Path("/scratch")
         notice = formatting_mod.low_space_notice((
-            LowSpace(path=Path("/data"), free_bytes=0),
-            LowSpace(path=Path("/scratch"), free_bytes=1024),
+            LowSpace(path=data, free_bytes=0),
+            LowSpace(path=scratch, free_bytes=1024),
         ))
 
         assert notice == (
-            "quality gates skipped: /data has 0 B free, "
-            "/scratch has 1.0 KiB free; free disk space and re-run"
+            f"quality gates skipped: {data} has 0 B free, "
+            f"{scratch} has 1.0 KiB free; free disk space and re-run"
         ), f"expected the exact notice but got {notice!r}"
 
     def test_a_path_with_a_newline_stays_on_one_line(self) -> None:
@@ -565,23 +590,25 @@ class TestDiskExhaustionNotice:
 
     def test_notice_names_the_groups_and_repository(self) -> None:
         """The notice names every affected group and the repository."""
+        repo = Path("/repo")
         notice = formatting_mod.disk_exhaustion_notice(
-            repo=Path("/repo"),
+            repo=repo,
             groups=("code", "markdown"),
         )
 
         assert notice == (
-            "quality gates skipped: /repo reported disk exhaustion while "
+            f"quality gates skipped: {repo} reported disk exhaustion while "
             "running code, markdown targets (No space left on device); "
             "free disk space and re-run"
         ), f"expected the exact notice but got {notice!r}"
 
     def test_notice_without_groups_names_the_enumeration(self) -> None:
         """No affected group means the failure happened while reading targets."""
-        notice = formatting_mod.disk_exhaustion_notice(repo=Path("/repo"), groups=())
+        repo = Path("/repo")
+        notice = formatting_mod.disk_exhaustion_notice(repo=repo, groups=())
 
         assert notice == (
-            "quality gates skipped: /repo reported disk exhaustion while "
+            f"quality gates skipped: {repo} reported disk exhaustion while "
             "reading build targets (No space left on device); "
             "free disk space and re-run"
         ), f"expected the enumeration notice but got {notice!r}"
