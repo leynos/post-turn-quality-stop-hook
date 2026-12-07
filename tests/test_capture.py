@@ -772,7 +772,9 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
             capture_output=True,
             text=True,
             check=False,
-            timeout=25,
+            # The allocation bound, not elapsed time, is the contract; a loaded
+            # parallel suite can push the first child past a tight deadline.
+            timeout=60,
         )
 
         assert completed.returncode == 0, completed.stderr
@@ -1130,7 +1132,9 @@ print(json.dumps({{
             capture_output=True,
             text=True,
             check=False,
-            timeout=25,
+            # The allocation bound, not elapsed time, is the contract; a loaded
+            # parallel suite can push the first child past a tight deadline.
+            timeout=60,
         )
 
         assert completed.returncode == 0, completed.stderr
