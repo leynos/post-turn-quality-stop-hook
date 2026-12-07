@@ -115,6 +115,9 @@ def test_a_regular_file_working_directory_emits_block_json(
     assert "Error: " in payload["reason"], (
         f"expected the file diagnostic, got {payload['reason']!r}"
     )
+    assert "Not a directory" in payload["reason"], (
+        f"expected the file diagnostic in the emitted reason, got {payload['reason']!r}"
+    )
     assert f"Diff base: {_BASE_REF} (?)" in payload["reason"], (
         f"expected the unresolved diff base, got {payload['reason']!r}"
     )
