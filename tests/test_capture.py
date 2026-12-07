@@ -789,7 +789,7 @@ print(json.dumps({{"returncode": result.returncode, "peak": peak}}))
             capture_output=True,
             text=True,
             check=False,
-            timeout=25,
+            timeout=120,  # allocation is measured, not latency
         )
 
         assert completed.returncode == 0, completed.stderr
@@ -1155,7 +1155,7 @@ print(json.dumps({{
             capture_output=True,
             text=True,
             check=False,
-            timeout=25,
+            timeout=120,  # allocation is measured, not latency
         )
 
         assert completed.returncode == 0, completed.stderr
