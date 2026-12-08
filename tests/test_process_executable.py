@@ -45,6 +45,20 @@ class TestWindowsLookup:
         assert process_mod._has_directory("tools" + os.sep + "make.exe")
         assert not process_mod._has_directory("make")
 
+    def test_the_platform_walk_finds_an_executable_on_the_search_path(
+        self, tmp_path: Path
+    ) -> None:
+        """The filesystem walk finds an executable in a search directory."""
+        tool = tmp_path / "tool"
+        tool.write_text("", encoding="utf-8")
+        tool.chmod(0o755)
+
+        found = process_mod._search_path(["tool"], [tmp_path])
+
+        assert found == str(tool.absolute()), (
+            f"expected the executable path but got {found!r}"
+        )
+
 
 class TestIsExecutableAvailable:
     """The executable probe never fails on an environment without PATH."""
@@ -54,20 +68,17 @@ class TestIsExecutableAvailable:
     ) -> None:
         """No PATH and no home must fall back to os.defpath, not raise.
 
-        The real environment builder runs; only ``shutil.which`` is stubbed.
-        A stubbed builder returning ``{"NO_COLOR": "1"}`` would also pass if
-        the builder actually inserted ``PATH=""``, because the empty string
-        would never reach the fallback this test exists to guard.
+        The real environment builder runs; only the platform-independent
+        lookup is stubbed. A stubbed builder returning ``{"NO_COLOR": "1"}``
+        would also pass if the builder actually inserted ``PATH=""``, because
+        the empty string would never reach the fallback this test guards.
         """
         with mock.patch.object(
-            process_mod.shutil, "which", return_value="/usr/bin/git"
+            process_mod, "_which_in", return_value="/usr/bin/git"
         ) as which:
             assert process_mod.is_executable_available("git", environ={}) is True
 
-        (
-            which.assert_called_once_with("git", path=os.defpath),
-            ("a missing PATH must fall back to the search path shutil.which uses"),
-        )
+        which.assert_called_once_with("git", os.defpath, {})
 
     def test_a_direct_probe_searches_the_live_home(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -84,18 +95,22 @@ class TestIsExecutableAvailable:
         monkeypatch.setattr(process_mod, "_live_home", lambda: live_home)
         replace_process_environment(monkeypatch, {"PATH": "/usr/bin"})
 
-        recorded: dict[str, str | None] = {}
+        recorded: dict[str, str] = {}
 
-        def which(executable: str, *, path: str | None = None) -> str | None:
+        def which_in(
+            _executable: str,
+            path: str,
+            _environ: object,
+        ) -> str | None:
             """Record the search path and claim the tool was found."""
-            recorded.update(executable=executable, path=path)
+            recorded["path"] = path
             return "/found"
 
-        monkeypatch.setattr(process_mod.shutil, "which", which)
+        monkeypatch.setattr(process_mod, "_which_in", which_in)
 
         assert process_mod.is_executable_available("netsuke") is True
 
-        entries = (recorded["path"] or "").split(os.pathsep)
+        entries = recorded["path"].split(os.pathsep)
         assert str(tool_dir) in entries, (
             "a direct probe must search the live home's tool directory, got "
             f"{entries!r}"
@@ -109,11 +124,13 @@ class TestIsExecutableAvailable:
                 "_subprocess_env",
                 return_value={"PATH": "/opt/tools/bin"},
             ),
-            mock.patch.object(process_mod.shutil, "which", return_value=None) as which,
+            mock.patch.object(process_mod, "_which_in", return_value=None) as which,
         ):
             assert process_mod.is_executable_available("make") is False
 
-        which.assert_called_once_with("make", path="/opt/tools/bin")
+        assert which.call_args.args[1] == "/opt/tools/bin", (
+            f"expected the supplied PATH but got {which.call_args!r}"
+        )
 
     def test_a_supplied_environment_decides_availability(self) -> None:
         """A probe uses the snapshot, not a PATH the process changed since.
@@ -127,15 +144,15 @@ class TestIsExecutableAvailable:
         with (
             mock.patch.dict(os.environ, {"PATH": "/live/bin"}),
             mock.patch.object(
-                process_mod.shutil, "which", return_value="/captured/bin/make"
+                process_mod, "_which_in", return_value="/captured/bin/make"
             ) as which,
         ):
             assert process_mod.is_executable_available("make", environ=captured) is True
 
-        which.assert_called_once_with("make", path="/captured/bin")
+        which.assert_called_once_with("make", "/captured/bin", captured)
 
-    def test_the_answer_tracks_what_which_finds(self) -> None:
-        """Availability is exactly whether which resolved the executable."""
+    def test_the_answer_tracks_what_the_lookup_finds(self) -> None:
+        """Availability is exactly whether the lookup resolved the executable."""
         with (
             mock.patch.object(
                 process_mod,
@@ -143,7 +160,56 @@ class TestIsExecutableAvailable:
                 return_value={"PATH": "/opt/tools/bin"},
             ),
             mock.patch.object(
-                process_mod.shutil, "which", return_value="/opt/tools/bin/git"
+                process_mod, "_which_in", return_value="/opt/tools/bin/git"
             ),
         ):
             assert process_mod.is_executable_available("git") is True
+
+
+class TestResolveExecutable:
+    """The resolved path is the one a launch must use."""
+
+    @pytest.mark.parametrize(
+        "answer",
+        ["absolute", "relative"],
+        ids=["absolute", "relative"],
+    )
+    def test_resolution_returns_the_absolute_found_path(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        answer: str,
+    ) -> None:
+        """A found executable is made absolute against its own location."""
+        tool = tmp_path / "git"
+        if answer == "absolute":
+            found = str(tool)
+            expected = str(tool)
+        else:
+            monkeypatch.chdir(tmp_path)
+            found = "nested/git"
+            expected = str(tool.parent / "nested" / "git")
+
+        with (
+            mock.patch.object(
+                process_mod,
+                "_subprocess_env",
+                return_value={"PATH": str(tmp_path)},
+            ),
+            mock.patch.object(process_mod, "_which_in", return_value=found),
+        ):
+            resolved = process_mod.resolve_executable("git")
+
+        assert resolved == expected, (
+            f"expected the resolved absolute path but got {resolved!r}"
+        )
+
+    def test_the_lookup_receives_the_resolved_environment(self) -> None:
+        """The platform lookup reads the environment the probe resolved."""
+        environ = {"PATH": "/tools/bin", "HOME": "/captured/home"}
+        with mock.patch.object(process_mod, "_which_in", return_value=None) as which:
+            resolved = process_mod.resolve_executable("make", environ=environ)
+
+        assert resolved is None
+        which.assert_called_once_with("make", "/tools/bin", environ)

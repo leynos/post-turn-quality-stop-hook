@@ -6,8 +6,11 @@ These tests kill the ``formatting`` failure-render survivors tracked in
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 from post_turn_quality_stop_hook import formatting as formatting_mod
 from post_turn_quality_stop_hook.disk_space import LowSpace
@@ -33,42 +36,71 @@ def _command(
     )
 
 
+@dataclasses.dataclass(slots=True, frozen=True)
+class _FailureCase:
+    """One command-failure input and the body it must render."""
+
+    cmd: str
+    exit_code: int
+    stdout: str
+    stderr: str
+    body: str
+
+
+_FAILURE_CASES = (
+    pytest.param(
+        _FailureCase("make lint", 2, "out\n", "err\n", "out\n\nerr"),
+        id="both-streams",
+    ),
+    pytest.param(
+        _FailureCase("make lint", 1, "just out\n", "", "just out"),
+        id="stdout-only",
+    ),
+    pytest.param(
+        _FailureCase("make lint", 1, "", "just err\n", "just err"),
+        id="stderr-only",
+    ),
+    pytest.param(
+        _FailureCase("make lint", 1, "", "", "(no output captured)"),
+        id="no-output",
+    ),
+    pytest.param(
+        _FailureCase("make lint", 1, "   \n", "\t\n", "(no output captured)"),
+        id="whitespace-only",
+    ),
+    pytest.param(
+        _FailureCase("make lint", 1, "  out  \n", "  err  \n", "out  \n\n  err"),
+        id="outer-whitespace",
+    ),
+    pytest.param(
+        _FailureCase("", 1, "boom\n", "", "boom"),
+        id="empty-command",
+    ),
+)
+
+
 class TestFormatCommandFailure:
     """Tests for _format_command_failure()."""
 
-    def test_both_streams_combined(self) -> None:
-        """Stdout and stderr join with a newline, stripped, and fenced."""
+    @pytest.mark.parametrize("case", _FAILURE_CASES)
+    def test_the_complete_failure_block(self, case: _FailureCase) -> None:
+        """Each input renders the exact literal failure block."""
         result = formatting_mod._format_command_failure(
-            _command(exit_code=2, stdout="out\n", stderr="err\n")
+            _command(
+                cmd=case.cmd,
+                exit_code=case.exit_code,
+                stdout=case.stdout,
+                stderr=case.stderr,
+            )
         )
+
         assert result == [
             "",
-            "Command failed (exit 2): make lint",
+            f"Command failed (exit {case.exit_code}): {case.cmd}",
             "```",
-            "out\n\nerr",
+            case.body,
             "```",
         ], f"unexpected failure block: {result!r}"
-
-    def test_stdout_only(self) -> None:
-        """With only stdout, stderr is omitted from the combined block."""
-        result = formatting_mod._format_command_failure(
-            _command(stdout="just out\n", stderr="")
-        )
-        assert result[3] == "just out", f"expected stdout-only body but got {result!r}"
-
-    def test_stderr_only(self) -> None:
-        """With only stderr, stdout is omitted from the combined block."""
-        result = formatting_mod._format_command_failure(
-            _command(stdout="", stderr="just err\n")
-        )
-        assert result[3] == "just err", f"expected stderr-only body but got {result!r}"
-
-    def test_no_output_captured(self) -> None:
-        """Empty stdout and stderr yield the explicit placeholder."""
-        result = formatting_mod._format_command_failure(_command(stdout="", stderr=""))
-        assert result[3] == "(no output captured)", (
-            f"expected placeholder but got {result!r}"
-        )
 
 
 class TestFormatReason:
@@ -107,7 +139,9 @@ class TestFormatReason:
                 "the next turn."
             ),
         ])
-        assert formatting_mod.format_reason(state, report) == expected
+
+        reason = formatting_mod.format_reason(state, report)
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
 
     def test_only_failing_commands_are_reported(self) -> None:
         """Commands with exit_code 0 are filtered out; non-zero ones remain."""
@@ -125,6 +159,281 @@ class TestFormatReason:
         assert "Command failed (exit 1): make bad" in reason
         assert "make good" not in reason, "passing command must not be reported"
 
+    def test_a_passing_only_report_renders_no_command_block(self) -> None:
+        """A zero-status command contributes no failure section at all."""
+        state = HookState(base_ref="main", base_commit="abc")
+        report = QualityReport(
+            commands=(_command(cmd="make good", exit_code=0, stdout="ok"),),
+        )
+
+        expected = "\n".join([
+            "Post-turn checks failed.",
+            "",
+            "Diff base: main (abc)",
+            "",
+            "Changed files vs main: 0",
+            "",
+            (
+                "Fix the failures above. The checks will re-run at the end of "
+                "the next turn."
+            ),
+        ])
+
+        reason = formatting_mod.format_reason(state, report)
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
+
+    def test_the_default_reason_is_exact(self) -> None:
+        """A bare state renders the headline, base and closing instruction."""
+        expected = "\n".join([
+            "Post-turn checks failed.",
+            "",
+            "Diff base: origin/main (?)",
+            "",
+            "Changed files vs origin/main: 0",
+            "",
+            (
+                "Fix the failures above. The checks will re-run at the end of "
+                "the next turn."
+            ),
+        ])
+
+        reason = formatting_mod.format_reason(HookState(), QualityReport())
+
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
+
+    def test_an_empty_error_is_omitted_and_missing_base_falls_back(self) -> None:
+        """Empty text and missing values take the documented fallbacks."""
+        state = HookState(base_ref="", base_commit=None)
+        expected = "\n".join([
+            "Post-turn checks failed.",
+            "",
+            "Diff base: ? (?)",
+            "",
+            "Changed files vs ?: 0",
+            "",
+            (
+                "Fix the failures above. The checks will re-run at the end of "
+                "the next turn."
+            ),
+        ])
+
+        reason = formatting_mod.format_reason(state, QualityReport(error=""))
+
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
+
+    def test_an_error_is_reported_after_the_headline(self) -> None:
+        """A non-empty error renders its own labelled paragraph."""
+        state = HookState(base_ref="main", base_commit="abc")
+        expected = "\n".join([
+            "Post-turn checks failed.",
+            "",
+            "Error: git not found on PATH",
+            "",
+            "Diff base: main (abc)",
+            "",
+            "Changed files vs main: 0",
+            "",
+            (
+                "Fix the failures above. The checks will re-run at the end of "
+                "the next turn."
+            ),
+        ])
+
+        reason = formatting_mod.format_reason(
+            state, QualityReport(error="git not found on PATH")
+        )
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
+
+    def test_a_full_report_renders_every_section_exactly(self) -> None:
+        """Categories, target fields and ordered failures keep their exact text."""
+        changed_files = tuple(f"src/f{index:02d}.py" for index in range(60))
+        state = HookState(
+            base_ref="main",
+            base_commit="c0ffee",
+            changed_files=changed_files,
+        )
+        report = QualityReport(
+            categories=frozenset({"code", "markdown"}),
+            build_driver="make",
+            targets_requested=("check-fmt", "lint", "markdownlint"),
+            targets_present=("check-fmt", "lint", "markdownlint"),
+            targets_run=("check-fmt", "lint"),
+            targets_skipped=("markdownlint",),
+            commands=(
+                _command(cmd="make check-fmt", exit_code=0, stdout="ok"),
+                _command(cmd="make lint", exit_code=2, stdout="boom\n", stderr="err\n"),
+                _command(cmd="make typecheck", exit_code=-1, stderr="killed\n"),
+                _command(cmd="make nixie", exit_code=1, stdout="  ", stderr="\t"),
+            ),
+        )
+
+        expected = "\n".join([
+            "Post-turn checks failed.",
+            "",
+            "Diff base: main (c0ffee)",
+            "",
+            "Changed files vs main: 60",
+            *(f"- {path}" for path in changed_files),
+            "",
+            "Detected change types: Code, Markdown",
+            "",
+            "Build driver: make",
+            "",
+            "Requested build targets: check-fmt lint markdownlint",
+            "Targets present: check-fmt lint markdownlint",
+            "Targets run: check-fmt lint",
+            "Targets skipped (missing): markdownlint",
+            "",
+            "Command failed (exit 2): make lint",
+            "```",
+            "boom\n\nerr",
+            "```",
+            "",
+            "Command failed (exit -1): make typecheck",
+            "```",
+            "killed",
+            "```",
+            "",
+            "Command failed (exit 1): make nixie",
+            "```",
+            "(no output captured)",
+            "```",
+            "",
+            (
+                "Fix the failures above. The checks will re-run at the end of "
+                "the next turn."
+            ),
+        ])
+
+        reason = formatting_mod.format_reason(state, report)
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
+
+    def test_sixty_one_files_render_the_cap_and_remainder(self) -> None:
+        """The changed-file list truncates at the cap with the exact remainder."""
+        changed_files = tuple(f"docs/f{index:02d}.md" for index in range(61))
+        state = HookState(
+            base_ref="main",
+            base_commit=None,
+            changed_files=changed_files,
+        )
+
+        expected = "\n".join([
+            "Post-turn checks failed.",
+            "",
+            "Diff base: main (?)",
+            "",
+            "Changed files vs main: 61",
+            *(f"- {path}" for path in changed_files[:60]),
+            "- ... (+1 more)",
+            "",
+            (
+                "Fix the failures above. The checks will re-run at the end of "
+                "the next turn."
+            ),
+        ])
+        reason = formatting_mod.format_reason(state, QualityReport())
+
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
+
+    def test_an_unknown_category_adds_no_detected_line(self) -> None:
+        """A category outside code and markdown renders no detected section."""
+        state = HookState(base_ref="main", base_commit="abc")
+        report = QualityReport(categories=frozenset({"other"}))
+
+        expected = "\n".join([
+            "Post-turn checks failed.",
+            "",
+            "Diff base: main (abc)",
+            "",
+            "Changed files vs main: 0",
+            "",
+            (
+                "Fix the failures above. The checks will re-run at the end of "
+                "the next turn."
+            ),
+        ])
+
+        reason = formatting_mod.format_reason(state, report)
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
+
+    def test_a_markdown_only_reason_names_the_markdown_label(self) -> None:
+        """A complete reason with one category renders only that label."""
+        state = HookState(base_ref="main", base_commit="abc")
+        report = QualityReport(categories=frozenset({"markdown"}))
+
+        expected = "\n".join([
+            "Post-turn checks failed.",
+            "",
+            "Diff base: main (abc)",
+            "",
+            "Changed files vs main: 0",
+            "",
+            "Detected change types: Markdown",
+            "",
+            (
+                "Fix the failures above. The checks will re-run at the end of "
+                "the next turn."
+            ),
+        ])
+
+        reason = formatting_mod.format_reason(state, report)
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
+
+    @pytest.mark.parametrize(
+        ("categories", "expected_line"),
+        [
+            (frozenset(), None),
+            (frozenset({"code"}), "Detected change types: Code"),
+            (frozenset({"markdown"}), "Detected change types: Markdown"),
+            (
+                frozenset({"code", "markdown"}),
+                "Detected change types: Code, Markdown",
+            ),
+            (frozenset({"other"}), None),
+            (frozenset({"other", "code"}), "Detected change types: Code"),
+        ],
+        ids=["none", "code", "markdown", "both", "unknown", "unknown-and-code"],
+    )
+    def test_detected_change_types_are_rendered(
+        self, categories: frozenset[str], expected_line: str | None
+    ) -> None:
+        """Only known categories contribute their exact labels."""
+        reason = formatting_mod.format_reason(
+            HookState(base_ref="main", base_commit="abc"),
+            QualityReport(categories=categories),
+        )
+
+        if expected_line is None:
+            assert "Detected change types:" not in reason, (
+                f"expected no detected line but got {reason!r}"
+            )
+        else:
+            assert expected_line in reason, (
+                f"expected {expected_line!r} but got {reason!r}"
+            )
+
+    def test_a_target_summary_only_report_is_exact(self) -> None:
+        """A report with only skipped targets adds no leading blank line."""
+        state = HookState(base_ref="main", base_commit="abc")
+        report = QualityReport(targets_skipped=("markdownlint", "nixie"))
+
+        expected = "\n".join([
+            "Post-turn checks failed.",
+            "",
+            "Diff base: main (abc)",
+            "",
+            "Changed files vs main: 0",
+            "Targets skipped (missing): markdownlint nixie",
+            "",
+            (
+                "Fix the failures above. The checks will re-run at the end of "
+                "the next turn."
+            ),
+        ])
+
+        reason = formatting_mod.format_reason(state, report)
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
+
 
 # ---------------------------------------------------------------------------
 # Skip notices
@@ -137,25 +446,17 @@ class TestLowSpaceNotice:
 
     def test_notice_names_each_volume_and_its_free_space(self) -> None:
         """Every filled volume is reported with its measured free space."""
+        data = Path("/data")
+        scratch = Path("/scratch")
         notice = formatting_mod.low_space_notice((
-            LowSpace(path=Path("/data"), free_bytes=0),
-            LowSpace(path=Path("/scratch"), free_bytes=1024),
+            LowSpace(path=data, free_bytes=0),
+            LowSpace(path=scratch, free_bytes=1024),
         ))
 
-        assert notice.startswith("quality gates skipped: "), (
-            f"expected the skip prefix but got {notice!r}"
-        )
-        data = str(Path("/data"))
-        scratch = str(Path("/scratch"))
-        assert f"{data} has 0 B free" in notice, (
-            f"expected {data}'s measured space but got {notice!r}"
-        )
-        assert f"{scratch} has 1.0 KiB free" in notice, (
-            f"expected {scratch}'s measured space but got {notice!r}"
-        )
-        assert "free disk space and re-run" in notice, (
-            f"expected the operator instruction but got {notice!r}"
-        )
+        assert notice == (
+            f"quality gates skipped: {data} has 0 B free, "
+            f"{scratch} has 1.0 KiB free; free disk space and re-run"
+        ), f"expected the exact notice but got {notice!r}"
 
     def test_a_path_with_a_newline_stays_on_one_line(self) -> None:
         """A legal newline in a path is escaped rather than splitting the notice."""
@@ -167,6 +468,18 @@ class TestLowSpaceNotice:
         assert "\n" not in notice, f"expected one line but got {notice!r}"
         assert expected in notice, (
             f"expected the escaped path in the notice but got {notice!r}"
+        )
+
+    def test_a_path_with_a_carriage_return_is_escaped(self) -> None:
+        """A carriage return in a path is escaped like the other line breaks."""
+        notice = formatting_mod.low_space_notice((
+            LowSpace(path=Path("/a\rb"), free_bytes=0),
+        ))
+
+        expected = str(Path("/a\rb")).replace("\r", "\\r")
+        assert "\r" not in notice, f"expected one line but got {notice!r}"
+        assert expected in notice, (
+            f"expected the escaped carriage return but got {notice!r}"
         )
 
     def test_a_repo_with_a_newline_stays_on_one_line(self) -> None:
@@ -195,25 +508,28 @@ class TestDiskExhaustionNotice:
 
     def test_notice_names_the_groups_and_repository(self) -> None:
         """The notice names every affected group and the repository."""
+        repo = Path("/repo")
         notice = formatting_mod.disk_exhaustion_notice(
-            repo=Path("/repo"),
+            repo=repo,
             groups=("code", "markdown"),
         )
 
-        assert notice.startswith("quality gates skipped: "), (
-            f"expected the skip prefix but got {notice!r}"
-        )
-        assert "code, markdown" in notice, (
-            f"expected both affected groups but got {notice!r}"
-        )
-        assert "/repo" in notice, f"expected the repository but got {notice!r}"
-        assert "No space left on device" in notice, (
-            f"expected the cause but got {notice!r}"
-        )
-        assert "free disk space and re-run" in notice, (
-            f"expected the operator instruction but got {notice!r}"
-        )
-        assert "\n" not in notice, f"expected one line but got {notice!r}"
+        assert notice == (
+            f"quality gates skipped: {repo} reported disk exhaustion while "
+            "running code, markdown targets (No space left on device); "
+            "free disk space and re-run"
+        ), f"expected the exact notice but got {notice!r}"
+
+    def test_notice_without_groups_names_the_enumeration(self) -> None:
+        """No affected group means the failure happened while reading targets."""
+        repo = Path("/repo")
+        notice = formatting_mod.disk_exhaustion_notice(repo=repo, groups=())
+
+        assert notice == (
+            f"quality gates skipped: {repo} reported disk exhaustion while "
+            "reading build targets (No space left on device); "
+            "free disk space and re-run"
+        ), f"expected the enumeration notice but got {notice!r}"
 
 
 class TestPreparationFailureDecision:
@@ -234,3 +550,33 @@ class TestPreparationFailureDecision:
             f"expected the preparation error but got {decision.reason!r}"
         )
         quality_builder.assert_not_called()
+
+    def test_the_preparation_reason_is_exact(self) -> None:
+        """Preparation renders the shared header and footer without quality fields."""
+        state = HookState(
+            base_ref="main",
+            base_commit="abc",
+            changed_files=("a.md",),
+        )
+        error = HookError("prepare_run_stop_checks", "git not found on PATH")
+
+        decision = formatting_mod.preparation_failure_decision(state, error)
+
+        expected = "\n".join([
+            "Post-turn checks failed.",
+            "",
+            "Error: git not found on PATH",
+            "",
+            "Diff base: main (abc)",
+            "",
+            "Changed files vs main: 1",
+            "- a.md",
+            "",
+            (
+                "Fix the failures above. The checks will re-run at the end of "
+                "the next turn."
+            ),
+        ])
+        assert decision.reason == expected, (
+            f"expected the exact preparation reason but got {decision.reason!r}"
+        )

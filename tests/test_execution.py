@@ -94,57 +94,165 @@ class TestBuildCommand:
 class TestRunBuildTargets:
     """Tests for run_build_targets()."""
 
-    def test_returns_command_result(self) -> None:
-        """Successful run -> a CommandResult dict."""
-        driver = driver_mod.BuildDriver("netsuke", "netsuke", "Netsukefile")
-        request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt", "lint"])
+    @pytest.mark.parametrize("kind", ["code", "markdown"], ids=["code", "markdown"])
+    @pytest.mark.parametrize(
+        ("driver", "resolved", "targets", "expected_cmd"),
+        [
+            pytest.param(
+                driver_mod.BuildDriver("make", "make", "Makefile"),
+                "/resolved/make",
+                ["check-fmt", "lint"],
+                ["/resolved/make", "--no-print-directory", "check-fmt", "lint"],
+                id="make",
+            ),
+            pytest.param(
+                driver_mod.BuildDriver("netsuke", "netsuke", "Netsukefile"),
+                "/resolved/netsuke",
+                ["check-fmt", "lint"],
+                ["/resolved/netsuke", "build", "check-fmt", "lint"],
+                id="netsuke",
+            ),
+        ],
+    )
+    def test_a_success_uses_the_resolved_command_exactly(  # ruff:ignore[too-many-arguments]  # one parameter per recorded result component.
+        self,
+        driver: driver_mod.BuildDriver,
+        resolved: str,
+        targets: list[str],
+        expected_cmd: list[str],
+        *,
+        kind: str,
+    ) -> None:
+        """The resolved absolute command and both streams are recorded exactly."""
+        request = exec_mod.BuildTargetRequest(driver, kind, targets)
 
-        def runner(*_args: object, **_kwargs: object) -> process_mod.LaunchedProcess:
-            """Return one prepared successful result."""
-            return _completed(0, stdout="ok\n", stderr="")
+        with (
+            mock.patch.object(exec_mod, "resolve_executable", return_value=resolved),
+            mock.patch.object(
+                exec_mod,
+                "run_bounded",
+                return_value=_completed(0, stdout="ok\n", stderr="warn\n"),
+            ) as mock_run,
+        ):
+            result = exec_mod.run_build_targets(REPO, request, 12000)
 
-        result = exec_mod.run_build_targets(REPO, request, 12000, runner=runner)
-        assert result.kind == "code", f"expected kind code but got {result.kind!r}"
-        assert result.exit_code == 0, f"expected exit_code 0 but got {result.exit_code}"
-        assert "ok" in result.stdout, (
-            f"expected stdout to contain ok but got {result.stdout!r}"
+        mock_run.assert_called_once_with(
+            expected_cmd,
+            REPO,
+            12000,
+            environ=None,
+            home=None,
         )
+        assert result == policy_mod.CommandResult(
+            kind=kind,
+            cmd=" ".join(expected_cmd),
+            exit_code=0,
+            stdout="ok\n",
+            stderr="warn\n",
+            disk_exhausted=False,
+            launched=True,
+            targets=tuple(targets),
+        ), f"expected the exact successful result but got {result!r}"
 
-    def test_passes_correct_make_command(self) -> None:
-        """Make driver -> [executable, --no-print-directory, targets...]."""
+    @pytest.mark.parametrize("kind", ["code", "markdown"], ids=["code", "markdown"])
+    def test_a_failing_command_returns_the_exact_result(self, kind: str) -> None:
+        """A non-zero child status is carried into the complete result."""
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
-        request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt", "lint"])
-        with mock.patch.object(exec_mod, "run_bounded") as mock_run:
-            mock_run.return_value = _completed(0, stdout="", stderr="")
-            exec_mod.run_build_targets(REPO, request, 12000)
-        # The launch uses the absolute path the probe resolved, so a child
-        # cannot search a different ``PATH`` than the one the probe saw.
-        mock_run.assert_called_once_with(
-            [
-                mock.ANY,
-                "--no-print-directory",
-                "check-fmt",
-                "lint",
-            ],
+        request = exec_mod.BuildTargetRequest(driver, kind, ["lint"])
+
+        with (
+            mock.patch.object(exec_mod, "resolve_executable", return_value="make"),
+            mock.patch.object(
+                exec_mod,
+                "run_bounded",
+                return_value=_completed(2, stdout="out\n", stderr="err\n"),
+            ),
+        ):
+            result = exec_mod.run_build_targets(REPO, request, 12000)
+
+        assert result == policy_mod.CommandResult(
+            kind=kind,
+            cmd="make --no-print-directory lint",
+            exit_code=2,
+            stdout="out\n",
+            stderr="err\n",
+            disk_exhausted=False,
+            launched=True,
+            targets=("lint",),
+        ), f"expected the exact failing result but got {result!r}"
+
+    def test_the_supplied_environment_and_home_reach_probe_and_runner(self) -> None:
+        """Resolution and the launch both use the invocation's environment."""
+        driver = driver_mod.BuildDriver("make", "make", "Makefile")
+        request = exec_mod.BuildTargetRequest(driver, "code", ["lint"])
+        environ = {"PATH": "/captured/bin", "HOME": "/captured/home"}
+        home = Path("/captured/home")
+
+        with (
+            mock.patch.object(
+                exec_mod, "resolve_executable", return_value="make"
+            ) as resolve,
+            mock.patch.object(exec_mod, "run_bounded") as bounded,
+        ):
+            bounded.return_value = _completed(0)
+            exec_mod.run_build_targets(REPO, request, 12000, environ=environ, home=home)
+
+        resolve.assert_called_once_with("make", environ=environ, home=home)
+        bounded.assert_called_once_with(
+            ["make", "--no-print-directory", "lint"],
             REPO,
             12000,
-            environ=None,
-            home=None,
+            environ=environ,
+            home=home,
         )
 
-    def test_passes_correct_netsuke_command(self) -> None:
-        """Netsuke driver -> [executable, build, targets...]."""
-        driver = driver_mod.BuildDriver("netsuke", "netsuke", "Netsukefile")
-        request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt", "lint"])
-        with mock.patch.object(exec_mod, "run_bounded") as mock_run:
-            mock_run.return_value = _completed(0, stdout="", stderr="")
-            exec_mod.run_build_targets(REPO, request, 12000)
-        mock_run.assert_called_once_with(
-            [mock.ANY, "build", "check-fmt", "lint"],
-            REPO,
-            12000,
-            environ=None,
-            home=None,
+    @pytest.mark.parametrize("kind", ["code", "markdown"], ids=["code", "markdown"])
+    def test_a_launch_failure_returns_the_exact_result(self, kind: str) -> None:
+        """A command that never started names its executable and keeps no output."""
+        driver = driver_mod.BuildDriver("make", "custom-make", "Makefile")
+        request = exec_mod.BuildTargetRequest(driver, kind, ["check-fmt"])
+
+        with (
+            mock.patch.object(
+                exec_mod, "resolve_executable", return_value="custom-make"
+            ),
+            mock.patch.object(
+                exec_mod, "run_bounded", side_effect=FileNotFoundError("boom")
+            ),
+        ):
+            result = exec_mod.run_build_targets(REPO, request, 12000)
+
+        assert result == policy_mod.CommandResult(
+            kind=kind,
+            cmd="custom-make --no-print-directory check-fmt",
+            exit_code=127,
+            stdout="",
+            stderr="custom-make could not be started: boom",
+            disk_exhausted=False,
+            launched=False,
+            targets=("check-fmt",),
+        ), f"expected the exact launch failure but got {result!r}"
+
+    def test_a_small_output_limit_truncates_both_streams_exactly(self) -> None:
+        """Both captured streams are bounded with the literal truncation text."""
+        driver = driver_mod.BuildDriver("make", "make", "Makefile")
+        request = exec_mod.BuildTargetRequest(driver, "code", ["lint"])
+
+        with (
+            mock.patch.object(exec_mod, "resolve_executable", return_value="make"),
+            mock.patch.object(
+                exec_mod,
+                "run_bounded",
+                return_value=_completed(2, stdout="stdout-" * 8, stderr="stderr!" * 8),
+            ),
+        ):
+            result = exec_mod.run_build_targets(REPO, request, 40)
+
+        assert result.stdout == "stdout\n... (output truncated) ...\ntdout-", (
+            f"expected the literal truncated stdout but got {result.stdout!r}"
+        )
+        assert result.stderr == "stderr\n... (output truncated) ...\ntderr!", (
+            f"expected the literal truncated stderr but got {result.stderr!r}"
         )
 
     def test_captures_stdout_and_stderr(self) -> None:
@@ -177,15 +285,24 @@ class TestRunBuildTargets:
         )
         assert "\x1b" not in result.stdout, "expected no escape bytes in stdout"
 
-    def test_empty_targets_skips_run(self) -> None:
-        """Empty target list -> skips subprocess, returns sentinel result."""
+    @pytest.mark.parametrize("kind", ["code", "markdown"], ids=["code", "markdown"])
+    def test_empty_targets_skips_run(self, kind: str) -> None:
+        """Empty target list -> skips subprocess, returns the exact sentinel."""
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
-        request = exec_mod.BuildTargetRequest(driver, "code", [])
+        request = exec_mod.BuildTargetRequest(driver, kind, [])
         with mock.patch.object(exec_mod, "run_bounded") as mock_run:
             result = exec_mod.run_build_targets(REPO, request, 12000)
         mock_run.assert_not_called()
-        assert result.exit_code == 0, f"expected exit_code 0 but got {result.exit_code}"
-        assert result.cmd == "", f"expected empty cmd but got {result.cmd!r}"
+        assert result == policy_mod.CommandResult(
+            kind=kind,
+            cmd="",
+            exit_code=0,
+            stdout="",
+            stderr="",
+            disk_exhausted=False,
+            launched=False,
+            targets=(),
+        ), f"expected the exact empty-target sentinel but got {result!r}"
 
     @pytest.mark.parametrize(
         "launch_error",
@@ -220,7 +337,8 @@ class TestRunBuildTargets:
             "is not reported as a run target"
         )
 
-    def test_an_unresolvable_executable_is_a_launch_failure(self) -> None:
+    @pytest.mark.parametrize("kind", ["code", "markdown"], ids=["code", "markdown"])
+    def test_an_unresolvable_executable_is_a_launch_failure(self, kind: str) -> None:
         """Resolution that fails after the probe agreed never falls back.
 
         Passing a bare name on would let Windows resolve it against the
@@ -228,7 +346,7 @@ class TestRunBuildTargets:
         to prevent.
         """
         driver = driver_mod.BuildDriver("make", "make", "Makefile")
-        request = exec_mod.BuildTargetRequest(driver, "code", ["check-fmt"])
+        request = exec_mod.BuildTargetRequest(driver, kind, ["check-fmt"])
         with (
             mock.patch.object(exec_mod, "resolve_executable", return_value=None),
             mock.patch.object(exec_mod, "run_bounded") as mock_run,
@@ -236,10 +354,16 @@ class TestRunBuildTargets:
             result = exec_mod.run_build_targets(REPO, request, 12000)
 
         mock_run.assert_not_called()
-        launch_failure_exit = 127
-        assert result.launched is False
-        assert result.exit_code == launch_failure_exit
-        assert "could not be started" in result.stderr
+        assert result == policy_mod.CommandResult(
+            kind=kind,
+            cmd="",
+            exit_code=127,
+            stdout="",
+            stderr="make could not be started",
+            disk_exhausted=False,
+            launched=False,
+            targets=("check-fmt",),
+        ), f"expected the exact resolution failure but got {result!r}"
 
     def test_a_child_that_exits_127_is_still_launched(self) -> None:
         """Exit code 127 alone does not mean the executable was missing."""
@@ -1028,6 +1152,23 @@ class TestTargetsForCategories:
             f"expected only code targets but got {result!r}"
         )
 
+    @pytest.mark.parametrize(
+        "include",
+        [{"markdown"}, {"unknown", "markdown"}],
+        ids=["markdown-only", "unknown-plus-markdown"],
+    )
+    def test_an_excluded_category_does_not_stop_markdown_targets(
+        self, include: set[str]
+    ) -> None:
+        """Excluding code skips that category without ending the loop."""
+        result = policy_mod.targets_for_categories(
+            {"code", "markdown"}, include=include
+        )
+
+        assert result == ["markdownlint", "nixie"], (
+            f"expected the markdown targets for {include!r} but got {result!r}"
+        )
+
     def test_select_targets_filters_missing_targets(self) -> None:
         """Check targets missing from the available set are dropped."""
         result = policy_mod.select_targets(
@@ -1082,44 +1223,54 @@ class TestDetectCategories:
 # ---------------------------------------------------------------------------
 
 
+#: A distinct-character string whose boundary slices are readable literals.
+_TRUNCATE_TEXT = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+
 class TestTruncate:
     """Tests for truncate()."""
+
+    @pytest.mark.parametrize(
+        ("limit", "expected"),
+        [
+            (-1, ""),
+            (0, ""),
+            (1, "a"),
+            (27, "abcdefghijklmnopqrstuvwxyzA"),
+            (28, "abcdefghijklmnopqrstuvwxyzAB"),
+            (29, "\n... (output truncated) ...\n9"),
+            (31, "a\n... (output truncated) ...\n89"),
+            (40, "abcdef\n... (output truncated) ...\n456789"),
+            (61, "abcdefghijklmnop\n... (output truncated) ...\nTUVWXYZ0123456789"),
+            (62, _TRUNCATE_TEXT),
+        ],
+        ids=[
+            "negative",
+            "zero",
+            "one",
+            "marker-minus-one",
+            "marker-length",
+            "marker-plus-one",
+            "marker-plus-three",
+            "head-and-tail",
+            "one-short-of-length",
+            "exact-length",
+        ],
+    )
+    def test_each_boundary_returns_the_literal_text(
+        self, limit: int, expected: str
+    ) -> None:
+        """Each limit keeps exactly the documented characters."""
+        result = exec_mod.truncate(_TRUNCATE_TEXT, limit)
+
+        assert result == expected, (
+            f"expected {expected!r} for limit {limit} but got {result!r}"
+        )
 
     def test_input_shorter_than_max(self) -> None:
         """Check input shorter than the limit is returned unchanged."""
         result = exec_mod.truncate("hello", 10)
         assert result == "hello", f"expected unchanged 'hello' but got {result!r}"
-
-    def test_input_exactly_max(self) -> None:
-        """Check input exactly at the limit is returned unchanged."""
-        result = exec_mod.truncate("hello", 5)
-        assert result == "hello", f"expected unchanged 'hello' but got {result!r}"
-
-    def test_input_longer_than_max(self) -> None:
-        """Check long input is cut to the limit around a truncation marker.
-
-        The head and tail of the input are kept on either side of the marker.
-        """
-        max_chars = 40
-        s = "hello world " * 10
-        result = exec_mod.truncate(s, max_chars)
-        assert len(result) == max_chars, (
-            f"expected {max_chars} characters but got {len(result)} ({result!r})"
-        )
-        marker = "\n... (output truncated) ...\n"
-        assert marker in result, (
-            f"expected truncation marker in result but got {result!r}"
-        )
-        remaining = max_chars - len(marker)
-        head = remaining // 2
-        tail = remaining - head
-        expected = s[:head] + marker + s[-tail:]
-        assert result == expected, f"expected {expected!r} but got {result!r}"
-
-    def test_max_zero_returns_empty(self) -> None:
-        """Check a zero limit returns an empty string."""
-        result = exec_mod.truncate("hello", 0)
-        assert result == "", f"expected empty string for max_chars=0 but got {result!r}"
 
 
 # ---------------------------------------------------------------------------
