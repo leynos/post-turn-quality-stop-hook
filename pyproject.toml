@@ -152,9 +152,13 @@ pytest_add_cli_args = [
   "--deselect=tests/test_pipeline.py::TestUpstreamPortBoundary::test_only_the_refresh_command_reads_the_port",
   "--deselect=tests/test_capture.py::TestCapturedRun::test_repeated_strong_evidence_stays_bounded",
   "--deselect=tests/test_capture.py::TestCapturedRun::test_peak_allocation_stays_far_below_the_streamed_output",
-  # Each signal test starts a hook child and waits 30 s for its first
-  # record; the instrumented import can exceed that budget.
-  "--ignore=tests/test_decision_log_signals.py",
+  # These signal tests start a hook child and wait 30 s for its first
+  # record; the instrumented import can exceed that budget. The module's
+  # child-free unit tests stay in the run.
+  "--deselect=tests/test_decision_log_signals.py::TestSignals::test_sigkill_leaves_start_and_stage_without_finish",
+  "--deselect=tests/test_decision_log_signals.py::TestSignals::test_sigterm_mid_stage_records_interrupted",
+  "--deselect=tests/test_decision_log_signals.py::TestSignals::test_sigkill_during_a_command_leaves_no_finish",
+  "--deselect=tests/test_decision_log_signals.py::TestSignals::test_sigterm_during_a_command_records_interrupted",
   # The decision-log boundary test imports the trampolined package in a
   # fresh interpreter, which loads subprocess through the trampoline.
   "--deselect=tests/test_decision_log_boundaries.py::test_the_domain_modules_import_without_adapters",
