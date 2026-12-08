@@ -175,11 +175,21 @@ class TestResolveExecutable:
         ids=["absolute", "relative"],
     )
     def test_resolution_returns_the_absolute_found_path(
-        self, tmp_path: Path, answer: str
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        answer: str,
     ) -> None:
-        """A found executable is returned as an absolute path, not a marker."""
+        """A found executable is made absolute against its own location."""
         tool = tmp_path / "git"
-        found = str(tool) if answer == "absolute" else "nested/git"
+        if answer == "absolute":
+            found = str(tool)
+            expected = str(tool)
+        else:
+            monkeypatch.chdir(tmp_path)
+            found = "nested/git"
+            expected = str(tool.parent / "nested" / "git")
 
         with (
             mock.patch.object(
@@ -188,11 +198,10 @@ class TestResolveExecutable:
                 return_value={"PATH": str(tmp_path)},
             ),
             mock.patch.object(process_mod, "_which_in", return_value=found),
-            mock.patch.object(process_mod.Path, "absolute", return_value=tool),
         ):
             resolved = process_mod.resolve_executable("git")
 
-        assert resolved == str(tool), (
+        assert resolved == expected, (
             f"expected the resolved absolute path but got {resolved!r}"
         )
 
