@@ -1719,6 +1719,50 @@ passed. Ordinary test runs may still use `-n auto`.
 Review an `.ambr` diff as a user-facing output change, not as incidental test
 churn. Commit `tests/__snapshots__/` with the test change that produced it.
 
+### Mutation-testing harness
+
+`make` does not run mutation testing. The scheduled
+`.github/workflows/mutation-testing.yml` dispatches the shared-actions mutmut
+workflow, which scopes a scheduled run to the modules changed in the preceding
+25 hours and skips when none changed; a manual dispatch mutates every
+configured source. A full local run over every configured source can be started
+with:
+
+```bash
+uv run --with mutmut==3.6.0 mutmut run --max-children 3
+```
+
+This command selects all configured sources and limits the worker count to
+three; it is not a reproduction of the scheduled scope.
+
+The run copies the package into `mutants/` and instruments every mutated call
+with mutmut's trampoline. Tests that cannot hold under that instrumentation are
+excluded from mutation runs only. `[tool.mutmut]` deselects the allocation
+measurements, the fixed-name import-boundary, source-inspection and signal
+checks, and the long-running driver scale tests, while
+`tests/mutmut_support.py` lets a test detect the trampoline import in the
+copied package and skip itself. Those tests measure a fresh interpreter's
+imports, measure `tracemalloc` allocation, flood tens of thousands of lines, or
+depend on the order of recorded port calls; they would be wrong or far too slow
+once every call is trampolined. The normal suite still runs them; only a
+mutation run excludes them, so their coverage is absent from the mutation
+result.
+
+`[tool.mutmut]` in `pyproject.toml` records the harness adjustments: `scripts/`
+is copied as a directory because mutmut 3.6 copies a listed file without
+creating its parent, and `pytest_add_cli_args` raises the per-test timeout for
+the instrumented suite and deselects the fixed-name cases listed above.
+Separately, `testpaths` under `[tool.pytest.ini_options]` keeps `make test`
+from collecting the generated sandbox. `tests/conftest.py` pins mutmut's source
+paths to absolute paths because the trampoline re-resolves them on every stats
+call, which a test that changes the working directory would otherwise break.
+
+The run is informational: a surviving mutant may be equivalent, expose a gap in
+the normal suite, or be detected by a test excluded from the mutation run.
+Consult the complete exclusion sources before adding a test: the `--deselect`
+and `--ignore` entries under `[tool.mutmut]` in `pyproject.toml`, which include
+six whole hook suites, and the `MUTMUT_INSTRUMENTED` skip markers in the tests.
+
 ### Workflow pins and Dependabot
 
 Dependabot owns the upgrade of GitHub Actions and reusable workflows, including

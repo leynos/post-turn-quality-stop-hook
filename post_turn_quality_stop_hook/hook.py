@@ -6,7 +6,8 @@ parses environment variables, and delegates to the full quality-gate
 pipeline in `post_turn_quality_stop_hook.pipeline`.
 
 Behaviour knobs (env vars):
-- ``POST_TURN_ALWAYS_FETCH`` — always fetch ``origin/main``.
+- ``POST_TURN_ALWAYS_FETCH`` — always fetch the base ref's tracking
+  branch under the primary remote.
 - ``POST_TURN_BASE_REF`` — override the base ref for diffing.
 - ``POST_TURN_MAX_OUTPUT_CHARS`` — truncate per-command output.
 - ``POST_TURN_COMPUSH`` — block if local work is unpublished.
@@ -100,25 +101,6 @@ from post_turn_quality_stop_hook.streak_store import (
     state_root,
 )
 
-# !/usr/bin/env python3
-"""Claude Code Stop-hook quality gate — CLI entry point.
-parses environment variables, and delegates to the full quality-gate
-pipeline in `post_turn_quality_stop_hook.pipeline`.
-Behaviour knobs (env vars):
-- ``POST_TURN_ALWAYS_FETCH`` — always fetch ``origin/main``.
-- ``POST_TURN_BASE_REF`` — override the base ref for diffing.
-- ``POST_TURN_MAX_OUTPUT_CHARS`` — truncate per-command output.
-- ``POST_TURN_COMPUSH`` — block if local work is unpublished.
-- ``POST_TURN_BUILD_DRIVER`` — select the build driver: ``auto``
-  (default), ``netsuke``, or ``make``. When ``netsuke`` is selected
-  the hook invokes Netsuke build steps instead of Makefile targets.
-- ``POST_TURN_LOG`` — enable or disable the durable decision log.
-- ``POST_TURN_LOG_RETENTION_DAYS`` — days of daily log files to keep.
-Examples
---------
-Run the hook manually with a default environment:
-    POST_TURN_ALWAYS_FETCH=1 post-turn-quality-stop-hook < /dev/null
-"""
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 

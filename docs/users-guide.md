@@ -366,15 +366,24 @@ remote exists and that the matching local remote-tracking ref is available.
 
 The primary remote is selected in this order:
 
-1. The configured `primary_remote`, when set and present.
-2. `origin`, when present.
-3. The lexicographically first configured remote.
-4. No primary remote.
+1. The configured `primary_remote`, when it names a configured remote.
+2. When `primary_remote` is unset, `origin`, when present.
+3. When `primary_remote` is unset and `origin` is absent, the
+   lexicographically first configured remote.
+4. No primary remote, when the configured name is absent or no remote exists.
 
-The hook fetches the configured base ref only when the ref is missing. Set
-`POST_TURN_ALWAYS_FETCH=1` to fetch every time before checking quality gates.
-PR-base checks fetch their base branch when they have enough GitHub information
-to evaluate the gate.
+An empty configured `primary_remote` is treated as unset, so the automatic
+steps apply.
+
+The hook fetches the tracking ref of the configured base ref only when it is
+missing. Set `POST_TURN_ALWAYS_FETCH=1` to fetch a matching tracking ref on
+every run. A forced fetch does not fall back to a cached ref: when the remote
+is unreachable, the hook stops before the quality checks, so unset the variable
+when the remote may be unavailable. A base ref outside the primary remote is
+only verified, never fetched. When the selection above finds no primary remote,
+the fetch check still falls back to `origin`, so an `origin/<branch>` base ref
+may be fetched. PR-base checks fetch their base branch when they have enough
+GitHub information to evaluate the gate.
 
 Changed files are collected from three sources:
 
@@ -771,7 +780,7 @@ protected_branches = ["main", "stable"]
 
 | Variable                       | Default       | Effect                                                            |
 | ------------------------------ | ------------- | ----------------------------------------------------------------- |
-| `POST_TURN_ALWAYS_FETCH`       | unset         | Fetch the base ref before every quality check when truthy.        |
+| `POST_TURN_ALWAYS_FETCH`       | unset         | Refresh matching `<primary_remote>/` refs; verify others.         |
 | `POST_TURN_BASE_REF`           | `origin/main` | Base ref used for merge-base and changed-file detection.          |
 | `POST_TURN_BUILD_DRIVER`       | `auto`        | Select `auto`, `netsuke`, or `make`.                              |
 | `POST_TURN_COMPUSH`            | ignored       | Legacy no-op; use configuration gate toggles.                     |

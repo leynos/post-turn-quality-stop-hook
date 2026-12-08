@@ -20,6 +20,7 @@ from branch_support import (
     gate_ports,
     pull_request,
 )
+from mutmut_support import MUTMUT_INSTRUMENTED
 from observer_support import RecordingObserver as _RecordingObserver
 from observer_support import no_warnings as _no_warnings
 from pr_rebase_support import facts as _facts
@@ -339,6 +340,10 @@ class TestPrRebaseGate:
             ),
         ],
         ids=["unreadable-branch", "unreadable-url", "missing-pull-request"],
+    )
+    @pytest.mark.skipif(
+        MUTMUT_INSTRUMENTED,
+        reason="instrumented call recording makes the port log order-dependent",
     )
     def test_an_undetermined_lookup_input_is_a_skip(
         self,
