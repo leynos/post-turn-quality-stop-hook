@@ -366,10 +366,11 @@ remote exists and that the matching local remote-tracking ref is available.
 
 The primary remote is selected in this order:
 
-1. The configured `primary_remote`, when set and present.
-2. `origin`, when present.
-3. The lexicographically first configured remote.
-4. No primary remote.
+1. The configured `primary_remote`, when it names a configured remote.
+2. When `primary_remote` is unset, `origin`, when present.
+3. When `primary_remote` is unset and `origin` is absent, the
+   lexicographically first configured remote.
+4. No primary remote, when the configured name is absent or no remote exists.
 
 The hook fetches the tracking ref of the configured base ref only when it is
 missing. Set `POST_TURN_ALWAYS_FETCH=1` to fetch a matching tracking ref on

@@ -1750,9 +1750,9 @@ from collecting the generated sandbox. `tests/conftest.py` pins mutmut's source
 paths to absolute paths because the trampoline re-resolves them on every stats
 call, which a test that changes the working directory would otherwise break.
 
-The run is informational: a survivor is either a normal-suite test gap or an
-equivalent mutant, and a test excluded from the mutation run may still detect
-the change, so consult the exclusion list before adding a test.
+The run is informational: a surviving mutant may be equivalent, expose a gap in
+the normal suite, or be detected by a test excluded from the mutation run.
+Consult the exclusion list before adding a test.
 
 ### Workflow pins and Dependabot
 
