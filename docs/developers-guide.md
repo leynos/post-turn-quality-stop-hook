@@ -1640,6 +1640,12 @@ records.
 `tests/git_assertions.py` holds the shared exact-failure assertion used by the
 Git plumbing tests: it mocks `git_mod.run`, invokes the query callable, and
 checks the reported `HookError` operation and message.
+
+`tests/hook_support.py` holds the shared end-to-end repository builders and
+subprocess helpers. Its `_chdir_with_package_stub` helper creates the stand-in
+`post_turn_quality_stop_hook` directory that mutmut's source-path resolution
+needs, so a test that changes directory must use it rather than calling
+`monkeypatch.chdir` where the new directory lacks the package.
 `tests/process_support.py` holds the environment-replacement helper used by the
 subprocess tests; it keeps `MUTANT_UNDER_TEST` visible so mutation runs still
 associate the exercised function with its test. `tests/branch_gate_support.py`
@@ -1649,21 +1655,38 @@ patches used by the gate tests, so each test states only the path it exercises.
 ### Mutation testing
 
 Mutation testing is a scheduled informational gate, not part of `make test`.
-The workflow runs mutmut 3.6.0 with Python 3.14. `[tool.mutmut]` in
-`pyproject.toml` names the mutable source, the test selection, and the files
-mutmut copies into its sandbox. The sandbox needs `docs/templates/`, `scripts/`
-and `Makefile`; naming the `scripts/` directory rather than a file inside it is
-required because mutmut copies a file without creating its parent directory.
+The workflow runs mutmut 3.6.0 with Python 3.14. A targeted local run uses the
+same tooling:
+
+```bash
+uv run --python 3.14 --with mutmut==3.6.0 mutmut run \
+  'post_turn_quality_stop_hook.hook.*' \
+  'post_turn_quality_stop_hook.config.*'
+```
+
+`[tool.mutmut]` in `pyproject.toml` names the mutable source, the test
+selection, and the files mutmut copies into its sandbox. The sandbox needs
+`docs/templates/`, `scripts/` and `Makefile`; naming the `scripts/` directory
+rather than a file inside it is required because mutmut copies a file without
+creating its parent directory.
 
 Mutation runs start pytest with extra arguments. Tests that instrumentation
 invalidates are deselected or ignored for those runs only: fresh-interpreter
 import boundary tests, one source-inspection test, allocation measurements with
-fixed child timeouts, and the hook end-to-end suites that spawn instrumented
-hook subprocesses. The run also gets a 600-second timeout because the stats
-trampoline resolves source paths and records a hit on every call.
+fixed child timeouts, signal tests with fixed startup waits, and the hook
+end-to-end suites that spawn instrumented hook subprocesses. The run also gets
+a 600-second timeout because the stats trampoline resolves source paths and
+records a hit on every call. These exclusions do not change `make test` or any
+other gate; record beside each one which instrumentation behaviour decides the
+assertion.
 
 `testpaths = ["tests"]` keeps a generated `mutants/` sandbox out of an ordinary
 pytest collection, so a completed mutation run cannot poison `make test`.
+
+A test that changes directory must use `_chdir_with_package_stub` from
+`tests/hook_support.py`. Mutmut resolves its relative source paths against the
+current working directory, so a directory without a
+`post_turn_quality_stop_hook` entry makes the trampoline fail.
 
 Add tests at the same behavioural level as the change. For example, target
 selection changes should exercise the relevant quality unit and

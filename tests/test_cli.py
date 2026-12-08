@@ -6,6 +6,8 @@ import contextlib
 import datetime as dt
 import inspect
 import io
+import json
+import operator
 import os
 import typing as typ
 from pathlib import Path
@@ -13,6 +15,9 @@ from unittest import mock
 
 import pytest
 from decision_log_support import _finish_record, _read_records
+from hook_support import _chdir_with_package_stub
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from post_turn_quality_stop_hook import disk_probe as probe_mod
 from post_turn_quality_stop_hook import hook
@@ -30,24 +35,12 @@ DEFAULT_MAX_OUT = 12000
 OVERRIDDEN_MAX_OUT = 500
 # Threshold used to prove that the free-space floor is read from the mapping.
 OVERRIDDEN_MIN_FREE_MB = 250
+#: Exit code the stubbed pipeline returns to prove ``main`` forwards it.
+PIPELINE_EXIT_CODE = 17
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _chdir_with_package_stub(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
-    """Change directory to ``target``, creating a stand-in package dir.
-
-    mutmut's trampoline resolves the configured ``source_paths`` relative
-    to the current working directory with ``strict=True``, so mutation
-    runs crash in any test that changes directory to a location without a
-    ``post_turn_quality_stop_hook`` entry. The empty stand-in directory
-    keeps that resolution valid without affecting the behaviour under
-    test.
-    """
-    (target / "post_turn_quality_stop_hook").mkdir(exist_ok=True)
-    monkeypatch.chdir(target)
 
 
 class _JumpingClock:
@@ -141,6 +134,41 @@ class TestParseMaxOutput:
         expected = 42
         assert result == expected, f"expected default {expected} but got {result!r}"
 
+    @pytest.mark.parametrize(
+        "value",
+        ["not-a-number", "-1", "", None],
+        ids=["non-integer", "negative", "empty", "none"],
+    )
+    def test_the_implicit_default_is_the_documented_limit(self, value: object) -> None:
+        """A caller that supplies no default gets the documented 12000 cap.
+
+        The parameter default is the only thing that decides the cap for an
+        unparsable value, so the call deliberately omits the argument.
+        ``None`` is included because the parser catches ``TypeError`` as well
+        as ``ValueError``.
+        """
+        result = hook.parse_max_output(typ.cast("str", value))
+
+        assert result == DEFAULT_MAX_OUT, (
+            f"expected the implicit default {DEFAULT_MAX_OUT} but got {result!r}"
+        )
+
+
+@given(st.text(alphabet="abcdefghijklmnopqrstuvwxyz +-._", max_size=20))
+@settings(max_examples=50, deadline=None)
+def test_unparsable_output_limits_use_the_documented_default(value: str) -> None:
+    """Text with no digits can never parse as a non-negative integer."""
+    assert hook.parse_max_output(value) == DEFAULT_MAX_OUT, (
+        f"expected the default for {value!r}"
+    )
+
+
+@given(st.integers(min_value=0, max_value=10**9))
+@settings(max_examples=50, deadline=None)
+def test_non_negative_output_limits_round_trip(value: int) -> None:
+    """A non-negative integer string parses back to the same value."""
+    assert hook.parse_max_output(str(value)) == value, f"expected {value} to round-trip"
+
 
 # ---------------------------------------------------------------------------
 # parse_hook_input
@@ -169,6 +197,84 @@ class TestParseHookInput:
         with mock.patch("sys.stdin", io.StringIO("not json")):
             result = hook.parse_hook_input()
         assert result == {}, f"expected empty dict for invalid json but got {result!r}"
+
+    @pytest.mark.parametrize(
+        ("payload", "expected"),
+        [
+            (
+                {"project_dir": "/some/project"},
+                {"project_dir": "/some/project"},
+            ),
+            (
+                {"cwd": "/some/cwd", "project_dir": "/some/project"},
+                {"cwd": "/some/cwd", "project_dir": "/some/project"},
+            ),
+            (
+                {
+                    "cwd": "/c",
+                    "project_dir": "/p",
+                    "session_id": "session-1",
+                    "transcript_path": "/logs/transcript.jsonl",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": True,
+                },
+                {
+                    "cwd": "/c",
+                    "project_dir": "/p",
+                    "session_id": "session-1",
+                    "transcript_path": "/logs/transcript.jsonl",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": True,
+                },
+            ),
+        ],
+        ids=["project-dir-only", "cwd-and-project-dir", "every-documented-field"],
+    )
+    def test_documented_fields_are_copied(
+        self, payload: dict[str, object], expected: dict[str, object]
+    ) -> None:
+        """Each documented hook-input field is read under its exact key."""
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(payload))):
+            result = hook.parse_hook_input()
+
+        assert result == expected, f"expected {expected!r} but got {result!r}"
+
+    @pytest.mark.parametrize(
+        ("payload", "expected"),
+        [
+            (
+                {
+                    "cwd": 123,
+                    "project_dir": None,
+                    "session_id": ["session-1"],
+                    "transcript_path": {"path": "/logs"},
+                    "hook_event_name": False,
+                    "stop_hook_active": "yes",
+                    "unknown": "ignored",
+                },
+                {},
+            ),
+            (
+                {
+                    "cwd": "/c",
+                    "project_dir": 7,
+                    "session_id": "session-1",
+                    "hook_event_name": None,
+                    "stop_hook_active": False,
+                },
+                {"cwd": "/c", "session_id": "session-1", "stop_hook_active": False},
+            ),
+        ],
+        ids=["all-values-of-the-wrong-type", "only-string-and-boolean-values"],
+    )
+    def test_values_of_the_wrong_type_are_dropped(
+        self, payload: dict[str, object], expected: dict[str, object]
+    ) -> None:
+        """Non-string values and unknown keys never reach the typed input."""
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(payload))):
+            result = hook.parse_hook_input()
+
+        assert result == expected, f"expected {expected!r} but got {result!r}"
 
 
 # ---------------------------------------------------------------------------
@@ -421,7 +527,8 @@ class TestParseEnvInjection:
 
     def test_empty_mapping_uses_defaults(self) -> None:
         """An isolated empty mapping never observes the process environment."""
-        base_ref, options = hook.parse_env(environ={})
+        snapshot: dict[str, str] = {}
+        base_ref, options = hook.parse_env(environ=snapshot)
 
         assert base_ref == "origin/main", f"expected origin/main but got {base_ref!r}"
         assert options.always_fetch is False, (
@@ -443,9 +550,92 @@ class TestParseEnvInjection:
             f"expected min_free_mb {DEFAULT_MIN_FREE_MB} but got "
             f"{options.min_free_mb!r}"
         )
+        assert options.build_temp_dir is None, (
+            f"expected no TMPDIR build directory but got {options.build_temp_dir!r}"
+        )
         assert options.temp_dirs == (), (
             f"expected no temporary candidates for an isolated mapping but got "
             f"{options.temp_dirs!r}"
+        )
+        assert options.environ is snapshot, (
+            "the options must keep the exact mapping the caller supplied"
+        )
+
+    @pytest.mark.parametrize(
+        ("variable", "value", "read", "expected"),
+        [
+            (
+                "POST_TURN_BASE_REF",
+                "upstream/release",
+                operator.itemgetter(0),
+                "upstream/release",
+            ),
+            (
+                "POST_TURN_ALWAYS_FETCH",
+                "true",
+                lambda parsed: parsed[1].always_fetch,
+                True,
+            ),
+            (
+                "POST_TURN_MAX_OUTPUT_CHARS",
+                "321",
+                lambda parsed: parsed[1].max_out,
+                321,
+            ),
+            (
+                "POST_TURN_BUILD_DRIVER",
+                "make",
+                lambda parsed: parsed[1].build_driver,
+                "make",
+            ),
+            (
+                "POST_TURN_NETSUKE_BIN",
+                "/opt/bin/netsuke",
+                lambda parsed: parsed[1].netsuke_bin,
+                "/opt/bin/netsuke",
+            ),
+            (
+                "POST_TURN_MAKE_BIN",
+                "/opt/bin/make",
+                lambda parsed: parsed[1].make_bin,
+                "/opt/bin/make",
+            ),
+            (
+                "POST_TURN_MIN_FREE_MB",
+                "77",
+                lambda parsed: parsed[1].min_free_mb,
+                77,
+            ),
+            (
+                "TMPDIR",
+                "/scratch",
+                lambda parsed: parsed[1].build_temp_dir,
+                Path("/scratch"),
+            ),
+        ],
+        ids=[
+            "base-ref",
+            "always-fetch",
+            "max-output-chars",
+            "build-driver",
+            "netsuke-bin",
+            "make-bin",
+            "min-free-mb",
+            "tmpdir",
+        ],
+    )
+    def test_each_documented_variable_overrides_its_setting(
+        self,
+        variable: str,
+        value: str,
+        read: typ.Callable[[tuple[str, StopCheckOptions]], object],
+        expected: object,
+    ) -> None:
+        """Every knob is read from the environment under its documented name."""
+        parsed = hook.parse_env(environ={variable: value})
+
+        assert read(parsed) == expected, (
+            f"expected {expected!r} from {variable} but got {read(parsed)!r}"
         )
 
     @pytest.mark.parametrize(
@@ -614,6 +804,28 @@ class TestParseEnvInjection:
             f"expected no temporary candidates but got {options.temp_dirs!r}"
         )
 
+    def test_a_one_mebibyte_threshold_still_resolves_temporary_directories(
+        self,
+    ) -> None:
+        """Only zero disables the probe; the smallest positive floor keeps it.
+
+        A ``> 1`` comparison would treat a one-mebibyte floor as disabled,
+        silently skipping the volume check the caller asked for.
+        """
+        _base, options = hook.parse_env(
+            environ={
+                "POST_TURN_MIN_FREE_MB": "1",
+                "CLAUDE_CODE_TMPDIR": "/claude/tmp",
+            }
+        )
+
+        assert options.min_free_mb == 1, (
+            f"expected the one-mebibyte floor but got {options.min_free_mb!r}"
+        )
+        assert options.temp_dirs == (Path("/claude/tmp"),), (
+            f"expected the temporary candidates but got {options.temp_dirs!r}"
+        )
+
     def test_config_can_be_passed_positionally_or_by_keyword(self) -> None:
         """Both supported config call forms retain the supplied Config."""
         config = Config(gate_pr_rebase=False)
@@ -645,11 +857,88 @@ class TestParseCliArgs:
         assert isinstance(options, hook.CliOptions)
         assert options.config == config_path
 
-    def test_invalid_argument_returns_config_error(self) -> None:
-        """Check an unknown argument yields a ConfigError rather than raising."""
-        result = hook.parse_cli_args(["--unknown"])
-        assert not isinstance(result, hook.CliOptions)
-        assert "Invalid command line" in str(result)
+    @pytest.mark.parametrize(
+        "argv",
+        [["--unknown"], ["--config"]],
+        ids=["unknown-option", "missing-option-value"],
+    )
+    def test_invalid_arguments_return_a_config_error_without_output(
+        self, argv: list[str], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A bad command line is reported, not printed, and never exits.
+
+        Cyclopts can print its own error and exit the process; the hook parses
+        with both behaviours disabled so it can answer with a hook payload
+        instead. Asserting the streams are empty is what pins those flags.
+        """
+        result = hook.parse_cli_args(argv)
+        captured = capsys.readouterr()
+
+        assert isinstance(result, hook.ConfigError), (
+            f"expected a ConfigError but got {result!r}"
+        )
+        assert str(result).startswith("Invalid command line: "), (
+            f"expected the stable error prefix but got {str(result)!r}"
+        )
+        assert captured.out == "", f"Cyclopts wrote to stdout: {captured.out!r}"
+        assert captured.err == "", f"Cyclopts wrote to stderr: {captured.err!r}"
+
+
+class TestBaseRefFromEnv:
+    """Tests for the base-ref helper used by the decision log."""
+
+    def test_defaults_to_origin_main(self) -> None:
+        """An empty snapshot uses the documented default base ref."""
+        assert hook._base_ref_from_env({}) == "origin/main"
+
+    def test_reads_the_configured_ref(self) -> None:
+        """The snapshot's value wins over the default."""
+        base_ref = hook._base_ref_from_env({"POST_TURN_BASE_REF": "upstream/release"})
+
+        assert base_ref == "upstream/release", (
+            f"expected the configured ref but got {base_ref!r}"
+        )
+
+
+class TestLoadRuntimeConfig:
+    """Tests for repository discovery and snapshot forwarding."""
+
+    def test_it_discovers_the_repository_from_the_start_directory(
+        self, tmp_path: Path
+    ) -> None:
+        """The start directory, not the process cwd, seeds discovery."""
+        with mock.patch.object(
+            hook,
+            "repo_root",
+            return_value=(None, HookError("repo_root", "not a git repository")),
+        ) as repo_root:
+            result = hook.load_runtime_config(tmp_path, environ={}, home=tmp_path)
+
+        assert result == hook.CONFIG_NOT_LOADED, (
+            f"expected the not-loaded marker but got {result!r}"
+        )
+        repo_root.assert_called_once_with(tmp_path)
+
+    def test_it_forwards_the_captured_snapshot_to_the_loader(
+        self, tmp_path: Path
+    ) -> None:
+        """The override and the startup snapshot reach load_config unchanged."""
+        repository = tmp_path / "repo"
+        override = tmp_path / "override.toml"
+        environ = {"XDG_CONFIG_HOME": str(tmp_path / "captured")}
+        home = tmp_path / "home"
+        with (
+            mock.patch.object(hook, "repo_root", return_value=(repository, None)),
+            mock.patch.object(hook, "load_config", return_value=Config()) as load,
+        ):
+            result = hook.load_runtime_config(
+                tmp_path, override=override, environ=environ, home=home
+            )
+
+        assert isinstance(result, Config), f"expected a Config but got {result!r}"
+        load.assert_called_once_with(
+            repository, override=override, environ=environ, home=home
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -823,29 +1112,193 @@ class TestMain:
         read.
         """
         _chdir_with_package_stub(monkeypatch, tmp_path)
+        monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+        monkeypatch.delenv("POST_TURN_BASE_REF", raising=False)
         state_home = tmp_path / "xdg-state"
         stdin = mock.Mock(wraps=io.StringIO("{}"))
         with (
             mock.patch("sys.argv", ["post-turn-quality-stop-hook", "--unknown"]),
             mock.patch("sys.stdin", stdin),
+            # The breaker probes the state directory for safety, which asks
+            # Git for the repository root. Disabling the store isolates the
+            # early path's own claim: it performs no repository discovery.
+            mock.patch.object(hook, "_breaker_store", return_value=None),
+            mock.patch.object(hook, "repo_root") as repo_root,
+            mock.patch.object(hook, "load_runtime_config") as load_config,
             mock.patch.object(hook, "run_stop_checks") as mock_run,
         ):
             rc = hook.main()
 
-        payload = capsys.readouterr().out
+        captured = capsys.readouterr()
+        lines = captured.out.splitlines()
         assert rc == 0
-        assert "Invalid command line" in payload
+        assert len(lines) == 1, f"expected one JSON line but got {captured.out!r}"
+        payload = json.loads(lines[0])
+        assert set(payload) == {"decision", "reason"}, (
+            f"the payload keys must be exactly decision and reason, got {payload!r}"
+        )
+        assert payload["decision"] == "block"
+        assert payload["reason"].startswith("Invalid command line: "), (
+            f"expected the stable error prefix but got {payload['reason']!r}"
+        )
+        assert captured.out == json.dumps(payload) + "\n", (
+            f"expected one newline-terminated JSON document but got {captured.out!r}"
+        )
+        assert captured.err == "", (
+            f"the invalid command line must not print usage errors: {captured.err!r}"
+        )
         mock_run.assert_not_called()
+        repo_root.assert_not_called()
+        load_config.assert_not_called()
         assert not stdin.read.called, "the payload must not be read on this path"
         # The shared helper fails unless the run wrote exactly one finish
         # record, so a regression that appends both a block and an allow for
         # this run cannot pass this assertion.
-        finish = _finish_record(_read_records(state_home))
+        records = _read_records(state_home)
+        finish = _finish_record(records)
         assert finish["decision"] == "block", (
             "the early block must still be recorded as a block decision"
         )
         assert finish["exit_code"] == 0
         assert finish["block_reason"] == "invalid command line or configuration"
+        start = next(record for record in records if record["record_type"] == "start")
+        assert start["start_dir"] == str(tmp_path), (
+            f"expected the fallback start directory but got {start['start_dir']!r}"
+        )
+        assert start["base_ref"] == "origin/main", (
+            f"expected the default base ref but got {start['base_ref']!r}"
+        )
+
+    def test_invalid_configuration_blocks_with_the_exact_payload(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A rejected configuration prints the blocking payload and exits zero.
+
+        The message names the offending field exactly, nothing is written to
+        standard error, and the pipeline is never entered.
+        """
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / ".post-turn-quality.toml").write_text(
+            'gate_quality_checks = "yes"\n', encoding="utf-8"
+        )
+        _chdir_with_package_stub(monkeypatch, repo)
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+
+        with (
+            mock.patch("sys.argv", ["post-turn-quality-stop-hook"]),
+            mock.patch("sys.stdin", io.StringIO(json.dumps({"cwd": str(repo)}))),
+            mock.patch.object(hook, "repo_root", return_value=(repo, None)),
+            mock.patch.object(hook, "run_stop_checks") as run_stop_checks,
+        ):
+            rc = hook.main()
+
+        captured = capsys.readouterr()
+        lines = captured.out.splitlines()
+        assert rc == 0, f"expected exit 0 but got {rc!r}"
+        assert len(lines) == 1, f"expected one JSON line but got {captured.out!r}"
+        payload = json.loads(lines[0])
+        assert set(payload) == {"decision", "reason"}, (
+            f"the payload keys must be exactly decision and reason, got {payload!r}"
+        )
+        assert payload["decision"] == "block"
+        assert payload["reason"] == (
+            "Invalid configuration value for gate_quality_checks"
+        ), f"expected the exact field error but got {payload['reason']!r}"
+        expected_output = (
+            json.dumps({
+                "decision": "block",
+                "reason": "Invalid configuration value for gate_quality_checks",
+            })
+            + "\n"
+        )
+        assert captured.out == expected_output, (
+            f"expected the fixed newline-terminated JSON document, got {captured.out!r}"
+        )
+        assert captured.err == "", (
+            f"the configuration error must not print to stderr: {captured.err!r}"
+        )
+        run_stop_checks.assert_not_called()
+        finish = _finish_record(_read_records(tmp_path / "xdg-state"))
+        assert finish["decision"] == "block", (
+            "the configuration error must still be recorded as a block"
+        )
+        assert finish["block_reason"] == "invalid command line or configuration", (
+            f"expected the fixed log reason but got {finish['block_reason']!r}"
+        )
+
+    def test_main_threads_the_base_ref_and_returns_the_pipeline_code(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The populated environment supplies the base ref and the exit code.
+
+        The pipeline's own return value must survive the breaker and the
+        decision log; replacing it with a constant would hide a real failure.
+        """
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        monkeypatch.setenv("POST_TURN_BASE_REF", "upstream/release")
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+        captured: dict[str, object] = {}
+
+        def fake_run_stop_checks(
+            start_cwd: Path,
+            base_ref: str,
+            options: object,
+            upstream_source_for: object,
+            **_kwargs: object,
+        ) -> int:
+            """Record the resolved arguments and report a failing gate."""
+            captured["start_cwd"] = start_cwd
+            captured["base_ref"] = base_ref
+            captured["options"] = options
+            captured["upstream_source_for"] = upstream_source_for
+            return 17
+
+        with (
+            mock.patch("sys.argv", ["post-turn-quality-stop-hook"]),
+            mock.patch("sys.stdin", io.StringIO(json.dumps({"cwd": str(repo)}))),
+            mock.patch.object(hook, "repo_root", return_value=(repo, None)),
+            mock.patch.object(
+                hook, "run_stop_checks", side_effect=fake_run_stop_checks
+            ),
+        ):
+            rc = hook.main()
+
+        assert rc == PIPELINE_EXIT_CODE, (
+            f"expected the pipeline's exit code but got {rc!r}"
+        )
+        assert captured["start_cwd"] == repo, (
+            f"expected the payload cwd {repo!r} but got {captured['start_cwd']!r}"
+        )
+        assert captured["base_ref"] == "upstream/release", (
+            f"expected upstream/release but got {captured['base_ref']!r}"
+        )
+        assert isinstance(captured["options"], StopCheckOptions), (
+            f"expected StopCheckOptions but got {captured['options']!r}"
+        )
+        records = _read_records(tmp_path / "xdg-state")
+        stages = [
+            record["stage"]
+            for record in records
+            if record.get("event") == "stage_start"
+        ]
+        assert stages == ["input", "configuration"], (
+            f"expected the documented stage names but got {stages!r}"
+        )
+        start = next(record for record in records if record["record_type"] == "start")
+        assert start["start_dir"] == str(Path.cwd()), (
+            "the log opens before the payload is read, so it must name the"
+            f" snapshot's directory, not the payload's, got {start['start_dir']!r}"
+        )
+        assert start["base_ref"] == "upstream/release", (
+            f"expected the configured base ref in the log but got {start['base_ref']!r}"
+        )
 
     def test_the_supplied_clock_measures_the_start_and_the_finish(
         self,
@@ -878,6 +1331,36 @@ class TestMain:
         assert finish["duration_ms"] == expected_duration_ms, (
             "the injected clock advances two seconds between the start and the"
             " finish, so the duration must be 2000 ms, got "
+            f"{finish['duration_ms']!r}"
+        )
+
+    def test_the_early_cli_block_uses_the_supplied_clock(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The invalid-command-line path times its log entry on the same clock.
+
+        The early path returns before the normal lifecycle, so a clock dropped
+        from its log run would make the recorded duration describe the system
+        clock instead of the injected reading.
+        """
+        _chdir_with_package_stub(monkeypatch, tmp_path)
+        clock = _JumpingClock(start=10.0, elapsed=3.0)
+
+        with (
+            mock.patch("sys.argv", ["post-turn-quality-stop-hook", "--unknown"]),
+            mock.patch("sys.stdin", io.StringIO("{}")),
+            mock.patch.object(hook, "run_stop_checks"),
+        ):
+            rc = hook.main(clock=clock)
+
+        assert rc == 0, f"expected exit 0 but got {rc!r}"
+        finish = _finish_record(_read_records(tmp_path / "xdg-state"))
+        expected_duration_ms = 3000
+        assert finish["duration_ms"] == expected_duration_ms, (
+            "the injected clock advances three seconds between the start and"
+            f" the finish, so the duration must be 3000 ms, got "
             f"{finish['duration_ms']!r}"
         )
 

@@ -6,6 +6,7 @@ import os
 import typing as typ
 
 import pytest
+from hook_support import _chdir_with_package_stub
 
 from post_turn_quality_stop_hook import process as process_mod
 
@@ -40,17 +41,12 @@ class TestEnrichedPathCache:
         second = tmp_path / "second"
         first.mkdir()
         (second / "home" / ".local" / "bin").mkdir(parents=True)
-        # mutmut's stats trampoline resolves its source paths against the live
-        # working directory, so each directory this test switches to needs a
-        # stand-in package entry.
-        (first / "post_turn_quality_stop_hook").mkdir()
-        (second / "post_turn_quality_stop_hook").mkdir()
 
-        monkeypatch.chdir(first)
+        _chdir_with_package_stub(monkeypatch, first)
         without_tool = process_mod._subprocess_env(
             environ={"HOME": "home", "PATH": "/usr/bin"}
         )
-        monkeypatch.chdir(second)
+        _chdir_with_package_stub(monkeypatch, second)
         with_tool = process_mod._subprocess_env(
             environ={"HOME": "home", "PATH": "/usr/bin"}
         )

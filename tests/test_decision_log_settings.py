@@ -20,6 +20,7 @@ from decision_log_support import (
     _log_files,
     _settings,
 )
+from hook_support import _chdir_with_package_stub
 
 from post_turn_quality_stop_hook import hook as hook_mod
 from post_turn_quality_stop_hook import hook_composition
@@ -649,11 +650,7 @@ class TestProcessSnapshot:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """The edge captures the directory later resolution reads."""
-        # mutmut's stats trampoline resolves its source paths against the live
-        # working directory, so the directory this test switches to needs a
-        # stand-in package entry.
-        (tmp_path / "post_turn_quality_stop_hook").mkdir()
-        monkeypatch.chdir(tmp_path)
+        _chdir_with_package_stub(monkeypatch, tmp_path)
 
         snapshot = ProcessSnapshot.read()
 
