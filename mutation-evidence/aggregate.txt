@@ -1,0 +1,24 @@
+total: 8730
+  killed: 7042
+  survived: 1626
+  no tests: 59
+  interrupted: 2
+  timeout: 1
+target identity counts:
+  ensure_origin_main: 0
+  ensure_origin_main_ref: 0
+  fetch_origin_main: 0
+  ensure_origin_remote: 0
+  parse_make_targets: 0
+  MAKE_TARGET_PROBE: 0
+  MAKE_FAILURE_EXIT: 0
+  is_missing_makefile: 0
+  _tracked_branch_is_protected: 0
+replacement-helper status counts:
+  fetch_remote_branch: {'killed': 43}
+  ensure_remote_branch_ref: {'killed': 39}
+  ensure_base_ref: {'killed': 45}
+no-tests by target file:
+  git.py: 0
+  driver.py: 0
+  pipeline.py: 0
