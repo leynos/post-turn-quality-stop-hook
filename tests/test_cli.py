@@ -16,6 +16,8 @@ from unittest import mock
 import pytest
 from decision_log_support import _finish_record, _read_records
 from hook_support import _chdir_with_package_stub
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from post_turn_quality_stop_hook import disk_probe as probe_mod
 from post_turn_quality_stop_hook import hook
@@ -150,6 +152,22 @@ class TestParseMaxOutput:
         assert result == DEFAULT_MAX_OUT, (
             f"expected the implicit default {DEFAULT_MAX_OUT} but got {result!r}"
         )
+
+
+@given(st.text(alphabet="abcdefghijklmnopqrstuvwxyz +-._", max_size=20))
+@settings(max_examples=50, deadline=None)
+def test_unparsable_output_limits_use_the_documented_default(value: str) -> None:
+    """Text with no digits can never parse as a non-negative integer."""
+    assert hook.parse_max_output(value) == DEFAULT_MAX_OUT, (
+        f"expected the default for {value!r}"
+    )
+
+
+@given(st.integers(min_value=0, max_value=10**9))
+@settings(max_examples=50, deadline=None)
+def test_non_negative_output_limits_round_trip(value: int) -> None:
+    """A non-negative integer string parses back to the same value."""
+    assert hook.parse_max_output(str(value)) == value, f"expected {value} to round-trip"
 
 
 # ---------------------------------------------------------------------------

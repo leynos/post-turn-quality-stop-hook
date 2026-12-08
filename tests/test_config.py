@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import os
 import select
+import string
 import sys
 import threading
 import time
@@ -13,6 +15,8 @@ from pathlib import Path
 
 import pytest
 from hook_support import _chdir_with_package_stub
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from post_turn_quality_stop_hook import config as config_mod
 from post_turn_quality_stop_hook.config import (
@@ -852,18 +856,97 @@ def test_the_fetch_timeout_predicate_accepts_only_positive_finite_numbers(
     )
 
 
-def test_a_file_larger_than_one_read_chunk_is_reassembled(tmp_path: Path) -> None:
-    """The polling reader joins every chunk without inserting bytes.
+#: File lengths that meet or cross the configuration reader's chunk size.
+_CHUNK_BOUNDARY_LENGTHS = (
+    config_mod._CONFIG_READ_CHUNK - 1,
+    config_mod._CONFIG_READ_CHUNK,
+    config_mod._CONFIG_READ_CHUNK + 1,
+    2 * config_mod._CONFIG_READ_CHUNK,
+    2 * config_mod._CONFIG_READ_CHUNK + 1,
+)
 
-    A file longer than one read chunk is the only way to distinguish a join
-    from a separator inserted between chunks, which a small configuration
-    file cannot show.
+
+@given(
+    length=st.sampled_from(_CHUNK_BOUNDARY_LENGTHS),
+    filler=st.text(alphabet=string.ascii_lowercase, max_size=64),
+)
+@settings(
+    max_examples=10,
+    deadline=None,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+def test_a_file_at_any_chunk_boundary_is_reassembled(
+    tmp_path: Path, length: int, filler: str
+) -> None:
+    """The polling reader joins every chunk without inserting or losing bytes.
+
+    Files at one and two chunk lengths, and one byte either side, are the
+    only inputs that distinguish a join from a separator between chunks.
     """
-    padding = "# " + "x" * (config_mod._CONFIG_READ_CHUNK + 1024) + "\n"
-    document = padding + "log_enabled = false\n"
+    unit = filler or "x"
+    document = (unit * (length // len(unit) + 1))[: length - 1] + "\n"
     path = tmp_path / "config.toml"
     path.write_text(document, encoding="utf-8")
 
     text = config_mod._read_config_text(path)
 
     assert text == document, "the reader must return the file byte for byte"
+
+
+def test_a_file_larger_than_one_read_chunk_is_reassembled(tmp_path: Path) -> None:
+    """A deterministic multi-chunk file pins the join on its own."""
+    document = "x" * (2 * config_mod._CONFIG_READ_CHUNK + 1)
+    path = tmp_path / "config.toml"
+    path.write_text(document, encoding="utf-8")
+
+    text = config_mod._read_config_text(path)
+
+    assert text == document, "the reader must return the file byte for byte"
+
+
+@given(st.floats() | st.integers())
+@settings(max_examples=50, deadline=None)
+def test_the_fetch_timeout_predicate_matches_its_rule(value: float | int) -> None:
+    """Every generated number agrees with the documented validity rule.
+
+    The production order checks the range before ``math.isfinite`` so a huge
+    TOML integer cannot raise ``OverflowError``; the oracle short-circuits in
+    the same order.
+    """
+    expected = (
+        not isinstance(value, bool)
+        and 0 < value <= MAX_FETCH_TIMEOUT_SECONDS
+        and math.isfinite(value)
+    )
+
+    assert config_mod._is_valid_fetch_timeout(value) is expected, (
+        f"expected {expected!r} for {value!r}"
+    )
+
+
+@given(
+    keys=st.lists(
+        st.sampled_from(["alpha", "beta", "gamma", "delta", "epsilon"]),
+        min_size=1,
+        max_size=5,
+        unique=True,
+    )
+)
+@settings(
+    max_examples=10,
+    deadline=None,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+def test_unknown_keys_are_reported_in_sorted_order(
+    tmp_path: Path, keys: list[str]
+) -> None:
+    """Every unknown-key set is listed once, sorted, against its file."""
+    path = tmp_path / ".post-turn-quality.toml"
+    path.write_text("".join(f"{key} = 1\n" for key in keys), encoding="utf-8")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(tmp_path)
+
+    assert str(excinfo.value) == (
+        f"Unknown configuration key(s) in {path}: {', '.join(sorted(keys))}"
+    ), f"expected the sorted message but got {str(excinfo.value)!r}"
