@@ -372,6 +372,9 @@ The primary remote is selected in this order:
    lexicographically first configured remote.
 4. No primary remote, when the configured name is absent or no remote exists.
 
+An empty configured `primary_remote` is treated as unset, so the automatic
+steps apply.
+
 The hook fetches the tracking ref of the configured base ref only when it is
 missing. Set `POST_TURN_ALWAYS_FETCH=1` to fetch a matching tracking ref on
 every run. A forced fetch does not fall back to a cached ref: when the remote
