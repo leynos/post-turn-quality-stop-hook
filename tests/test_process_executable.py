@@ -169,9 +169,17 @@ class TestIsExecutableAvailable:
 class TestResolveExecutable:
     """The resolved path is the one a launch must use."""
 
-    def test_resolution_returns_the_absolute_found_path(self, tmp_path: Path) -> None:
-        """A found executable is returned as its absolute path, not a marker."""
+    @pytest.mark.parametrize(
+        "answer",
+        ["absolute", "relative"],
+        ids=["absolute", "relative"],
+    )
+    def test_resolution_returns_the_absolute_found_path(
+        self, tmp_path: Path, answer: str
+    ) -> None:
+        """A found executable is returned as an absolute path, not a marker."""
         tool = tmp_path / "git"
+        found = str(tool) if answer == "absolute" else "nested/git"
 
         with (
             mock.patch.object(
@@ -179,12 +187,13 @@ class TestResolveExecutable:
                 "_subprocess_env",
                 return_value={"PATH": str(tmp_path)},
             ),
-            mock.patch.object(process_mod, "_which_in", return_value=str(tool)),
+            mock.patch.object(process_mod, "_which_in", return_value=found),
+            mock.patch.object(process_mod.Path, "absolute", return_value=tool),
         ):
             resolved = process_mod.resolve_executable("git")
 
-        assert resolved == str(tool.absolute()), (
-            f"expected the resolved path but got {resolved!r}"
+        assert resolved == str(tool), (
+            f"expected the resolved absolute path but got {resolved!r}"
         )
 
     def test_the_lookup_receives_the_resolved_environment(self) -> None:
