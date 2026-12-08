@@ -1732,14 +1732,14 @@ uv run --with mutmut==3.6.0 mutmut run --max-children 3
 The run copies the package into `mutants/` and instruments every mutated call
 with mutmut's trampoline. Tests that cannot hold under that instrumentation are
 excluded from mutation runs only. `[tool.mutmut]` deselects the allocation
-measurements and the fixed-name import-boundary and source-inspection checks,
-while `tests/mutmut_support.py` lets a test detect the trampoline import in the
-copied package and skip itself. Those tests measure a fresh interpreter's
-imports, measure `tracemalloc` allocation, flood tens of thousands of lines, or
-depend on the order of recorded port calls; they would be wrong or far too slow
-once every call is trampolined. The normal suite still runs them; only a
-mutation run excludes them, so their coverage is absent from the mutation
-result.
+measurements, the fixed-name import-boundary and source-inspection checks, and
+the two driver-output scale tests, while `tests/mutmut_support.py` lets a test
+detect the trampoline import in the copied package and skip itself. Those tests
+measure a fresh interpreter's imports, measure `tracemalloc` allocation, flood
+tens of thousands of lines, or depend on the order of recorded port calls; they
+would be wrong or far too slow once every call is trampolined. The normal suite
+still runs them; only a mutation run excludes them, so their coverage is absent
+from the mutation result.
 
 `[tool.mutmut]` in `pyproject.toml` records the harness adjustments: `scripts/`
 is copied as a directory because mutmut 3.6 copies a listed file without

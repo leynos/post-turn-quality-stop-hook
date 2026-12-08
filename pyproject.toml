@@ -144,8 +144,9 @@ source_paths = ["post_turn_quality_stop_hook/"]
 pytest_add_cli_args_test_selection = ["tests/"]
 # Tests whose own fresh-interpreter, timing, or function-name assertions the
 # mutation trampoline defeats are excluded for mutation runs only: import
-# boundaries, the source-inspection scan, fixed-timeout allocation and signal
-# children, and hook end-to-end suites that spawn instrumented subprocesses.
+# boundaries, the source-inspection scan, fixed-timeout allocation, signal
+# tests, long-running driver scale tests, and hook end-to-end suites that spawn
+# instrumented subprocesses.
 pytest_add_cli_args = [
   "--deselect=tests/test_branch_gate_boundaries.py::test_the_gate_module_imports_without_adapters",
   "--deselect=tests/test_quality_boundaries.py::test_the_quality_domain_imports_without_a_renderer",
@@ -162,6 +163,8 @@ pytest_add_cli_args = [
   # The decision-log boundary test imports the trampolined package in a
   # fresh interpreter, which loads subprocess through the trampoline.
   "--deselect=tests/test_decision_log_boundaries.py::test_the_domain_modules_import_without_adapters",
+  "--deselect=tests/test_driver.py::TestGetNetsukeTargets::test_a_large_manifest_is_parsed_while_the_window_stays_bounded",
+  "--deselect=tests/test_driver.py::TestGetNetsukeTargets::test_a_target_after_a_megabyte_of_outputs_is_still_found",
   "--ignore=tests/test_hook_cli_integration.py",
   "--ignore=tests/test_hook_end_to_end.py",
   "--ignore=tests/test_hook_failure_limit.py",
