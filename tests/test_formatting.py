@@ -103,118 +103,6 @@ class TestFormatCommandFailure:
         ], f"unexpected failure block: {result!r}"
 
 
-class TestDetectedCategoryLabels:
-    """Tests for _detected_category_labels()."""
-
-    @pytest.mark.parametrize(
-        ("categories", "expected"),
-        [
-            (set(), []),
-            ({"code"}, ["Code"]),
-            ({"markdown"}, ["Markdown"]),
-            ({"code", "markdown"}, ["Code", "Markdown"]),
-            ({"other"}, []),
-            ({"other", "code"}, ["Code"]),
-        ],
-        ids=[
-            "none",
-            "code",
-            "markdown",
-            "both",
-            "unknown",
-            "unknown-and-code",
-        ],
-    )
-    def test_labels_follow_category_membership(
-        self, categories: set[str], expected: list[str]
-    ) -> None:
-        """Only code and markdown contribute their exact labels, in order."""
-        result = formatting_mod._detected_category_labels(categories)
-
-        assert result == expected, (
-            f"expected {expected!r} for {categories!r} but got {result!r}"
-        )
-
-
-class TestFormatChangedFiles:
-    """Tests for _format_changed_files()."""
-
-    def test_the_default_reference_and_empty_list(self) -> None:
-        """The default base reference renders a zero-file section."""
-        result = formatting_mod._format_changed_files(HookState())
-
-        assert result == ["", "Changed files vs origin/main: 0"], (
-            f"expected the empty section but got {result!r}"
-        )
-
-    def test_an_empty_reference_renders_a_question_mark(self) -> None:
-        """A missing base reference falls back to ``?`` in both places."""
-        result = formatting_mod._format_changed_files(
-            HookState(base_ref="", changed_files=("a.py",))
-        )
-
-        assert result == ["", "Changed files vs ?: 1", "- a.py"], (
-            f"expected the fallback reference but got {result!r}"
-        )
-
-    def test_sixty_files_fit_without_a_remainder(self) -> None:
-        """The cap admits exactly the configured number of files."""
-        files = tuple(f"f{index}.py" for index in range(60))
-
-        result = formatting_mod._format_changed_files(HookState(changed_files=files))
-
-        assert result == [
-            "",
-            "Changed files vs origin/main: 60",
-            *(f"- {path}" for path in files),
-        ], f"expected all sixty files but got {result!r}"
-
-    def test_sixty_one_files_gain_one_more_line(self) -> None:
-        """One file over the cap is replaced by the exact remainder line."""
-        files = tuple(f"f{index}.py" for index in range(61))
-
-        result = formatting_mod._format_changed_files(HookState(changed_files=files))
-
-        assert result == [
-            "",
-            "Changed files vs origin/main: 61",
-            *(f"- {path}" for path in files[:60]),
-            "- ... (+1 more)",
-        ], f"expected the capped list and remainder but got {result!r}"
-
-
-class TestFormatTargetSummary:
-    """Tests for _format_target_summary()."""
-
-    def test_every_populated_field_renders_its_exact_label_and_values(self) -> None:
-        """Each target section keeps its label, separator and blank lines."""
-        report = QualityReport(
-            build_driver="make",
-            targets_requested=("check-fmt", "lint"),
-            targets_present=("check-fmt", "lint"),
-            targets_run=("check-fmt", "lint", "typecheck"),
-            targets_skipped=("markdownlint", "nixie"),
-        )
-
-        result = formatting_mod._format_target_summary(report)
-
-        assert result == [
-            "",
-            "Build driver: make",
-            "",
-            "Requested build targets: check-fmt lint",
-            "Targets present: check-fmt lint",
-            "Targets run: check-fmt lint typecheck",
-            "Targets skipped (missing): markdownlint nixie",
-        ], f"expected the full target summary but got {result!r}"
-
-    def test_an_empty_report_renders_nothing(self) -> None:
-        """A report with no target fields contributes no lines."""
-        summary = formatting_mod._format_target_summary(QualityReport())
-
-        assert summary == [], f"expected no target lines but got {summary!r}"
-
-
 class TestFormatReason:
     """Golden and filter tests for format_reason()."""
 
@@ -481,6 +369,61 @@ class TestFormatReason:
             "Changed files vs main: 0",
             "",
             "Detected change types: Markdown",
+            "",
+            (
+                "Fix the failures above. The checks will re-run at the end of "
+                "the next turn."
+            ),
+        ])
+
+        reason = formatting_mod.format_reason(state, report)
+        assert reason == expected, f"expected the exact reason but got {reason!r}"
+
+    @pytest.mark.parametrize(
+        ("categories", "expected_line"),
+        [
+            (frozenset(), None),
+            (frozenset({"code"}), "Detected change types: Code"),
+            (frozenset({"markdown"}), "Detected change types: Markdown"),
+            (
+                frozenset({"code", "markdown"}),
+                "Detected change types: Code, Markdown",
+            ),
+            (frozenset({"other"}), None),
+            (frozenset({"other", "code"}), "Detected change types: Code"),
+        ],
+        ids=["none", "code", "markdown", "both", "unknown", "unknown-and-code"],
+    )
+    def test_detected_change_types_are_rendered(
+        self, categories: frozenset[str], expected_line: str | None
+    ) -> None:
+        """Only known categories contribute their exact labels."""
+        reason = formatting_mod.format_reason(
+            HookState(base_ref="main", base_commit="abc"),
+            QualityReport(categories=categories),
+        )
+
+        if expected_line is None:
+            assert "Detected change types:" not in reason, (
+                f"expected no detected line but got {reason!r}"
+            )
+        else:
+            assert expected_line in reason, (
+                f"expected {expected_line!r} but got {reason!r}"
+            )
+
+    def test_a_target_summary_only_report_is_exact(self) -> None:
+        """A report with only skipped targets adds no leading blank line."""
+        state = HookState(base_ref="main", base_commit="abc")
+        report = QualityReport(targets_skipped=("markdownlint", "nixie"))
+
+        expected = "\n".join([
+            "Post-turn checks failed.",
+            "",
+            "Diff base: main (abc)",
+            "",
+            "Changed files vs main: 0",
+            "Targets skipped (missing): markdownlint nixie",
             "",
             (
                 "Fix the failures above. The checks will re-run at the end of "
