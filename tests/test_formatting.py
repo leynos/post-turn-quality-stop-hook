@@ -6,6 +6,7 @@ These tests kill the ``formatting`` failure-render survivors tracked in
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from unittest import mock
 
@@ -35,97 +36,71 @@ def _command(
     )
 
 
+@dataclasses.dataclass(slots=True, frozen=True)
+class _FailureCase:
+    """One command-failure input and the body it must render."""
+
+    cmd: str
+    exit_code: int
+    stdout: str
+    stderr: str
+    body: str
+
+
+_FAILURE_CASES = (
+    pytest.param(
+        _FailureCase("make lint", 2, "out\n", "err\n", "out\n\nerr"),
+        id="both-streams",
+    ),
+    pytest.param(
+        _FailureCase("make lint", 1, "just out\n", "", "just out"),
+        id="stdout-only",
+    ),
+    pytest.param(
+        _FailureCase("make lint", 1, "", "just err\n", "just err"),
+        id="stderr-only",
+    ),
+    pytest.param(
+        _FailureCase("make lint", 1, "", "", "(no output captured)"),
+        id="no-output",
+    ),
+    pytest.param(
+        _FailureCase("make lint", 1, "   \n", "\t\n", "(no output captured)"),
+        id="whitespace-only",
+    ),
+    pytest.param(
+        _FailureCase("make lint", 1, "  out  \n", "  err  \n", "out  \n\n  err"),
+        id="outer-whitespace",
+    ),
+    pytest.param(
+        _FailureCase("", 1, "boom\n", "", "boom"),
+        id="empty-command",
+    ),
+)
+
+
 class TestFormatCommandFailure:
     """Tests for _format_command_failure()."""
 
-    def test_both_streams_combined(self) -> None:
-        """Stdout and stderr join with a newline, stripped, and fenced."""
+    @pytest.mark.parametrize("case", _FAILURE_CASES)
+    def test_the_complete_failure_block(self, case: _FailureCase) -> None:
+        """Each input renders the exact literal failure block."""
         result = formatting_mod._format_command_failure(
-            _command(exit_code=2, stdout="out\n", stderr="err\n")
+            _command(
+                cmd=case.cmd,
+                exit_code=case.exit_code,
+                stdout=case.stdout,
+                stderr=case.stderr,
+            )
         )
+
         assert result == [
             "",
-            "Command failed (exit 2): make lint",
+            f"Command failed (exit {case.exit_code}): {case.cmd}",
             "```",
-            "out\n\nerr",
+            case.body,
             "```",
         ], f"unexpected failure block: {result!r}"
-
-    def test_stdout_only(self) -> None:
-        """With only stdout, the complete block omits stderr."""
-        result = formatting_mod._format_command_failure(
-            _command(stdout="just out\n", stderr="")
-        )
-        assert result == [
-            "",
-            "Command failed (exit 1): make lint",
-            "```",
-            "just out",
-            "```",
-        ], f"expected the stdout-only block but got {result!r}"
-
-    def test_stderr_only(self) -> None:
-        """With only stderr, the complete block omits stdout."""
-        result = formatting_mod._format_command_failure(
-            _command(stdout="", stderr="just err\n")
-        )
-        assert result == [
-            "",
-            "Command failed (exit 1): make lint",
-            "```",
-            "just err",
-            "```",
-        ], f"expected the stderr-only block but got {result!r}"
-
-    def test_no_output_captured(self) -> None:
-        """Empty stdout and stderr yield the complete placeholder block."""
-        result = formatting_mod._format_command_failure(_command(stdout="", stderr=""))
-        assert result == [
-            "",
-            "Command failed (exit 1): make lint",
-            "```",
-            "(no output captured)",
-            "```",
-        ], f"expected the no-output block but got {result!r}"
-
-    def test_whitespace_only_streams_render_the_placeholder(self) -> None:
-        """Streams that strip to nothing are treated as no output."""
-        result = formatting_mod._format_command_failure(
-            _command(stdout="   \n", stderr="\t\n")
-        )
-        assert result == [
-            "",
-            "Command failed (exit 1): make lint",
-            "```",
-            "(no output captured)",
-            "```",
-        ], f"expected the placeholder for blank streams but got {result!r}"
-
-    def test_only_outer_whitespace_is_stripped(self) -> None:
-        """Outer padding is removed while interior spacing and breaks survive."""
-        result = formatting_mod._format_command_failure(
-            _command(stdout="  out  \n", stderr="  err  \n")
-        )
-        assert result == [
-            "",
-            "Command failed (exit 1): make lint",
-            "```",
-            "out  \n\n  err",
-            "```",
-        ], f"expected outer-only stripping but got {result!r}"
-
-    def test_an_empty_command_renders_an_empty_header_name(self) -> None:
-        """An unrecorded command name leaves the header otherwise intact."""
-        result = formatting_mod._format_command_failure(
-            _command(cmd="", stdout="boom\n")
-        )
-        assert result == [
-            "",
-            "Command failed (exit 1): ",
-            "```",
-            "boom",
-            "```",
-        ], f"expected the empty-name header but got {result!r}"
 
 
 class TestDetectedCategoryLabels:
