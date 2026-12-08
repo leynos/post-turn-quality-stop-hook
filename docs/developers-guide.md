@@ -1735,20 +1735,24 @@ excluded from mutation runs only. `[tool.mutmut]` deselects the allocation
 measurements and the fixed-name import-boundary and source-inspection checks,
 while `tests/mutmut_support.py` lets a test detect the trampoline import in the
 copied package and skip itself. Those tests measure a fresh interpreter's
-imports, measure `tracemalloc` allocation, or flood tens of thousands of lines
-and become far too slow once every call is trampolined. The normal suite still
-runs them; only a mutation run excludes them, so their coverage is not part of
-the mutation result.
+imports, measure `tracemalloc` allocation, flood tens of thousands of lines, or
+depend on the order of recorded port calls; they would be wrong or far too slow
+once every call is trampolined. The normal suite still runs them; only a
+mutation run excludes them, so their coverage is absent from the mutation
+result.
 
 `[tool.mutmut]` in `pyproject.toml` records the harness adjustments: `scripts/`
 is copied as a directory because mutmut 3.6 copies a listed file without
-creating its parent, `pytest_add_cli_args` raises the per-test timeout for the
-instrumented suite, and `testpaths` keeps `make test` from collecting the
-generated sandbox. `tests/conftest.py` pins mutmut's source paths to absolute
-paths because the trampoline re-resolves them on every stats call, which a test
-that changes the working directory would otherwise break.
+creating its parent, and `pytest_add_cli_args` raises the per-test timeout for
+the instrumented suite and deselects the fixed-name cases listed above.
+Separately, `testpaths` under `[tool.pytest.ini_options]` keeps `make test`
+from collecting the generated sandbox. `tests/conftest.py` pins mutmut's source
+paths to absolute paths because the trampoline re-resolves them on every stats
+call, which a test that changes the working directory would otherwise break.
 
-The run is informational: a surviving mutant is a test gap, not a failing gate.
+The run is informational: a survivor is either a normal-suite test gap or an
+equivalent mutant, and a test excluded from the mutation run may still detect
+the change, so consult the exclusion list before adding a test.
 
 ### Workflow pins and Dependabot
 

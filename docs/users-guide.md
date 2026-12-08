@@ -373,9 +373,13 @@ The primary remote is selected in this order:
 
 The hook fetches the tracking ref of the configured base ref only when it is
 missing. Set `POST_TURN_ALWAYS_FETCH=1` to fetch a matching tracking ref on
-every run. A base ref outside the primary remote is only verified, never
-fetched. PR-base checks fetch their base branch when they have enough GitHub
-information to evaluate the gate.
+every run. A forced fetch does not fall back to a cached ref: when the remote
+is unreachable, the hook stops before the quality checks, so unset the variable
+when the remote may be unavailable. A base ref outside the primary remote is
+only verified, never fetched. When the selection above finds no primary remote,
+the fetch check still falls back to `origin`, so an `origin/<branch>` base ref
+may be fetched. PR-base checks fetch their base branch when they have enough
+GitHub information to evaluate the gate.
 
 Changed files are collected from three sources:
 
