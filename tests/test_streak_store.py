@@ -159,7 +159,7 @@ def _load_for(store: ss.FileStreakStore, reader_ident: list[int]) -> object:
     reader_ident.append(threading.get_ident())
     try:
         return store.load(STREAK)
-    except BaseException as exc:  # noqa: BLE001 - recorded for assertion
+    except BaseException as exc:  # ruff: ignore[catch-exception-or-base-exception] - recorded for assertion
         return exc
 
 
@@ -462,7 +462,7 @@ class TestFileStreakStore:
 
         assert store.load(STREAK) == 0
         assert [store.increment(STREAK) for _ in range(2)] == [1, 2]
-        assert store.load(STREAK) == 2  # noqa: PLR2004 - two increments
+        assert store.load(STREAK) == 2  # ruff: ignore[magic-value-comparison] - two increments
         store.clear(STREAK)
         assert store.load(STREAK) == 0
         store.clear(STREAK)  # clearing an absent streak is not an error

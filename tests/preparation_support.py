@@ -40,7 +40,7 @@ class FakePreparation:
     step, such as a merge base after a failed fetch, was never consulted.
     """
 
-    def __init__(  # ruff:ignore[too-many-arguments]  # each prepared answer is an independent input.
+    def __init__(  # ruff:ignore[too-many-parameters]  # each prepared answer is an independent input.
         self,
         *,
         git_present: bool = True,

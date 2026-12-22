@@ -170,7 +170,7 @@ def start_decision_log(
             started=started,
             on_error=warn,
         )
-    except Exception:  # ruff:ignore[blind-except]  # logging must never change the decision.
+    except Exception:  # ruff:ignore[catch-exception-or-base-exception]  # logging must never change the decision.
         warn("could not create the decision log")
         return None
 
@@ -346,14 +346,14 @@ class DecisionLogRun:
 
 
 @contextlib.contextmanager
-def decision_log_run(  # ruff:ignore[too-many-arguments]  # each collaborator the caller may bind is a separate seam.
+def decision_log_run(  # ruff:ignore[too-many-parameters]  # each collaborator the caller may bind is a separate seam.
     *,
     start_dir: Path,
     base_ref: str,
     started: float,
     process: ProcessSnapshot | None = None,
     clock: Clock | None = None,
-) -> typ.Iterator[DecisionLogRun]:
+) -> typ.Generator[DecisionLogRun]:
     """Yield the decision-log lifecycle for one invocation.
 
     ``process`` is the environment, home and working-directory snapshot the

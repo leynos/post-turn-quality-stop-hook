@@ -175,7 +175,7 @@ def quality_targets_run(commands: tuple[CommandResult, ...]) -> list[str]:
     return executed
 
 
-def quality_observation_fields(  # ruff:ignore[too-many-arguments]  # each field is a distinct record input.
+def quality_observation_fields(  # ruff:ignore[too-many-parameters]  # each field is a distinct record input.
     *,
     build_driver: str,
     build_driver_reason: str,
@@ -213,7 +213,7 @@ def quality_observation_fields(  # ruff:ignore[too-many-arguments]  # each field
     }
 
 
-def publish_quality_stage(  # ruff:ignore[too-many-arguments]  # observer, driver and the three snapshot inputs are distinct.
+def publish_quality_stage(  # ruff:ignore[too-many-parameters]  # observer, driver and the three snapshot inputs are distinct.
     observer: PipelineObserver,
     driver: BuildDriver,
     *,

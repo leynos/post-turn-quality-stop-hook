@@ -19,7 +19,7 @@ dev = [
     "hypothesis>=6.165.6,<7",
     "mbake",
     "pytest",
-    "ruff",
+    "ruff>=0.17.7",
     "pyright",
     "pytest-timeout",
     "pytest-xdist",
@@ -29,6 +29,7 @@ dev = [
 ]
 
 [tool.ruff]
+required-version = ">=0.17.7"
 # Vendored byte for byte; its digest is audited, so Ruff must not touch it.
 extend-exclude = ["scripts/uv_gate.py"]
 line-length = 88
@@ -75,14 +76,14 @@ select = [
     "C90",
     "PLR",
     "modified-iterating-set",
-    "no-classmethod-decorator",
-    "no-staticmethod-decorator",
+    "non-decorator-classmethod",
+    "non-decorator-staticmethod",
     "too-many-locals",
     "too-many-boolean-expressions",
     "too-many-nested-blocks",
     "non-augmented-assignment",
     "literal-membership",
-    "no-self-use",
+    "unused-self",
     "unnecessary-lambda",
     "none-not-at-end-of-union",
     "class-with-mixed-type-vars",
@@ -91,19 +92,19 @@ select = [
     "property-without-return",
 ]
 extend-ignore = [
-    "incorrect-blank-line-before-class",  # Conflicts with D211; prefer enforcing no blank line before class docstring.
-    "multi-line-summary-second-line",  # Conflicts with D212; keep summary on the first line.
+    "incorrect-blank-line-before-class-docstring",  # Conflicts with D211; prefer enforcing no blank line before class docstring.
+    "multiline-docstring-summary-on-first-line",  # Conflicts with D212; keep summary on the first line.
 ]
 
 [tool.ruff.lint.per-file-ignores]
 "**/test_*.py" = [
     "undocumented-public-method",
-    "boolean-type-hint-positional-argument",
-    "no-self-use",
+    "boolean-annotated-positional-parameter",
+    "unused-self",
     "assert",
     "typing-only-third-party-import",
 ]
-"tests/steps/*.py" = ["assert", "too-many-arguments", "magic-value-comparison"]
+"tests/steps/*.py" = ["assert", "too-many-parameters", "magic-value-comparison"]
 
 [tool.ruff.lint.flake8-import-conventions]
 # Declare the banned `from` imports.

@@ -14,7 +14,7 @@ if typ.TYPE_CHECKING:
 
 
 @contextlib.contextmanager
-def terminal_commit() -> cabc.Iterator[None]:
+def terminal_commit() -> cabc.Generator[None]:
     """Hold catchable signals while a terminal record and its flag commit.
 
     A terminal record is appended and then the delivery flag is published. A

@@ -34,7 +34,7 @@ class FakeBranchState:
     the repository-operations port instead.
     """
 
-    def __init__(  # ruff:ignore[too-many-arguments]  # each prepared answer is an independent input.
+    def __init__(  # ruff:ignore[too-many-parameters]  # each prepared answer is an independent input.
         self,
         *,
         branch: str | None = "feature",

@@ -758,7 +758,7 @@ class CapturedProcess(LaunchedProcess):
     large stream therefore still classifies the failure.
     """
 
-    def __init__(  # ruff:ignore[too-many-arguments]  # mirrors the stdlib result it extends.
+    def __init__(  # ruff:ignore[too-many-parameters]  # mirrors the stdlib result it extends.
         self,
         args: list[str],
         returncode: int,
@@ -834,14 +834,14 @@ def _read_stream(
     except UnicodeDecodeError as exc:
         failures.append(exc)
         _drain(stream)
-    except Exception as exc:  # ruff:ignore[BLE001]  # a reader must report every failure to its caller.
+    except Exception as exc:  # ruff:ignore[catch-exception-or-base-exception]  # a reader must report every failure to its caller.
         failures.append(exc)
         _drain(stream)
     finally:
         stream.close()
 
 
-def _start_readers(  # ruff:ignore[too-many-arguments]  # two pipes, two sinks, the decode policy and the shared failure list are distinct inputs.
+def _start_readers(  # ruff:ignore[too-many-parameters]  # two pipes, two sinks, the decode policy and the shared failure list are distinct inputs.
     stdout: typ.BinaryIO,
     stderr: typ.BinaryIO,
     stdout_sink: _StreamSink,
@@ -867,7 +867,7 @@ def _start_readers(  # ruff:ignore[too-many-arguments]  # two pipes, two sinks, 
         readers.append(reader)
 
 
-def _drain_with_readers(  # ruff:ignore[too-many-arguments]  # the child, two sinks, the decode policy and the failure list are distinct inputs.
+def _drain_with_readers(  # ruff:ignore[too-many-parameters]  # the child, two sinks, the decode policy and the failure list are distinct inputs.
     proc: subprocess.Popen[bytes],
     stdout_sink: _StreamSink,
     stderr_sink: _StreamSink,
@@ -903,7 +903,7 @@ def _drain_with_readers(  # ruff:ignore[too-many-arguments]  # the child, two si
         reader.join()
 
 
-def run(  # ruff:ignore[too-many-arguments]  # command, directory, limit, environment and decode policy are distinct inputs.
+def run(  # ruff:ignore[too-many-parameters]  # command, directory, limit, environment and decode policy are distinct inputs.
     cmd: list[str],
     cwd: Path,
     max_chars: int,

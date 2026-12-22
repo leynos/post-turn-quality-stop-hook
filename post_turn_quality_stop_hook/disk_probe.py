@@ -24,8 +24,8 @@ if typ.TYPE_CHECKING:
 #: variable names one. CPython's own candidate list, minus the environment
 #: entries that the resolver already handles.
 _STANDARD_TEMP_DIRS = (
-    Path("/tmp"),  # noqa: S108 - probed read-only, never written
-    Path("/var/tmp"),  # noqa: S108 - probed read-only, never written
+    Path("/tmp"),  # ruff: ignore[hardcoded-temp-file] - probed read-only, never written
+    Path("/var/tmp"),  # ruff: ignore[hardcoded-temp-file] - probed read-only, never written
     Path("/usr/tmp"),
 )
 

@@ -108,7 +108,7 @@ _DEFAULT_PLUMBING = _PlumbingAnswers()
 @contextlib.contextmanager
 def _git_facts_plumbing(
     answers: _PlumbingAnswers = _DEFAULT_PLUMBING,
-) -> typ.Iterator[dict[str, mock.Mock]]:
+) -> typ.Generator[dict[str, mock.Mock]]:
     """Patch every Git plumbing call ``collect_git_facts`` makes."""
     with contextlib.ExitStack() as stack:
         yield {

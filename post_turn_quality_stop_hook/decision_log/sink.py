@@ -59,7 +59,7 @@ _MAX_RECORD_WRITE_BYTES = MAX_RECORD_BYTES - RECORD_HEADROOM_BYTES
 
 
 @contextlib.contextmanager
-def _opened_log_directory(directory: Path) -> cabc.Iterator[int | None]:
+def _opened_log_directory(directory: Path) -> cabc.Generator[int | None]:
     """Open the log directory for entry-relative creation.
 
     The descriptor binds creation to the directory that was validated:
@@ -238,7 +238,7 @@ class JsonlRecordSink:
 
     """
 
-    def __init__(  # ruff:ignore[too-many-arguments]  # each collaborator is an independent seam the tests substitute.
+    def __init__(  # ruff:ignore[too-many-parameters]  # each collaborator is an independent seam the tests substitute.
         self,
         log_dir: Path,
         *,

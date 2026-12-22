@@ -402,7 +402,7 @@ class TestRetentionOwnership:
             "unknown-ignore",
         ],
     )
-    def test_the_eligibility_matrix(  # ruff:ignore[too-many-arguments,too-many-positional-arguments]  # each query answer is an independent control.
+    def test_the_eligibility_matrix(  # ruff:ignore[too-many-parameters,too-many-positional-parameters]  # each query answer is an independent control.
         self,
         tmp_path: Path,
         is_tracked: bool | None,

@@ -60,7 +60,7 @@ def location_queries(
     )
 
 
-def default_jsonl_sink(  # ruff:ignore[too-many-arguments]  # the log directory and each collaborator the composition root binds is a distinct input.
+def default_jsonl_sink(  # ruff:ignore[too-many-parameters]  # the log directory and each collaborator the composition root binds is a distinct input.
     log_dir: Path,
     *,
     clock: Clock | None = None,
@@ -134,7 +134,7 @@ def default_jsonl_sink(  # ruff:ignore[too-many-arguments]  # the log directory 
     )
 
 
-def default_jsonl_sink_for(  # ruff:ignore[too-many-arguments]  # settings and each collaborator the composition root binds is a distinct input.
+def default_jsonl_sink_for(  # ruff:ignore[too-many-parameters]  # settings and each collaborator the composition root binds is a distinct input.
     settings: DecisionLogSettings,
     *,
     clock: Clock | None = None,
@@ -183,7 +183,7 @@ def default_jsonl_sink_for(  # ruff:ignore[too-many-arguments]  # settings and e
     )
 
 
-def prune_with_defaults(  # ruff:ignore[too-many-arguments]  # directory, window, date and each bound query is a distinct input.
+def prune_with_defaults(  # ruff:ignore[too-many-parameters]  # directory, window, date and each bound query is a distinct input.
     log_dir: Path,
     retention_days: int,
     *,

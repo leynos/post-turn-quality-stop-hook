@@ -424,7 +424,7 @@ class PrRebaseDecision:
     target_error: HookError | None = None
 
 
-def pr_rebase_decision(  # ruff:ignore[too-many-arguments]  # the state, the two prepared values, and the ports are distinct inputs.
+def pr_rebase_decision(  # ruff:ignore[too-many-parameters]  # the state, the two prepared values, and the ports are distinct inputs.
     state: HookState,
     options: StopCheckOptions,
     *,
@@ -530,7 +530,7 @@ class _PrRebaseOutcome:
     reason: str
 
 
-def _pr_rebase_outcome(  # ruff:ignore[too-many-arguments,too-many-positional-arguments]  # the prepared values and the ports are distinct inputs.
+def _pr_rebase_outcome(  # ruff:ignore[too-many-parameters,too-many-positional-parameters]  # the prepared values and the ports are distinct inputs.
     state: HookState,
     options: StopCheckOptions,
     branch_state: BranchState,

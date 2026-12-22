@@ -59,7 +59,7 @@ GIT_FACTS = GitFacts(
 )
 
 
-def command(  # ruff:ignore[too-many-arguments]  # each field a test may vary is an input.
+def command(  # ruff:ignore[too-many-parameters]  # each field a test may vary is an input.
     kind: str = "code",
     exit_code: int = 0,
     cmd: str = "make lint",
@@ -97,7 +97,7 @@ class FakeRepositoryOperations:
     query, such as a dirtiness read on a protected branch, never happened.
     """
 
-    def __init__(  # ruff:ignore[too-many-arguments]  # each prepared answer is an independent input.
+    def __init__(  # ruff:ignore[too-many-parameters]  # each prepared answer is an independent input.
         self,
         *,
         changed: tuple[str, ...] | None = (),

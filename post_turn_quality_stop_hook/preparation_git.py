@@ -47,20 +47,20 @@ class GitRepositoryPreparation:
 
     observer: PipelineObserver
 
-    def git_available(  # ruff:ignore[no-self-use]  # instance method is the port contract.
+    def git_available(  # ruff:ignore[unused-self]  # instance method is the port contract.
         self,
     ) -> bool:
         """Return whether the Git executable can be invoked."""
         return is_executable_available("git")
 
-    def repository_root(  # ruff:ignore[no-self-use]  # instance method is the port contract.
+    def repository_root(  # ruff:ignore[unused-self]  # instance method is the port contract.
         self,
         start_cwd: Path,
     ) -> tuple[Path | None, HookError | None]:
         """Return the worktree root containing ``start_cwd``."""
         return git.repo_root(start_cwd)
 
-    def collect_facts(  # ruff:ignore[no-self-use]  # instance method is the port contract.
+    def collect_facts(  # ruff:ignore[unused-self]  # instance method is the port contract.
         self, repo: Path, config: Config
     ) -> GitFacts:
         """Return the best-effort Git facts collected for ``repo``."""
@@ -87,7 +87,7 @@ class GitRepositoryPreparation:
             observer=ObserverFetchObserver(self.observer),
         )
 
-    def merge_base(  # ruff:ignore[no-self-use]  # instance method is the port contract.
+    def merge_base(  # ruff:ignore[unused-self]  # instance method is the port contract.
         self,
         repo: Path,
         ref: str,

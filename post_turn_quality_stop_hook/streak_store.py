@@ -163,7 +163,7 @@ def erase_streak(path: Path) -> None:
 
 
 @contextlib.contextmanager
-def _store_errors(operation: str) -> cabc.Iterator[None]:
+def _store_errors(operation: str) -> cabc.Generator[None]:
     """Translate storage failures into a path-free ``StreakStoreError``."""
     try:
         yield
@@ -184,7 +184,7 @@ class FileStreakStore:
         return self.root / f"{streak}.json"
 
     @contextlib.contextmanager
-    def _locked(self, streak: StreakId) -> cabc.Iterator[Path]:
+    def _locked(self, streak: StreakId) -> cabc.Generator[Path]:
         """Hold the streak's exclusive lock and yield its record path."""
         self.root.mkdir(parents=True, exist_ok=True)
         with (self.root / f"{streak}.lock").open("a+b") as handle:

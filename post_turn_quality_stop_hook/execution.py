@@ -61,7 +61,7 @@ def truncate(text: str, max_chars: int) -> str:
     return text[:head] + marker + text[-tail:]
 
 
-def run_build_targets(  # ruff:ignore[too-many-arguments]  # the request, its limit, the environment, its home and the runner are distinct inputs.
+def run_build_targets(  # ruff:ignore[too-many-parameters]  # the request, its limit, the environment, its home and the runner are distinct inputs.
     repo: Path,
     request: BuildTargetRequest,
     max_out: int,

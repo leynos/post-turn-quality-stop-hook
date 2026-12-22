@@ -95,7 +95,7 @@ def _storage_record(records: list[dict[str, object]]) -> dict[str, object]:
     return storage[0]
 
 
-def _compose_log(  # ruff:ignore[too-many-arguments]  # each collaborator a composition root chooses is a distinct input.
+def _compose_log(  # ruff:ignore[too-many-parameters]  # each collaborator a composition root chooses is a distinct input.
     settings: DecisionLogSettings,
     context: log_mod.InvocationContext,
     *,
@@ -333,7 +333,7 @@ class _RecordingSink:
 class _RaisingSink:
     """Sink that fails every write, as an injected adapter might."""
 
-    def write(self, record: typ.Mapping[str, object]) -> None:  # ruff:ignore[no-self-use]  # instance method is the contract.
+    def write(self, record: typ.Mapping[str, object]) -> None:  # ruff:ignore[unused-self]  # instance method is the contract.
         """Fail every write."""
         raise RuntimeError
 

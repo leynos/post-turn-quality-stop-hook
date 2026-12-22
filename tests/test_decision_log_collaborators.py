@@ -186,7 +186,7 @@ def _storage_sink(
     )
 
 
-def _sink(  # ruff:ignore[too-many-arguments]  # each collaborator the caller may substitute is a distinct parameter.
+def _sink(  # ruff:ignore[too-many-parameters]  # each collaborator the caller may substitute is a distinct parameter.
     log_dir: Path,
     *,
     clock: log_mod.Clock,

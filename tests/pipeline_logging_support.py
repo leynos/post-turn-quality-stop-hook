@@ -83,7 +83,7 @@ def no_upstream_source(
     class _Unused:
         """Fail if the pipeline asks this port for a comparison."""
 
-        def refresh_comparison(  # ruff:ignore[no-self-use]  # instance method is the port contract.
+        def refresh_comparison(  # ruff:ignore[unused-self]  # instance method is the port contract.
             self,
         ) -> upstream_port_mod.UpstreamComparison | None:
             """Fail: a disabled gate must not consult the port."""

@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import subprocess  # noqa: S404 - fixed argv only, no shell
+import subprocess  # ruff: ignore[suspicious-subprocess-import] - fixed argv only, no shell
 from pathlib import Path
 
 import pytest
@@ -58,7 +58,7 @@ PREPARE_TARGETS: tuple[str, ...] = ("prepare",)
 # mention fails the test until it is reviewed and added here.
 ALLOWED_UV_LINES: tuple[str, ...] = (
     "TOOLS = $(MDLINT) uv",
-    'TYPOS_CONFIG_BUILDER = uv tool run --python 3.14 --from "git+https://github.com/leynos/typos-config-builder.git@$(TYPOS_CONFIG_BUILDER_VERSION)" typos-config-builder',  # noqa: E501
+    'TYPOS_CONFIG_BUILDER = uv tool run --python 3.14 --from "git+https://github.com/leynos/typos-config-builder.git@$(TYPOS_CONFIG_BUILDER_VERSION)" typos-config-builder',  # ruff: ignore[line-too-long]
     "UV ?= uv",
     "build: uv prepare",
     "export PATH := $(if $(findstring /,$(UV)),$(patsubst %/,%,$(dir $(UV))):)$(PATH)",
@@ -147,7 +147,7 @@ def make(
     *arguments: str, ok: tuple[int, ...] = (0,), env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Run GNU make in the repository root; fail on an unexpected exit status."""
-    done = subprocess.run(  # noqa: S603 - fixed argv, no shell
+    done = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] - fixed argv, no shell
         [MAKE or "make", "--no-print-directory", "-f", "Makefile", *arguments],
         cwd=ROOT,
         capture_output=True,

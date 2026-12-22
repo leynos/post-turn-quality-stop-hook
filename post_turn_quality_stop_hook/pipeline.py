@@ -205,7 +205,7 @@ def _prepare_repository(
     )
 
 
-def prepare_run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals,too-many-return-statements]  # start directory, base ref, fetch policy, config, ports and the free-space policy are distinct inputs, and each guard returns its own outcome.
+def prepare_run_stop_checks(  # ruff:ignore[too-many-parameters,too-many-locals,too-many-return-statements]  # start directory, base ref, fetch policy, config, ports and the free-space policy are distinct inputs, and each guard returns its own outcome.
     start_cwd: Path,
     base_ref: str,
     *,
@@ -401,7 +401,7 @@ def _free_space_stop(
     )
 
 
-def pr_rebase_gate(  # ruff:ignore[too-many-arguments]  # state, options, observer and gate ports are distinct inputs.
+def pr_rebase_gate(  # ruff:ignore[too-many-parameters]  # state, options, observer and gate ports are distinct inputs.
     repo: Path,
     state: HookState,
     options: StopCheckOptions,
@@ -694,7 +694,7 @@ def _record_quality_outcome(
     )
 
 
-def run_branch_state_gates(  # ruff:ignore[too-many-arguments]  # repo, state, options, the upstream port, the repository port, the gate ports and the observer are distinct inputs.
+def run_branch_state_gates(  # ruff:ignore[too-many-parameters]  # repo, state, options, the upstream port, the repository port, the gate ports and the observer are distinct inputs.
     repo: Path,
     state: HookState,
     options: StopCheckOptions,
@@ -833,7 +833,7 @@ def _apply_quality_result(
             return state, None
 
 
-def run_stop_checks(  # ruff:ignore[too-many-arguments,too-many-locals]  # working directory, base ref, options, adapters and recorder are distinct inputs; the build-command flag is local to one run.
+def run_stop_checks(  # ruff:ignore[too-many-parameters,too-many-locals]  # working directory, base ref, options, adapters and recorder are distinct inputs; the build-command flag is local to one run.
     start_cwd: Path,
     base_ref: str,
     options: StopCheckOptions,
