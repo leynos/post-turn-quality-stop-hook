@@ -121,7 +121,7 @@ def _compush_queries(
     upstream: tuple[str | None, str | HookError | None] = ("origin/feature", None),
     dirty: tuple[bool | None, str | HookError | None] = (True, None),
     ahead: tuple[bool | None, str | HookError | None] = (True, None),
-) -> typ.Iterator[tuple[mock.Mock, mock.Mock, mock.Mock]]:
+) -> typ.Generator[tuple[mock.Mock, mock.Mock, mock.Mock]]:
     """Patch the three Git queries ``compush_check`` makes."""
     with (
         mock.patch.object(

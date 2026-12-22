@@ -595,7 +595,7 @@ def _branch_gate_ports_factory(
     return ports_for
 
 
-def _early_cli_block(  # ruff:ignore[too-many-arguments]  # the error, the clock reading, the snapshot, the payload and the fallback are distinct inputs.
+def _early_cli_block(  # ruff:ignore[too-many-parameters]  # the error, the clock reading, the snapshot, the payload and the fallback are distinct inputs.
     error: ConfigError,
     started: float,
     process: ProcessSnapshot,

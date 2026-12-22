@@ -839,7 +839,7 @@ class TestGetBuildTargets:
         """Netsuke dispatch runs ``generate`` from the repository root."""
         calls: list[tuple[object, ...]] = []
 
-        def runner(  # ruff:ignore[too-many-arguments]  # mirrors the bounded-runner seam.
+        def runner(  # ruff:ignore[too-many-parameters]  # mirrors the bounded-runner seam.
             cmd: list[str],
             cwd: Path,
             max_chars: int,

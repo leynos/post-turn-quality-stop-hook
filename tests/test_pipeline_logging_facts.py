@@ -39,7 +39,7 @@ class _ScriptedFactsSource:
     unpushed query.
     """
 
-    def __init__(  # ruff:ignore[too-many-arguments]  # each scripted answer is a distinct input.
+    def __init__(  # ruff:ignore[too-many-parameters]  # each scripted answer is a distinct input.
         self,
         *,
         branches: list[str | None] | None = None,

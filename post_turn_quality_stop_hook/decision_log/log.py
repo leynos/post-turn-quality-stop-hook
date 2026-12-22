@@ -92,7 +92,7 @@ class DecisionLog:
 
     """
 
-    def __init__(  # ruff:ignore[too-many-arguments]  # each collaborator is a distinct substitution seam.
+    def __init__(  # ruff:ignore[too-many-parameters]  # each collaborator is a distinct substitution seam.
         self,
         context: InvocationContext,
         *,
@@ -328,7 +328,7 @@ class DecisionLog:
             return
         try:
             self._sink.write(_bounded({**self._common(), **record}))
-        except Exception:  # ruff:ignore[blind-except]  # logging must never change the decision.
+        except Exception:  # ruff:ignore[catch-exception-or-base-exception]  # logging must never change the decision.
             self._on_error("could not record a decision-log entry")
 
     def _write_progress(self, fields: dict[str, object]) -> None:
@@ -350,7 +350,7 @@ class DecisionLog:
         self._write_progress({"event": "storage", "operations": operations})
 
     @contextlib.contextmanager
-    def stage(self, name: str) -> cabc.Iterator[None]:
+    def stage(self, name: str) -> cabc.Generator[None]:
         """Record a stage's start and duration."""
         started = self._clock.monotonic()
         self._write_progress({"event": "stage_start", "stage": name})
@@ -498,7 +498,7 @@ class DecisionLog:
         )
 
 
-def make_decision_log(  # ruff:ignore[too-many-arguments]  # each collaborator is a distinct substitution seam.
+def make_decision_log(  # ruff:ignore[too-many-parameters]  # each collaborator is a distinct substitution seam.
     settings: DecisionLogSettings,
     context: InvocationContext,
     *,

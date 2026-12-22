@@ -516,7 +516,7 @@ def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
     _close_streams(proc)
 
 
-def _run_with_timeout(  # ruff:ignore[too-many-arguments]  # command, directory, deadline, unset names, environment and home are distinct inputs.
+def _run_with_timeout(  # ruff:ignore[too-many-parameters]  # command, directory, deadline, unset names, environment and home are distinct inputs.
     cmd: list[str],
     cwd: Path,
     timeout: float,
@@ -570,7 +570,7 @@ class LaunchedProcess(subprocess.CompletedProcess[str]):
     #: from this module has no output classification, so it stays ``False``.
     disk_exhausted: bool
 
-    def __init__(  # ruff:ignore[too-many-arguments]  # mirrors the stdlib result it extends.
+    def __init__(  # ruff:ignore[too-many-parameters]  # mirrors the stdlib result it extends.
         self,
         args: list[str],
         returncode: int,
@@ -610,7 +610,7 @@ def invalid_cwd_result(
     return _launch_failure(cmd, exc)
 
 
-def run(  # ruff:ignore[too-many-arguments]  # command, directory, deadline, unset names, environment and home are distinct inputs.
+def run(  # ruff:ignore[too-many-parameters]  # command, directory, deadline, unset names, environment and home are distinct inputs.
     cmd: list[str],
     cwd: Path,
     *,

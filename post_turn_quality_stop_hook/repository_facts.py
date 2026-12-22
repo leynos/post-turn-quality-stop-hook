@@ -140,7 +140,7 @@ def _associated_checkout(
     return (after_branch == branch and after_head == head), errors
 
 
-def observe_repository_facts(  # ruff:ignore[too-many-arguments,too-many-positional-arguments,too-many-locals]  # observer, source, repository and record facts are distinct inputs, and each fact and its failure is a separate answer.
+def observe_repository_facts(  # ruff:ignore[too-many-parameters,too-many-positional-parameters,too-many-locals]  # observer, source, repository and record facts are distinct inputs, and each fact and its failure is a separate answer.
     observer: PipelineObserver,
     source: RepositoryFactsSource,
     repo: Path,

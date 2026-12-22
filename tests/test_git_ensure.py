@@ -47,7 +47,7 @@ class TestEnsureRemoteBranchRef:
         *,
         present: list[bool],
         fetch_ok: bool,
-    ) -> typ.Any:  # noqa: ANN401 - a patched context manager
+    ) -> typ.Any:  # ruff: ignore[any-type] - a patched context manager
         """Patch the ref check and the fetch, returning the four answers."""
         answers = iter(present)
         return mock.patch.multiple(

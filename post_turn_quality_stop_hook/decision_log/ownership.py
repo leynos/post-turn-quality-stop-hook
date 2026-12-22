@@ -196,7 +196,7 @@ class DescriptorOwnership:
     reasoned about, without a filesystem.
     """
 
-    def claim(  # ruff:ignore[no-self-use]  # instance method is the port contract.
+    def claim(  # ruff:ignore[unused-self]  # instance method is the port contract.
         self, descriptor: int
     ) -> DescriptorClaim:
         """Return the lazy claim describing the open, locked file."""

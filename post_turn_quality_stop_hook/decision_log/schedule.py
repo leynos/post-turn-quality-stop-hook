@@ -65,5 +65,5 @@ class RetentionSchedule:
             return
         try:
             self._sink.prune(self._clock.wall().date(), retention_days)
-        except Exception:  # ruff:ignore[blind-except]  # logging must never change the decision.
+        except Exception:  # ruff:ignore[catch-exception-or-base-exception]  # logging must never change the decision.
             self._on_error("could not prune the decision log")

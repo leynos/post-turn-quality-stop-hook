@@ -114,7 +114,7 @@ class TestRunBuildTargets:
             ),
         ],
     )
-    def test_a_success_uses_the_resolved_command_exactly(  # ruff:ignore[too-many-arguments]  # one parameter per recorded result component.
+    def test_a_success_uses_the_resolved_command_exactly(  # ruff:ignore[too-many-parameters]  # one parameter per recorded result component.
         self,
         driver: driver_mod.BuildDriver,
         resolved: str,

@@ -144,13 +144,13 @@ class NullObserver:
         """Write the fixed warning through the injected channel."""
         self._warn(message)
 
-    def stage(  # ruff:ignore[no-self-use]  # instance method is the protocol contract.
+    def stage(  # ruff:ignore[unused-self]  # instance method is the protocol contract.
         self, *_args: object, **_kwargs: object
     ) -> contextlib.AbstractContextManager[None]:
         """Return a no-op stage recorder."""
         return contextlib.nullcontext()
 
-    def command_started(  # ruff:ignore[no-self-use]  # instance method is the protocol contract.
+    def command_started(  # ruff:ignore[unused-self]  # instance method is the protocol contract.
         self, *_args: object, **_kwargs: object
     ) -> CommandToken | None:
         """Record nothing and return no token."""
@@ -165,7 +165,7 @@ class NullObserver:
     def repository_observed(self, *_args: object, **_kwargs: object) -> None:
         """Record nothing."""
 
-    def records_repository_facts(  # ruff:ignore[no-self-use]  # instance method is the protocol contract.
+    def records_repository_facts(  # ruff:ignore[unused-self]  # instance method is the protocol contract.
         self,
     ) -> bool:
         """Keep no facts, so their collection may be skipped."""
@@ -228,7 +228,7 @@ class RecorderObserver:
         """Record the observed repository facts."""
         self._recorder.set_repository(**fields)
 
-    def records_repository_facts(self) -> bool:  # ruff:ignore[no-self-use]  # instance method is the protocol contract.
+    def records_repository_facts(self) -> bool:  # ruff:ignore[unused-self]  # instance method is the protocol contract.
         """Persist the facts through the run's recorder."""
         return True
 

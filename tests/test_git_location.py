@@ -102,7 +102,7 @@ def _query_answering(
     Discovery still runs against the real repository the fixture built.
     """
 
-    def run_git(  # ruff:ignore[too-many-arguments]  # mirrors the runner protocol.
+    def run_git(  # ruff:ignore[too-many-parameters]  # mirrors the runner protocol.
         cmd: list[str],
         cwd: Path,
         *,
@@ -850,7 +850,7 @@ class TestSubstitutedEnvironmentAndRunner:
         before = self._snapshot(repo)
         calls: list[tuple[list[str], str]] = []
 
-        def run_git(  # ruff:ignore[too-many-arguments]  # mirrors the runner protocol.
+        def run_git(  # ruff:ignore[too-many-parameters]  # mirrors the runner protocol.
             cmd: list[str],
             cwd: Path,
             *,
@@ -954,7 +954,7 @@ class TestSubstitutedEnvironmentAndRunner:
         environ["GIT_DIR"] = ".git"
         seen: list[dict[str, str]] = []
 
-        def run_git(  # ruff:ignore[too-many-arguments]  # mirrors the runner protocol.
+        def run_git(  # ruff:ignore[too-many-parameters]  # mirrors the runner protocol.
             cmd: list[str],
             cwd: Path,
             *,
@@ -991,7 +991,7 @@ class TestSubstitutedEnvironmentAndRunner:
         repo = _real_repository(tmp_path)
         seen: list[float | None] = []
 
-        def run_git(  # ruff:ignore[too-many-arguments]  # mirrors the runner protocol.
+        def run_git(  # ruff:ignore[too-many-parameters]  # mirrors the runner protocol.
             cmd: list[str],
             cwd: Path,
             *,

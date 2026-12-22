@@ -177,7 +177,7 @@ def _fixed_environment(*_args: object, **_kwargs: object) -> dict[str, str]:
 @contextlib.contextmanager
 def controlled_repository(
     scenario: DriverScenario,
-) -> cabc.Iterator[ControlledRepository]:
+) -> cabc.Generator[ControlledRepository]:
     """Create the scenario's manifests and pin its tool lookup for one example."""
     with tempfile.TemporaryDirectory() as raw_repo:
         repo = Path(raw_repo)

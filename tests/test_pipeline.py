@@ -250,7 +250,7 @@ class TestCompushCheckCompatibility:
         """A star-import still receives the helper it received before the split."""
         namespace: dict[str, object] = {}
 
-        exec(  # noqa: S102 - the import surface is the subject of the test
+        exec(  # ruff: ignore[exec] - the import surface is the subject of the test
             "from post_turn_quality_stop_hook.pipeline import *", namespace
         )
 
@@ -405,7 +405,7 @@ class TestRunStopChecksBranchStateGates:
     driver = driver_mod.BuildDriver("make", "make", "Makefile")
     _pass = pipeline_mod.BranchStateGateDecision(gate="test", outcome="pass")
 
-    def _run(  # ruff:ignore[too-many-arguments]  # each prepared boundary is an independent input.
+    def _run(  # ruff:ignore[too-many-parameters]  # each prepared boundary is an independent input.
         self,
         operations: FakeRepositoryOperations,
         *,
@@ -1908,7 +1908,7 @@ class TestUnpushedUpstreamOptOut:
         ], f"expected the gate warning, got {observer.warnings!r}"
 
 
-def _comparison(  # noqa: PLR0913 - mirrors the value object it builds
+def _comparison(  # ruff: ignore[too-many-parameters] - mirrors the value object it builds
     remote: str,
     branch: str,
     *,

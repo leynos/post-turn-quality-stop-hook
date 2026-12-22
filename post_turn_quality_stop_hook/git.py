@@ -269,7 +269,7 @@ def verify_ref(repo: Path, ref: str) -> tuple[bool, HookError | None]:
     return True, None
 
 
-def ensure_remote_branch_ref[TokenT](  # ruff:ignore[too-many-arguments]  # repo, remote, branch, the fetch policy and the observer are distinct inputs.
+def ensure_remote_branch_ref[TokenT](  # ruff:ignore[too-many-parameters]  # repo, remote, branch, the fetch policy and the observer are distinct inputs.
     repo: Path,
     remote: str,
     branch: str,
@@ -341,7 +341,7 @@ def ensure_remote_branch_ref[TokenT](  # ruff:ignore[too-many-arguments]  # repo
     return True, None, fetched
 
 
-def ensure_base_ref[TokenT](  # ruff:ignore[too-many-arguments]  # repo, base ref, fetch policy, remote and observer are distinct inputs.
+def ensure_base_ref[TokenT](  # ruff:ignore[too-many-parameters]  # repo, base ref, fetch policy, remote and observer are distinct inputs.
     repo: Path,
     base_ref: str,
     *,

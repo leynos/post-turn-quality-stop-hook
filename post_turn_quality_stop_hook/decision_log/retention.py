@@ -35,7 +35,7 @@ _DIRECTORY_FLAG = getattr(os, "O_DIRECTORY", 0)
 _HAS_DIR_FD = os.unlink in os.supports_dir_fd
 
 
-def prune_old_logs(  # ruff:ignore[too-many-arguments]  # directory, window, date, error sink and the four ownership queries are distinct inputs, and each guard returns its own outcome.
+def prune_old_logs(  # ruff:ignore[too-many-parameters]  # directory, window, date, error sink and the four ownership queries are distinct inputs, and each guard returns its own outcome.
     log_dir: Path,
     retention_days: int,
     *,
@@ -132,7 +132,7 @@ def prune_old_logs(  # ruff:ignore[too-many-arguments]  # directory, window, dat
         )
 
 
-def _prune_candidates(  # ruff:ignore[too-many-arguments]  # the directory, window, candidates and four ownership queries are distinct inputs.
+def _prune_candidates(  # ruff:ignore[too-many-parameters]  # the directory, window, candidates and four ownership queries are distinct inputs.
     log_dir: Path,
     candidates: cabc.Iterable[Path],
     cutoff: dt.date,
@@ -162,7 +162,7 @@ def _prune_candidates(  # ruff:ignore[too-many-arguments]  # the directory, wind
     return _prune_with_directory(candidates, cutoff, can_delete, on_error, directory)
 
 
-def _prune_with_directory(  # ruff:ignore[too-many-arguments,too-many-positional-arguments]  # the candidates, window, ownership predicate, warning sink and directory are distinct.
+def _prune_with_directory(  # ruff:ignore[too-many-parameters,too-many-positional-parameters]  # the candidates, window, ownership predicate, warning sink and directory are distinct.
     candidates: cabc.Iterable[Path],
     cutoff: dt.date,
     can_delete: cabc.Callable[[Path], bool],
@@ -180,7 +180,7 @@ def _prune_with_directory(  # ruff:ignore[too-many-arguments,too-many-positional
 
 
 @contextlib.contextmanager
-def _opened_directory(log_dir: Path) -> cabc.Iterator[int | None]:
+def _opened_directory(log_dir: Path) -> cabc.Generator[int | None]:
     """Open ``log_dir`` so entry operations can be relative to it.
 
     A directory that cannot be opened is reported as ``None``: the deletion
@@ -214,7 +214,7 @@ def _window_guard(  # ruff:ignore[complex-structure]  # each guard skips the swe
     directory: int | None,
     retention_days: int,
     on_error: cabc.Callable[[str], None] | None,
-) -> cabc.Iterator[int | None]:
+) -> cabc.Generator[int | None]:
     """Yield this sweep's window while holding the directory's window lock.
 
     The lock is held across the read, the maximum update and the pruning
@@ -376,7 +376,7 @@ def _confirms(
     """
     try:
         return query(path) is expected
-    except Exception:  # ruff:ignore[blind-except]  # an unknown answer preserves the file.
+    except Exception:  # ruff:ignore[catch-exception-or-base-exception]  # an unknown answer preserves the file.
         return False
 
 
@@ -391,7 +391,7 @@ def _is_untracked(is_tracked: cabc.Callable[[Path], bool | None], path: Path) ->
     return _confirms(is_tracked, path, expected=False)
 
 
-def _is_prunable(  # ruff:ignore[too-many-arguments,too-many-positional-arguments,too-many-return-statements]  # the four ownership queries are independent rules; each failing rule preserves the file.
+def _is_prunable(  # ruff:ignore[too-many-parameters,too-many-positional-parameters,too-many-return-statements]  # the four ownership queries are independent rules; each failing rule preserves the file.
     path: Path,
     is_tracked: cabc.Callable[[Path], bool | None],
     is_tracked_entry: cabc.Callable[[Path], bool | None],
@@ -438,7 +438,7 @@ def _is_prunable(  # ruff:ignore[too-many-arguments,too-many-positional-argument
         return False
     try:
         inside = in_worktree(path)
-    except Exception:  # ruff:ignore[blind-except]  # an unknown answer preserves the file.
+    except Exception:  # ruff:ignore[catch-exception-or-base-exception]  # an unknown answer preserves the file.
         return False
     if inside is None:
         return False

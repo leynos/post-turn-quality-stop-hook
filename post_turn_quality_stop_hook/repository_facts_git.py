@@ -31,25 +31,25 @@ class GitRepositoryFactsSource:
     always reads the repository as it is at that moment.
     """
 
-    def current_branch(  # ruff:ignore[no-self-use]  # instance method is the port contract.
+    def current_branch(  # ruff:ignore[unused-self]  # instance method is the port contract.
         self, repo: Path
     ) -> tuple[str | None, HookError | None]:
         """Return the checked-out branch, or ``None`` with the read failure."""
         return git.current_branch(repo)
 
-    def head_commit(  # ruff:ignore[no-self-use]  # instance method is the port contract.
+    def head_commit(  # ruff:ignore[unused-self]  # instance method is the port contract.
         self, repo: Path
     ) -> tuple[str | None, HookError | None]:
         """Return the current ``HEAD`` commit, or ``None`` with the failure."""
         return git.head_commit(repo)
 
-    def has_uncommitted_changes(  # ruff:ignore[no-self-use]  # instance method is the port contract.
+    def has_uncommitted_changes(  # ruff:ignore[unused-self]  # instance method is the port contract.
         self, repo: Path
     ) -> tuple[bool | None, HookError | None]:
         """Return whether the worktree is dirty, or ``None`` with the failure."""
         return git.has_uncommitted_changes(repo)
 
-    def is_ahead_of_upstream(  # ruff:ignore[no-self-use]  # instance method is the port contract.
+    def is_ahead_of_upstream(  # ruff:ignore[unused-self]  # instance method is the port contract.
         self, repo: Path, upstream_ref: str
     ) -> tuple[bool | None, HookError | None]:
         """Return whether ``HEAD`` is ahead of ``upstream_ref``, or the failure."""

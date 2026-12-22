@@ -346,7 +346,7 @@ def get_make_targets(repo: Path) -> TargetEnumeration:
         )
 
 
-def get_netsuke_targets(  # ruff:ignore[too-many-arguments]  # repository, executable, environment, home and runner are distinct inputs.
+def get_netsuke_targets(  # ruff:ignore[too-many-parameters]  # repository, executable, environment, home and runner are distinct inputs.
     repo: Path,
     executable: str = "netsuke",
     *,
@@ -441,7 +441,7 @@ def get_netsuke_targets(  # ruff:ignore[too-many-arguments]  # repository, execu
     )
 
 
-def get_build_targets(  # ruff:ignore[too-many-arguments]  # repository, driver, environment, home and runner are distinct inputs.
+def get_build_targets(  # ruff:ignore[too-many-parameters]  # repository, driver, environment, home and runner are distinct inputs.
     repo: Path,
     driver: BuildDriver,
     *,

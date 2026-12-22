@@ -1380,7 +1380,7 @@ class TestMain:
         printed_before_open: list[str] = []
 
         @contextlib.contextmanager
-        def _recording_run(**_kwargs: object) -> typ.Iterator[object]:
+        def _recording_run(**_kwargs: object) -> typ.Generator[object]:
             """Record what had been printed when the log run opened."""
 
             class _Run:
@@ -1660,7 +1660,7 @@ class TestMain:
                 """Mark no block decision."""
 
         @contextlib.contextmanager
-        def _capture_log_run(**kwargs: object) -> typ.Iterator[_NullRun]:
+        def _capture_log_run(**kwargs: object) -> typ.Generator[_NullRun]:
             """Record the base ref the log lifecycle was given."""
             captured["base_ref"] = kwargs["base_ref"]
             captured["process"] = kwargs["process"]
