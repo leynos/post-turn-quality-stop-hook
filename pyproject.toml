@@ -213,44 +213,9 @@ strict = true
 # definitions exactly; they do not cover future members of the module or the
 # class.
 [[tool.skylos.dead_code.entrypoints]]
-type = "function"
-full_name = [
-  "post_turn_quality_stop_hook.upstream.fetch_upstream_head",
-  "post_turn_quality_stop_hook.upstream._qualify_upstream_ref",
-  "post_turn_quality_stop_hook.upstream._delete_temp_ref",
-  "post_turn_quality_stop_hook.upstream._fetch_failure",
-  "post_turn_quality_stop_hook.upstream._launch_failure",
-  "post_turn_quality_stop_hook.upstream._configured_upstream",
-  "post_turn_quality_stop_hook.upstream._checkout_state",
-  "post_turn_quality_stop_hook.upstream._observed_fetch",
-]
-path = "post_turn_quality_stop_hook/upstream.py"
-reason = """
-`pipeline.refresh_upstream_head` calls `source.refresh_comparison()` on an
-`UpstreamHeadSource`-typed variable, which resolves at runtime to
-`GitUpstreamHeadSource.refresh_comparison`. That method calls `_head_for`,
-which calls `fetch_upstream_head`, which calls `_qualify_upstream_ref`,
-`_delete_temp_ref`, `_fetch_failure`, and (on a transport launch error)
-`_launch_failure`; it also calls `_configured_upstream` and
-`_checkout_state`. The pinned Skylos scan does not follow Protocol
-dispatch, and an entry-point rule exempts only the symbol it names, so it sees
-no static caller for this live chain. The runtime seam is exercised by
-`tests/test_pipeline.py::TestUnpushedUpstreamPort`,
-`tests/test_pipeline.py::TestUpstreamPortBoundary`, and
-`tests/test_upstream_adapter.py::TestGitUpstreamHeadSource`.
-"""
-
-# The free-space guard reaches its filesystem operations through the
-# ``TempFilesystem`` Protocol declared in ``disk_probe``, so Skylos cannot
-# follow the call from ``pipeline`` into ``SystemTempFilesystem`` and its
-# helpers. These rules name the live adapter and the helpers reachable only
-# through it. The runtime seams are exercised by
-# ``tests/test_disk_space_pipeline.py`` and ``tests/test_disk_space.py``.
-[[tool.skylos.dead_code.entrypoints]]
 type = "method"
 full_name = [
   "post_turn_quality_stop_hook.disk_probe.SystemTempFilesystem.disk_usage",
-  "post_turn_quality_stop_hook.disk_probe.SystemTempFilesystem.probe_temp_dir",
 ]
 path = "post_turn_quality_stop_hook/disk_probe.py"
 reason = """
@@ -260,56 +225,6 @@ reason = """
 adapter's methods have no static caller.
 """
 
-[[tool.skylos.dead_code.entrypoints]]
-type = "function"
-full_name = [
-  "post_turn_quality_stop_hook.disk_probe.probe_temp_dir",
-  "post_turn_quality_stop_hook.disk_probe._close_and_remove",
-]
-path = "post_turn_quality_stop_hook/disk_probe.py"
-reason = """
-``SystemTempFilesystem.probe_temp_dir`` calls the module-level probe, which
-calls ``_close_and_remove``. Skylos cannot reach them through the Protocol
-dispatch into the adapter, so it sees no static caller.
-"""
-
-[[tool.skylos.dead_code.entrypoints]]
-type = "method"
-full_name = [
-  "post_turn_quality_stop_hook.upstream.GitUpstreamHeadSource.refresh_comparison",
-  "post_turn_quality_stop_hook.upstream.GitUpstreamHeadSource._checkout_matching",
-  "post_turn_quality_stop_hook.upstream.GitUpstreamHeadSource._remote_names",
-  "post_turn_quality_stop_hook.upstream.GitUpstreamHeadSource._head_for",
-]
-path = "post_turn_quality_stop_hook/upstream.py"
-reason = """
-`hook._git_upstream_source` builds `GitUpstreamHeadSource` and injects it as
-an `UpstreamHeadSource`, and `pipeline.refresh_upstream_head` calls
-`refresh_comparison()` through that Protocol, which is declared in
-`upstream_port`. The pinned Skylos scan does not model Protocol dispatch
-across modules, so the adapter's public method and the private helpers it
-calls have no static caller. The runtime seam is exercised by
-`tests/test_pipeline.py::TestUnpushedUpstreamPort` and
-`tests/test_pipeline.py::TestUpstreamPortBoundary`.
-"""
-
-# `RetentionSchedule.apply` is called through the `retention` attribute the
-# composition edge invokes once the configured window is known.
-[[tool.skylos.dead_code.entrypoints]]
-type = "method"
-full_name = [
-  "post_turn_quality_stop_hook.decision_log.schedule.RetentionSchedule.apply",
-]
-path = "post_turn_quality_stop_hook/decision_log/schedule.py"
-reason = """
-`hook_composition.apply_config_settings` calls `decision_log.retention.apply`
-once the authoritative configuration resolves the retention window. The pinned
-scan does not follow the attribute held on the log, so it sees no static
-caller. `tests/test_decision_log_settings.py` exercises this path through
-`apply_config_settings`.
-"""
-
-# `ObserverFetchObserver` implements the Git helpers' `FetchObserver` protocol.
 [[tool.skylos.dead_code.entrypoints]]
 type = "method"
 full_name = [
@@ -410,10 +325,6 @@ full_name = [
   "post_turn_quality_stop_hook.capture._LineSplitter._reset_line_state",
   "post_turn_quality_stop_hook.capture._LineSplitter.finish",
   "post_turn_quality_stop_hook.capture._EvidenceBuffer.feed",
-  "post_turn_quality_stop_hook.capture._EvidenceBuffer._evict_old_pending",
-  "post_turn_quality_stop_hook.capture._EvidenceBuffer._record_strong_context",
-  "post_turn_quality_stop_hook.capture._EvidenceBuffer._start_strong_group",
-  "post_turn_quality_stop_hook.capture._EvidenceBuffer._flush_strong_group",
   "post_turn_quality_stop_hook.capture._EvidenceBuffer._commit_source_block",
   "post_turn_quality_stop_hook.capture._EvidenceBuffer._resolve_marker",
   "post_turn_quality_stop_hook.capture._EvidenceBuffer.result",
@@ -455,10 +366,6 @@ rule names it exactly instead.
 
 [tool.skylos.whitelist]
 names = []
-
-[tool.skylos.whitelist.documented]
-"compush_check" = "Retained for downstream compatibility; active branch-state gates are configuration-driven"
-
 
 [build-system]
 requires = ["hatchling"]

@@ -43,7 +43,7 @@ PYTHON_TARGETS ?= post_turn_quality_stop_hook tests
 # The dead-code gate is the installed df12-skylos command; its `skylos` extra
 # carries the one Skylos pin. Skylos parses source with its own runtime AST, so
 # the tool environment runs Python 3.14.
-DF12_PYTHON_LINTS_SHA = 56ad71721c3f1f2164ec84b69150582488f1a927
+DF12_PYTHON_LINTS_SHA = 53468d808fb322146f084bc282a83d934c62ebc5
 SKYLOS = $(UV_GATE) tool --python 3.14 --from \
   'df12-python-lints[skylos] @ git+https://github.com/leynos/df12-python-lints.git@$(DF12_PYTHON_LINTS_SHA)' \
   -- df12-skylos
