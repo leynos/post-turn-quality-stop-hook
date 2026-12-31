@@ -82,7 +82,6 @@ jobs:
           python-source: ./post_turn_quality_stop_hook
           output-path: coverage.xml
           format: cobertura
-          pytest-workers: ''
           with-ratchet: 'true'
 
       # No env binds the token. The uploader is a composite action: a token in

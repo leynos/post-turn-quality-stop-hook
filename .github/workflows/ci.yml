@@ -86,6 +86,5 @@ jobs:
           python-source: ./post_turn_quality_stop_hook
           output-path: coverage.xml
           format: cobertura
-          pytest-workers: ''
           with-ratchet: 'true'
           publish-artefact: 'false'
