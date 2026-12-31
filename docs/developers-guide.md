@@ -1414,12 +1414,12 @@ colour there costs nothing.
 
 `make lint` runs Ruff followed by a blocking Skylos dead-code scan over
 `post_turn_quality_stop_hook`, explicitly excluding `tests`. The CI `lint-test`
-job runs the same target, then the shared-actions `df12-skylos` action. The
-gate is the `df12-skylos` command from `df12-python-lints`, pinned by commit in
-the Makefile (`DF12_PYTHON_LINTS_SHA`); its `skylos` extra carries the one
-Skylos version, and it uses only local, non-interactive dead-code analysis. Its
-behaviour and tests live in `df12-python-lints`; this repository keeps only the
-configuration in `[tool.df12_skylos]` and `[tool.skylos]`.
+job runs the same target. The gate is the `df12-skylos` command from
+`df12-python-lints`, pinned by commit in the Makefile
+(`DF12_PYTHON_LINTS_SHA`); its `skylos` extra carries the one Skylos version,
+and it uses only local, non-interactive dead-code analysis. Its behaviour and
+tests live in `df12-python-lints`; this repository keeps only the configuration
+in `[tool.df12_skylos]` and `[tool.skylos]`.
 
 Skylos parses source with its own runtime AST, so the tool environment runs
 Python 3.14 (`python` in `[tool.df12_skylos]`). Pinning that parsing runtime
