@@ -178,7 +178,7 @@ pytest_add_cli_args = [
 # the working directory, so mutmut's mutants/ sandbox needs it too. The
 # scripts directory is named rather than the file inside it: mutmut copies a
 # file without creating its parent directory.
-also_copy = ["docs/templates/", "scripts/", "Makefile"]
+also_copy = ["docs/templates/", "scripts/", "Makefile", "scripts/uv_gate.py"]
 
 [tool.ty.environment]
 # Tests import sibling support modules such as ``quality_support`` by name,
