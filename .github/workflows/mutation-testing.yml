@@ -20,6 +20,10 @@ jobs:
       id-token: write # OIDC workflow-source resolution
     uses: leynos/shared-actions/.github/workflows/mutation-mutmut.yml@cf35217c1372ad9ab76a841fb642b84ee3b98da7
     with:
+      # The driver contract tests need a released Netsuke, as in CI.
+      setup-commands: |
+        cargo install cargo-binstall --version 1.21.1 --locked
+        cargo binstall --no-confirm --locked --version 0.1.0-beta4 netsuke-build
       # Flat package layout: the mutable source lives at the repo root.
       paths: "post_turn_quality_stop_hook/"
       module-prefix-strip: ""
