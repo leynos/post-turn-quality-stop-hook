@@ -14,15 +14,24 @@ byte-for-byte as ``scripts/uv_gate.py``. It implements the procedure in
 * ``run`` runs ``uv run --frozen --offline <command>``. It never goes online
   and never retries, whatever the failure.
 * ``tool`` runs ``uv tool run --offline`` for a pinned tool. Like ``prepare``,
-  it goes online once, and only for the same four proven misses. A tool spec is
+  only its resolution probe can go online once on a proven miss. A tool spec is
   pinned by ``name==VERSION``, ``name@VERSION``, ``git+URL@<full commit SHA>`` or
   the direct reference ``name[extra] @ git+URL@<full commit SHA>``.
+* ``script`` runs a PEP 723 inline-metadata script. ``uv sync --script
+  --offline`` prepares its environment, going online once on a proven miss, and
+  ``uv run --offline --script`` then runs it once. A ``<script>.lock`` beside the
+  script is enforced with ``--locked`` and ``--frozen``; without one, every
+  dependency in the inline block must be pinned exactly.
 
-Every invocation uses a cleaned environment (no inherited Git configuration,
+Every invocation uses a cleaned environment (no ``GIT_CONFIG_*`` variables,
 tokens or ``BASH_ENV``, no ``~/.lody`` on ``PATH``, no Git prompts, and
 ``/usr/bin/git`` for Git-backed fetches) and the global uv cache. When the
 cache and the project's virtual environment are on different filesystems it
 sets ``UV_LINK_MODE=copy``.
+
+The steps that may fetch (``prepare``, the ``tool`` probe and each online retry)
+also read no global or system Git configuration, apart from ``safe.directory``.
+The command that ``run`` or ``tool`` executes keeps the caller's.
 
 The helper never refreshes a lock file, never purges a cache and never
 retries a failed test, stale lock, authentication error or missing package.
@@ -30,9 +39,11 @@ Its exit status is uv's exit status; its own refusals exit with status 2.
 Failures print one ``uv-gate: <class>: ...`` line on standard error after uv's
 own output, which is passed through unchanged.
 
-Only the short, fixed ``uv cache dir`` query has a timeout. The commands uv
-runs for the caller have none, because a test suite may run for a long time:
-the CI job's own timeout is their bound.
+Two short, fixed queries have a timeout of ``CACHE_QUERY_SECONDS``:
+``uv --no-config cache dir``, and ``git config --get-all safe.directory`` run
+from the filesystem root. The commands uv runs for the caller have none,
+because a test suite may run for a long time: the CI job's own timeout is their
+bound.
 
 Python 3.9 or later is enough: the file uses only the standard library.
 """
@@ -55,14 +66,21 @@ from pathlib import Path
 if typ.TYPE_CHECKING:
     import collections.abc as cabc
 
-VERSION = "0.2.4"
+    RunGit = cabc.Callable[[cabc.Mapping[str, str]], tuple[int, str]]
+
+VERSION = "0.2.6"
 REFUSAL_STATUS = 2
 ALLOW_ONLINE_VARIABLE = "UV_GATE_ALLOW_ONLINE"
 SYSTEM_GIT = Path("/usr/bin/git")
+# `name@version` commands that name an interpreter, which uv reads as written.
+INTERPRETERS = ("python", "python3", "pypy", "graalpy", "cpython")
 TAIL_BYTES = 65536
 # The cache query is short and fixed; the commands uv runs for the caller are
 # bounded only by the caller's own job timeout, since a test suite may be slow.
 CACHE_QUERY_SECONDS = 60
+# How long to keep forwarding standard error after uv exits. A detached child
+# can hold the pipe open for ever, so end of file is not waited for.
+DRAIN_SECONDS = 5
 
 # Inherited uv switches that would override the gate's own policy: offline or
 # no-cache state defeats the online step and the global cache, and the
@@ -79,15 +97,21 @@ STRIPPED_PREFIXES = ("GIT_CONFIG_", "UV_REFRESH", "UV_UPGRADE")
 # prepared environment. The procedure forbids all of them as automatic recovery.
 # fmt: off
 FORBIDDEN_FLAGS = (
-    "--no-offline", "--no-cache", "--no-frozen", "--no-locked", "--locked",
-    "--frozen", "--offline",
+    "--no-offline", "--no-cache", "--no-cache-dir", "--no-frozen", "--no-locked",
+    "--cache-dir",  # the helper chooses the cache; the flag would override it
+    "--force-reinstall",  # uv's hidden alias of --reinstall
+    "--locked", "--frozen", "--offline",
 )
 # fmt: on
 # Whole families, so ``--refresh-package`` and friends are refused too.
 FORBIDDEN_PREFIXES = ("--refresh", "--upgrade", "--reinstall")
 # Short aliases: ``-U`` (upgrade), ``-P`` (upgrade package), ``-n`` (no cache).
-FORBIDDEN_SHORT = "UPn"
+FORBIDDEN_SHORT = ("U", "P", "n")
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
+# The PEP 723 block grammar, as that specification gives it.
+SCRIPT_BLOCK = re.compile(
+    r"(?m)^# /// (?P<type>[a-zA-Z0-9-]+)$\n(?P<content>(^#(| .*)$\n)+)^# ///$"
+)
 # Terminal escape sequences (CSI): colour codes uv may add to its own output.
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 PINNED_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[^\]]+\])?")
@@ -299,14 +323,148 @@ def clean_environment(environ: cabc.Mapping[str, str], home: Path) -> dict[str, 
         for key, value in environ.items()
         if key not in STRIPPED_VARIABLES and not key.startswith(STRIPPED_PREFIXES)
     }
-    lody = str(home / ".lody")
+    lody = os.path.normpath(home / ".lody")
     env["PATH"] = os.pathsep.join(
         item
         for item in env.get("PATH", "").split(os.pathsep)
-        if item != lody and not item.startswith(lody + os.sep)
+        if not f"{os.path.normpath(item)}{os.sep}".startswith(lody + os.sep)
     )
     env["GIT_TERMINAL_PROMPT"] = "0"
     return env
+
+
+def _capture(
+    argv: list[str],
+    env: cabc.Mapping[str, str],
+    timeout: float,
+    cwd: str | None = None,
+) -> tuple[int, str, str]:
+    """Run a short query and return its status, output and standard error.
+
+    Raises
+    ------
+    OSError
+        When the command cannot be started.
+    subprocess.TimeoutExpired
+        When it does not answer; the process is killed first.
+    """
+    process = subprocess.Popen(  # noqa: S603  # fixed argv, no shell
+        argv,
+        env=dict(env),
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        out, err = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        raise
+    return process.returncode, out, err
+
+
+def _run_git(
+    env: cabc.Mapping[str, str], timeout: float = CACHE_QUERY_SECONDS
+) -> tuple[int, str]:
+    """List ``safe.directory`` with ``git config``, from the filesystem root.
+
+    Parameters
+    ----------
+    env:
+        The environment Git is found in and runs in.
+    timeout:
+        The longest to wait for Git, in seconds.
+
+    Returns
+    -------
+    tuple[int, str]
+        Git's exit status and NUL-terminated values. A host with no Git reports
+        status 1, Git's own status for an unset key.
+
+    Raises
+    ------
+    OSError
+        When Git cannot be started.
+    subprocess.TimeoutExpired
+        When Git does not answer; the process is killed first.
+    """
+    # An inherited GIT_DIR or GIT_CONFIG would make Git read a repository's own
+    # file here, and its values would come back with command-scope trust.
+    env = {k: v for k, v in env.items() if k not in {"GIT_DIR", "GIT_CONFIG"}}
+    git = shutil.which("git", path=env.get("PATH"))
+    if git is None:
+        return 1, ""
+    argv = [git, "config", "--null", "--get-all", "safe.directory"]
+    # Run from the filesystem root, so that no repository's settings are read.
+    return _capture(argv, env, timeout, cwd=os.sep)[:2]
+
+
+def safe_directories(
+    env: cabc.Mapping[str, str], run_git: RunGit = _run_git
+) -> list[str]:
+    """Ask Git which directories the global and system settings trust.
+
+    The query writes nothing and prints nothing.
+
+    Parameters
+    ----------
+    env:
+        The cleaned environment the query runs in.
+    run_git:
+        Returns Git's exit status and output. Tests inject it.
+
+    Returns
+    -------
+    list[str]
+        The values in order; none when the key is not set.
+
+    Raises
+    ------
+    GateError
+        When the settings cannot be read.
+    """
+    try:
+        status, listed = run_git(env)
+    except (OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
+        message = f"`git config` failed: {exc}"
+        raise GateError(message) from exc
+    if status not in {0, 1}:  # 1 means the key is not set
+        message = f"`git config` exited with status {status}"
+        raise GateError(message)
+    return listed.split("\0")[:-1] if status == 0 else []
+
+
+def isolated_git_environment(
+    env: cabc.Mapping[str, str], trusted: cabc.Sequence[str]
+) -> dict[str, str]:
+    """Return ``env`` for a step that may fetch: no global or system Git config.
+
+    A source must resolve the same way on every machine, so a personal
+    ``url.insteadOf`` or credential helper is not read. ``trusted`` is carried
+    over as ``safe.directory``, because it names no source and a build that
+    asks Git for its version needs it in a container.
+
+    Parameters
+    ----------
+    env:
+        The cleaned environment; it is not modified.
+    trusted:
+        The ``safe.directory`` values to keep.
+
+    Returns
+    -------
+    dict[str, str]
+        The isolated environment.
+    """
+    isolated = {**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    for index, value in enumerate(trusted):
+        isolated[f"GIT_CONFIG_KEY_{index}"] = "safe.directory"
+        isolated[f"GIT_CONFIG_VALUE_{index}"] = value
+    if trusted:
+        isolated["GIT_CONFIG_COUNT"] = str(len(trusted))
+    return isolated
 
 
 def device_of(path: Path) -> int:
@@ -415,12 +573,19 @@ def copy_mode_required(
 class Context:
     """The cleaned environment, the located uv and the selected cache."""
 
-    def __init__(self, env: dict[str, str], uv: str, cache: Path) -> None:
-        """Hold the resolved execution context."""
+    def __init__(
+        self, env: dict[str, str], uv: str, cache: Path, run_git: RunGit = _run_git
+    ) -> None:
+        """Hold the resolved execution context; ``run_git`` is how Git is asked."""
+        self.run_git = run_git
         self.env = env
         self.uv = uv
         self.cache = cache
         self._shim_dir: str | None = None
+
+    def with_env(self, env: dict[str, str]) -> Context:
+        """Return a context that runs uv in ``env``; this one keeps the shim."""
+        return Context(env, self.uv, self.cache, self.run_git)
 
     def install_git_shim(self) -> None:
         """Put ``/usr/bin/git`` first on ``PATH`` through a one-file shim dir."""
@@ -445,27 +610,22 @@ def _query_cache_dir(uv: str, env: dict[str, str]) -> str:
     stripped defensively.
     """
     try:
-        process = subprocess.Popen(  # noqa: S603  # fixed argv, no shell
+        status, stdout, stderr = _capture(
             [uv, "--no-config", "cache", "dir"],
-            env={**env, "NO_COLOR": "1"},
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            {**env, "NO_COLOR": "1"},
+            CACHE_QUERY_SECONDS,
         )
-        stdout, stderr = process.communicate(timeout=CACHE_QUERY_SECONDS)
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         message = f"cannot run {uv} to find the cache directory: {exc}"
         raise GateError(message) from exc
     except subprocess.TimeoutExpired as exc:
-        process.kill()
-        process.communicate()
         message = (
             f"`{uv} --no-config cache dir` did not answer within {CACHE_QUERY_SECONDS}s"
         )
         raise GateError(message) from exc
-    if process.returncode != 0 or not stdout.strip():
+    if status != 0 or not stdout.strip():
         message = (
-            f"`{uv} --no-config cache dir` failed with status {process.returncode}: "
+            f"`{uv} --no-config cache dir` failed with status {status}: "
             f"{stderr.strip()}"
         )
         raise GateError(message)
@@ -475,7 +635,7 @@ def _query_cache_dir(uv: str, env: dict[str, str]) -> str:
 def _cache_location(
     environ: cabc.Mapping[str, str], uv: str, env: dict[str, str]
 ) -> Path:
-    """Return the absolute global cache directory, created, or refuse.
+    """Return the absolute global cache directory or refuse.
 
     On GitHub Actions the ``UV_CACHE_DIR`` that ``setup-uv`` and ``setup-rust``
     restore and save is used, because any other directory would be a cache that
@@ -488,12 +648,16 @@ def _cache_location(
     if not cache.is_absolute():
         message = f"the uv cache location {str(cache)!r} is not an absolute path"
         raise GateError(message)
+    return cache
+
+
+def _ensure_cache(cache: Path) -> None:
+    """Create a validated cache path before probing its filesystem."""
     try:
         cache.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         message = f"cannot create the uv cache directory {cache}: {exc}"
         raise GateError(message) from exc
-    return cache
 
 
 def _locate_uv(env: cabc.Mapping[str, str]) -> str:
@@ -554,6 +718,7 @@ def build_context(
     env = clean_environment(environ, home or Path.home())
     uv = _locate_uv(env)
     cache = _cache_location(environ, uv, env)
+    _ensure_cache(cache)
     env["UV_CACHE_DIR"] = str(cache)
     configured = env.get("UV_PROJECT_ENVIRONMENT")
     environment_path = (repo / configured) if configured else repo / ".venv"
@@ -573,6 +738,37 @@ def _forward_stderr(chunk: bytes) -> bool:
     return True
 
 
+def _pump(stream: typ.IO[bytes], tail: bytearray, exited: threading.Event) -> None:
+    """Copy the child's standard error from ``stream`` to ours, keeping the tail.
+
+    The reader owns ``stream`` and closes it only at end of file. An abandoned
+    reader must keep its descriptor open, or a later child's pipe could be
+    given the same number and be read by this one.
+
+    A failed write stops the forwarding but never the reading: a child that
+    blocks on a full pipe would otherwise hang ``process.wait()``. Nothing is
+    forwarded once ``exited`` is set.
+    """
+    forwarding = True
+    with stream:
+        while chunk := os.read(stream.fileno(), 4096):
+            tail.extend(chunk)
+            del tail[:-TAIL_BYTES]
+            forwarding = forwarding and not exited.is_set() and _forward_stderr(chunk)
+
+
+def _drain(reader: threading.Thread, exited: threading.Event) -> None:
+    """Wait a bounded time for the last of the child's standard error.
+
+    A detached child can hold the pipe open for ever. Anything written after
+    the wait is neither forwarded nor in the tail, which is said aloud.
+    """
+    reader.join(DRAIN_SECONDS)
+    exited.set()
+    if reader.is_alive():
+        say(f"stderr was not fully read after {DRAIN_SECONDS} s; it may be incomplete.")
+
+
 def _run_streaming(argv: list[str], env: dict[str, str]) -> tuple[int, str]:
     """Run ``argv``, passing standard error through while keeping its tail."""
     tail = bytearray()
@@ -587,19 +783,8 @@ def _run_streaming(argv: list[str], env: dict[str, str]) -> tuple[int, str]:
     if stream is None:  # pragma: no cover - PIPE was requested
         return process.wait(), ""
 
-    def pump() -> None:
-        """Copy the child's standard error to ours, keeping the last bytes.
-
-        A failed write stops the forwarding but never the reading: a child
-        that blocks on a full pipe would otherwise hang ``process.wait()``.
-        """
-        forwarding = True
-        while chunk := os.read(stream.fileno(), 4096):
-            tail.extend(chunk)
-            del tail[:-TAIL_BYTES]
-            forwarding = forwarding and _forward_stderr(chunk)
-
-    reader = threading.Thread(target=pump)
+    exited = threading.Event()
+    reader = threading.Thread(target=_pump, args=(stream, tail, exited), daemon=True)
     reader.start()
     try:
         status = process.wait()
@@ -607,8 +792,8 @@ def _run_streaming(argv: list[str], env: dict[str, str]) -> tuple[int, str]:
         process.terminate()
         raise
     finally:
-        reader.join()
-    return status, tail.decode("utf-8", errors="replace")
+        _drain(reader, exited)
+    return status, bytes(tail).decode("utf-8", errors="replace")
 
 
 def _online_allowed(env: cabc.Mapping[str, str]) -> bool:
@@ -631,9 +816,14 @@ def describe_spec(spec: str) -> str:
     return found.group(0) if found else "an unnamed tool"
 
 
-def _report(kind: Kind, status: int, *, where: str) -> None:
+def _report(kind: Kind, status: int, *, where: str, fetching: bool = False) -> None:
     """Explain a failure that the helper will not retry."""
     say(f"{kind.value}: {where} failed with status {status}. {ADVICE[kind]}.")
+    if fetching and kind is Kind.AUTH:  # the step read no global or system config
+        say(
+            "fetching steps read no global or system Git configuration, so a "
+            "credential helper set there is not used."
+        )
 
 
 def _is_forbidden_short(name: str) -> bool:
@@ -674,6 +864,19 @@ def _refuse_forbidden(arguments: cabc.Sequence[str]) -> None:
             raise GateError(message)
 
 
+def _carried_directories(ctx: Context) -> list[str]:
+    """Return the ``safe.directory`` values a fetching step keeps.
+
+    When Git cannot be read, say so and keep none: most fetching steps need no
+    trusted directory, so the command goes on.
+    """
+    try:
+        return safe_directories(ctx.env, ctx.run_git)
+    except GateError as exc:
+        say(f"cannot read safe.directory, so none is carried over: {exc}.")
+        return []
+
+
 def _offline_then_online(
     ctx: Context, offline: list[str], online: list[str], action: str
 ) -> int:
@@ -690,7 +893,7 @@ def _offline_then_online(
         return 0
     kind = classify(text)
     if kind not in ONLINE_RECOVERABLE:
-        _report(kind, status, where=f"{where} --offline")
+        _report(kind, status, where=f"{where} --offline", fetching=True)
         return status
     if not _online_allowed(ctx.env):
         say(
@@ -701,7 +904,7 @@ def _offline_then_online(
     say(f"{kind.value}: {ADVICE[kind]}; {action}.")
     status, text = _run_streaming(online, ctx.env)
     if status != 0:
-        _report(classify(text), status, where=where)
+        _report(classify(text), status, where=where, fetching=True)
     return status
 
 
@@ -722,7 +925,7 @@ def prepare(ctx: Context, sync_args: cabc.Sequence[str]) -> int:
         uv's exit status.
     """
     return _offline_then_online(
-        ctx,
+        ctx.with_env(isolated_git_environment(ctx.env, _carried_directories(ctx))),
         [ctx.uv, "sync", "--locked", "--offline", *sync_args],
         [ctx.uv, "sync", "--locked", *sync_args],
         "running one online `uv sync --locked`",
@@ -748,7 +951,7 @@ def run_gate(
     int
         The command's exit status.
     """
-    argv = [ctx.uv, "run", "--frozen", "--offline", *uv_args, *command]
+    argv = [ctx.uv, "run", "--frozen", "--offline", *uv_args, "--", *command]
     status, text = _run_streaming(argv, ctx.env)
     if status != 0:
         kind = classify(text)
@@ -831,10 +1034,24 @@ def _is_exact_pin(spec: str, separator: str) -> bool:
     return bool(PINNED_NAME.fullmatch(name) and PINNED_VERSION.fullmatch(version))
 
 
+def _probe_options(tool_args: cabc.Sequence[str], spec: str) -> list[str]:
+    """Return the options that make uv build ``spec``'s environment for the probe."""
+    options = list(tool_args)
+    if not any(arg == "--from" or arg.startswith("--from=") for arg in options):
+        # uv accepts name@version as a command but --from expects a requirement.
+        rewrite = _is_exact_pin(spec, "@") and spec.split("@")[0] not in INTERPRETERS
+        options += ["--from", spec.replace("@", "==", 1) if rewrite else spec]
+    return options
+
+
 def tool(
     ctx: Context, tool_args: cabc.Sequence[str], command: cabc.Sequence[str]
 ) -> int:
-    """Run a pinned tool offline, warming it online once on a proven miss.
+    """Resolve a pinned environment, then run the requested tool once offline.
+
+    Only the isolated interpreter probe can earn an online attempt. A tool
+    can itself invoke uv or print a resolver diagnostic on an unrelated
+    failure, so its stderr must never drive a second execution.
 
     Parameters
     ----------
@@ -848,29 +1065,213 @@ def tool(
     Returns
     -------
     int
-        The tool's exit status.
+        The probe's status when it fails, otherwise the tool's exit status.
 
+    Raises
+    ------
+    GateError
+        When there is nothing to run.
     """
     spec = tool_spec(tool_args, command)
     base = [ctx.uv, "tool", "run"]
-    return _offline_then_online(
-        ctx,
-        [*base, "--offline", *tool_args, *command],
-        [*base, *tool_args, *command],
+    probe = [*_probe_options(tool_args, spec), "--", "python", "-I", "-c", "pass"]
+    status = _offline_then_online(
+        ctx.with_env(isolated_git_environment(ctx.env, _carried_directories(ctx))),
+        [*base, "--offline", *probe],
+        [*base, *probe],
         f"warming {describe_spec(spec)} online once",
     )
+    if status:
+        return status
+    status, _ = _run_streaming(
+        [*base, "--offline", *tool_args, "--", *command], ctx.env
+    )
+    return status
+
+
+def _script_block(script: Path, text: str) -> str:
+    """Return the TOML of the one PEP 723 ``script`` block in ``text``."""
+    blocks = [m for m in SCRIPT_BLOCK.finditer(text) if m["type"] == "script"]
+    if len(blocks) != 1:
+        message = (
+            f"{script} needs exactly one PEP 723 `script` block; "
+            "use `run` for a script without inline metadata"
+        )
+        raise GateError(message)
+    return "".join(
+        line[2:] if line.startswith("# ") else line[1:]
+        for line in blocks[0]["content"].splitlines(keepends=True)
+    )
+
+
+def _script_metadata(script: Path) -> dict[str, typ.Any]:
+    """Return the parsed PEP 723 ``script`` block of an unlocked script."""
+    try:
+        import tomllib
+    except ImportError as exc:  # Python before 3.11
+        message = (
+            f"cannot check the pins of {script} without Python 3.11 or later; "
+            f"run `uv lock --script {script}` and commit {script}.lock"
+        )
+        raise GateError(message) from exc
+    try:
+        return tomllib.loads(_script_block(script, script.read_text(encoding="utf-8")))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        message = f"cannot read the inline metadata of {script}: {exc}"
+        raise GateError(message) from exc
+
+
+def _is_pinned_requirement(requirement: object) -> bool:
+    """Report whether one inline dependency, markers aside, is an exact pin."""
+    if not isinstance(requirement, str):
+        return False
+    # A marker follows `;`; in a URL requirement it needs the space before it.
+    spec = requirement.split(" ;" if "git+" in requirement else ";")[0].strip()
+    if "git+" not in spec:
+        # PEP 508 also allows `name (==1.0)`.
+        spec = re.sub(r"\s*\(\s*(==[^()]*?)\s*\)$", r"\1", spec)
+        spec = re.sub(r"\s*(==|@)\s*", r"\1", spec)
+    return is_pinned(spec)
+
+
+def _uv_settings(metadata: cabc.Mapping[str, typ.Any]) -> object:
+    """Return the block's ``[tool.uv]`` table, or whatever stands in its place."""
+    tool_table = metadata.get("tool", {})
+    if not isinstance(tool_table, dict):
+        return tool_table
+    return tool_table.get("uv", {})
+
+
+def _pin_fix(script: Path) -> str:
+    """Name the two ways to fix an unlocked script that is refused."""
+    return f"pin it exactly, or run `uv lock --script {script}` and commit the lock"
+
+
+def _refuse_unpinned(script: Path, metadata: cabc.Mapping[str, typ.Any]) -> None:
+    """Refuse inline metadata that does not fix every direct dependency."""
+    _refuse_unpinned_dependencies(script, metadata)
+    _refuse_uv_settings(script, metadata)
+
+
+def _refuse_unpinned_dependencies(
+    script: Path, metadata: cabc.Mapping[str, typ.Any]
+) -> None:
+    """Refuse a dependency list that holds anything but exact pins."""
+    fix = _pin_fix(script)
+    dependencies = metadata.get("dependencies", [])
+    if not isinstance(dependencies, list):
+        message = f"`dependencies` of {script} is not a list; {fix}"
+        raise GateError(message)
+    for requirement in dependencies:
+        if not _is_pinned_requirement(requirement):
+            shown = describe_spec(str(requirement))
+            message = f"dependency {shown} of {script} is not pinned; {fix}"
+            raise GateError(message)
+
+
+def _refuse_uv_settings(script: Path, metadata: cabc.Mapping[str, typ.Any]) -> None:
+    """Refuse a ``[tool.uv]`` setting that could undo a checked pin."""
+    # Sources, overrides and the like can replace a checked pin; only the
+    # release-date cut-off cannot.
+    settings = _uv_settings(metadata)
+    if not isinstance(settings, dict) or set(settings) - {"exclude-newer"}:
+        fix = _pin_fix(script)
+        message = f"{script} has [tool.uv] settings that can replace a pin; {fix}"
+        raise GateError(message)
+
+
+def script_is_locked(script: Path) -> bool:
+    """Report whether ``script`` has a lock; refuse an unlocked, unpinned one.
+
+    Parameters
+    ----------
+    script:
+        A PEP 723 script.
+
+    Returns
+    -------
+    bool
+        True when ``<script>.lock`` exists, so the caller can enforce it.
+
+    Raises
+    ------
+    GateError
+        When the script is missing, or it has no lock and its inline block does
+        not fix every direct dependency.
+    """
+    if not script.is_file():
+        message = f"script {script} does not exist"
+        raise GateError(message)
+    if script.with_name(f"{script.name}.lock").is_file():
+        return True
+    _refuse_unpinned(script, _script_metadata(script))
+    return False
+
+
+def run_script(
+    ctx: Context, uv_args: cabc.Sequence[str], command: cabc.Sequence[str]
+) -> int:
+    """Prepare a PEP 723 script's environment, then run the script once offline.
+
+    Parameters
+    ----------
+    ctx:
+        The execution context.
+    uv_args:
+        Interpreter options, given to both ``uv`` commands.
+    command:
+        The script, then its arguments.
+
+    Returns
+    -------
+    int
+        The preparation's status when it fails, otherwise the script's.
+    """
+    locked = script_is_locked(Path(command[0]))
+    sync = [ctx.uv, "sync", "--script", command[0], *uv_args]
+    if locked:
+        sync.append("--locked")
+    status = _offline_then_online(
+        ctx.with_env(isolated_git_environment(ctx.env, _carried_directories(ctx))),
+        [*sync, "--offline"],
+        sync,
+        "running one online `uv sync --script`",
+    )
+    if status:
+        return status
+    frozen = ["--frozen"] if locked else []
+    status, _ = _run_streaming(
+        [ctx.uv, "run", "--offline", *frozen, *uv_args, "--script", "--", *command],
+        ctx.env,
+    )
+    return status
+
+
+def _refuse_script_options(options: cabc.Sequence[str]) -> None:
+    """Allow only the interpreter choice before ``--`` in a ``script`` request."""
+    words = iter(options)
+    for word in words:
+        if word in {"--python", "-p"} and next(words, None) is not None:
+            continue
+        if word.startswith("--python="):
+            continue
+        message = f"script accepts only --python before `--`, not {word!r}"
+        raise GateError(message)
 
 
 USAGE = """\
 usage: uv_gate.py prepare [UV_SYNC_ARGS...]
        uv_gate.py run [UV_RUN_ARGS...] -- COMMAND [ARGS...]
        uv_gate.py tool [--from SPEC] [UV_TOOL_RUN_ARGS...] -- EXECUTABLE [ARGS...]
+       uv_gate.py script [--python VERSION] -- SCRIPT.py [ARGS...]
 
 prepare  uv sync --locked --offline; one online `uv sync --locked` only when
          uv proves a file is missing from the cache.
 run      uv run --frozen --offline; never online, never retried.
-tool     uv tool run --offline for a pinned tool; warmed online once on a
-         proven cache miss.
+tool     Resolve the pinned tool, warming online once on a proven cache miss.
+         Run the command exactly once offline.
+script   Prepare a PEP 723 script's environment, online once on a proven cache
+         miss, then run it once offline. Needs SCRIPT.py.lock or exact pins.
 
 Set UV_GATE_ALLOW_ONLINE=0 to forbid the online step entirely.
 """
@@ -911,7 +1312,7 @@ def main(
         sys.stderr.write(USAGE)
         return REFUSAL_STATUS if not args else 0
     subcommand, rest = args[0], args[1:]
-    if subcommand not in {"prepare", "run", "tool"}:
+    if subcommand not in {"prepare", "run", "tool", "script"}:
         say(f"unknown subcommand {subcommand!r}")
         sys.stderr.write(USAGE)
         return REFUSAL_STATUS
@@ -927,28 +1328,45 @@ def validate_request(subcommand: str, rest: cabc.Sequence[str]) -> None:
     Parameters
     ----------
     subcommand:
-        One of ``prepare``, ``run`` or ``tool``.
+        One of ``prepare``, ``run``, ``tool`` or ``script``.
     rest:
         The arguments after the subcommand.
 
     Raises
     ------
     GateError
-        For a forbidden flag, a missing command, or an unpinned tool.
+        For a forbidden flag, a missing command or script, or an unpinned tool.
     """
     before, after = (list(rest), []) if subcommand == "prepare" else _split(rest)
     _refuse_forbidden(before)
-    if subcommand == "run" and not after:
-        message = "run needs a command after `--`"
+    if subcommand in {"run", "script"} and not after:
+        message = f"{subcommand} needs a command after `--`"
         raise GateError(message)
+    if subcommand == "script":
+        _refuse_script_options(before)
     if subcommand == "tool":
-        spec = tool_spec(before, after)
-        if not is_pinned(spec):
-            message = (
-                f"tool spec for {describe_spec(spec)} is not pinned; use "
-                "name==VERSION, name@VERSION or git+URL@<full commit SHA>"
-            )
-            raise GateError(message)
+        _validate_tool(before, after)
+
+
+def _validate_tool(before: cabc.Sequence[str], after: cabc.Sequence[str]) -> None:
+    """Refuse a ``tool`` request that is unpinned or would read standard input."""
+    words = list(before)
+    if "--with-requirements=-" in words or any(
+        words[index : index + 2] == ["--with-requirements", "-"]
+        for index in range(len(words))
+    ):
+        message = (
+            "`--with-requirements -` is refused: the probe would consume "
+            "standard input; name a requirements file"
+        )
+        raise GateError(message)
+    spec = tool_spec(before, after)
+    if not is_pinned(spec):
+        message = (
+            f"tool spec for {describe_spec(spec)} is not pinned; use "
+            "name==VERSION, name@VERSION or git+URL@<full commit SHA>"
+        )
+        raise GateError(message)
 
 
 def _dispatch(
@@ -960,12 +1378,17 @@ def _dispatch(
     context: Context | None = None
     try:
         validate_request(subcommand, rest)
+        if subcommand == "script":
+            # Refuse an unpinned script before anything touches the cache.
+            script_is_locked(Path(_split(rest)[1][0]))
         context = build_context(os.environ if environ is None else environ, Path.cwd())
         if subcommand == "prepare":
             return prepare(context, rest), False
         before, after = _split(rest)
         if subcommand == "run":
             return run_gate(context, before, after), False
+        if subcommand == "script":
+            return run_script(context, before, after), False
         return tool(context, before, after), False
     except GateError as exc:
         say(str(exc))
