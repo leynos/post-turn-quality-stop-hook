@@ -18,7 +18,7 @@ jobs:
     permissions:
       contents: read
       id-token: write # OIDC workflow-source resolution
-    uses: leynos/shared-actions/.github/workflows/mutation-mutmut.yml@cf35217c1372ad9ab76a841fb642b84ee3b98da7
+    uses: leynos/shared-actions/.github/workflows/mutation-mutmut.yml@3e21549e6c0408ab39c692fd46ab25e14cbc5071
     with:
       # The driver contract tests need a released Netsuke, as in CI.
       setup-commands: |
@@ -47,7 +47,7 @@ jobs:
       group: report-failure-mutation-testing
       cancel-in-progress: false
     steps:
-      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@cf35217c1372ad9ab76a841fb642b84ee3b98da7
+      - uses: leynos/shared-actions/.github/actions/report-scheduled-failure@3e21549e6c0408ab39c692fd46ab25e14cbc5071
         with:
           lane: mutation-testing
           needs: ${{ toJSON(needs) }}
