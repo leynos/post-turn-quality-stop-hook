@@ -46,8 +46,9 @@ if "MUTANT_UNDER_TEST" in os.environ:
     # mutmut resolves its configured source paths on every trampoline hit, so
     # a relative entry fails once a test changes the working directory. Pin
     # the paths while the process still sits in the repository root.
-    mutmut = importlib.import_module("mutmut")
-    _mutmut_config = mutmut.Config.get()
+    # mutmut 3.10 reads its settings through ``config()``; 3.6 used ``Config.get()``.
+    _settings = importlib.import_module("mutmut.configuration")
+    _mutmut_config = (getattr(_settings, "config", None) or _settings.Config.get)()
     _mutmut_config.source_paths = [
         path.resolve() for path in _mutmut_config.source_paths
     ]

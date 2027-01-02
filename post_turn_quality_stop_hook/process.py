@@ -516,6 +516,8 @@ def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
     _close_streams(proc)
 
 
+# Not mutated: without ``start_new_session`` the timeout path signals the
+# caller's own process group, which under mutation testing is the CI runner.
 def _run_with_timeout(  # ruff:ignore[too-many-parameters]  # command, directory, deadline, unset names, environment and home are distinct inputs.
     cmd: list[str],
     cwd: Path,
@@ -524,7 +526,7 @@ def _run_with_timeout(  # ruff:ignore[too-many-parameters]  # command, directory
     *,
     environ: cabc.Mapping[str, str],
     home: Path | None = None,
-) -> subprocess.CompletedProcess[str]:
+) -> subprocess.CompletedProcess[str]:  # pragma: no mutate block
     """Run a command in its own process group so a timeout kills transports."""
     proc = subprocess.Popen(  # ruff:ignore[subprocess-without-shell-equals-true]  # valid: command and args are controlled (no shell, no user-supplied command strings).
         cmd,
